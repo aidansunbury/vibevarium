@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { OAuthConnections } from "../components/connections/oauth-connections";
+import { OAuthProvidersCatalog } from "../components/connections/oauth-connections";
 import { ProxiedSecrets } from "../components/connections/proxied-secrets";
 import { Webhooks } from "../components/connections/webhooks";
 
@@ -8,7 +8,7 @@ export const Route = createFileRoute("/connections")({ component: ConnectionsPag
 function ConnectionsPage() {
   return (
     <div className="flex flex-col gap-6">
-      <OAuthConnections />
+      <OAuthProvidersCatalog />
       <ProxiedSecrets />
       <Webhooks />
     </div>

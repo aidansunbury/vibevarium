@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createRootRouteWithContext, Link, Outlet } from "@tanstack/react-router";
+import { createRootRouteWithContext, Link, Outlet, useNavigate } from "@tanstack/react-router";
 import type { QueryClient } from "@tanstack/react-query";
 import { loadSession, type Session } from "../session";
 import { login, logout } from "../api";
@@ -61,6 +61,7 @@ const readInitialTheme = (): Theme => {
 
 function RootLayout() {
   const session = useSession();
+  const navigate = useNavigate();
   const actor = session.actor;
   const [setupDialog, setSetupDialog] = useState<"cli" | "mcp" | null>(null);
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
@@ -156,6 +157,10 @@ function RootLayout() {
                     </div>
                   </DropdownMenuLabel>
                 </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => void navigate({ to: "/profile" })}>
+                  Profile &amp; connections
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => setSetupDialog("cli")}>
                   <TerminalIcon className="size-4" />

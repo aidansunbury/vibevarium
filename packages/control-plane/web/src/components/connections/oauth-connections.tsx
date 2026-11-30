@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { api, errorMessage, type GrantView } from "../../api";
 import { Badge } from "@vibevarium/ui/components/badge";
 import { Button } from "@vibevarium/ui/components/button";
@@ -15,6 +16,68 @@ const grantsQuery = { queryKey: ["connections", "grants"] as const, queryFn: () 
 
 const statusVariant = (status: string): "success" | "destructive" | "secondary" =>
   status === "active" || status === "approved" ? "success" : status === "revoked" ? "destructive" : "secondary";
+
+/** Platform-wide OAuth providers catalog (shown on /connections; personal linking lives in /profile). */
+export function OAuthProvidersCatalog() {
+  const providers = useQuery(providersQuery);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <LinkIcon className="size-5 text-muted-foreground" /> OAuth providers
+        </CardTitle>
+        <CardDescription>
+          Platform-wide OAuth providers configured in <code>connections.config.ts</code>. Connect your own accounts in{" "}
+          <Link to="/profile" className="font-medium text-foreground underline underline-offset-4">
+            Profile
+          </Link>
+          .
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        {providers.isError && <p className="text-sm text-destructive">⚠ {errorMessage(providers.error)}</p>}
+        {providers.isPending ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : !providers.isSuccess ? null : providers.data.providers.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No OAuth providers registered. Add one under <code>oauthProviders</code> in <code>connections.config.ts</code>.
+          </p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Provider</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Default scopes</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {providers.data.providers.map((provider) => (
+                <TableRow key={provider.name}>
+                  <TableCell className="font-medium">
+                    <div className="flex items-center gap-2">
+                      <ConnectionLogo displayName={provider.displayName} logoUrl={provider.logoUrl} />
+                      <span>{provider.displayName}</span>
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={provider.configured ? "success" : "secondary"}>
+                      {provider.configured ? "configured" : "missing credentials"}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">
+                    {provider.defaultScopes.join(" ") || "—"}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 export function OAuthConnections() {
   const queryClient = useQueryClient();

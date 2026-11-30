@@ -238,6 +238,8 @@ export const AclMember = Schema.Struct({
   userSub: Schema.String,
   userName: Schema.optional(Schema.NullOr(Schema.String)),
   userEmail: Schema.optional(Schema.NullOr(Schema.String)),
+  githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+  cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
   role: Schema.Literals(["admin", "member"]),
   source: Schema.Literals(["local", "external"]),
   createdAt: Schema.String,
@@ -257,6 +259,17 @@ export const AppAcl = Schema.Struct({
     isAdmin: Schema.Boolean,
     isSuperadmin: Schema.Boolean,
   }),
+  cloudflareLinks: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        workerUrl: Schema.String,
+        d1DatabaseName: Schema.String,
+        d1Url: Schema.NullOr(Schema.String),
+        r2BucketName: Schema.NullOr(Schema.String),
+        r2Url: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
 });
 export type AppAcl = typeof AppAcl.Type;
 
@@ -264,12 +277,24 @@ export const PlatformUser = Schema.Struct({
   sub: Schema.String,
   name: Schema.NullOr(Schema.String),
   email: Schema.NullOr(Schema.String),
+  githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+  cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
   isSuperadmin: Schema.Boolean,
   superadminSource: Schema.NullOr(Schema.Literals(["env", "db"])),
   firstSeenAt: Schema.NullOr(Schema.String),
   lastSeenAt: Schema.NullOr(Schema.String),
 });
 export type PlatformUser = typeof PlatformUser.Type;
+
+export const UserAccounts = Schema.Struct({
+  sub: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  email: Schema.NullOr(Schema.String),
+  githubUsername: Schema.NullOr(Schema.String),
+  cloudflareEmail: Schema.NullOr(Schema.String),
+  connectedGithubUsername: Schema.NullOr(Schema.String),
+});
+export type UserAccounts = typeof UserAccounts.Type;
 
 // The scaffold result has optional/loose fields; keep it typed but permissive.
 export const ScaffoldResult = Schema.Struct({
@@ -440,8 +465,30 @@ const OpsApi = HttpApi.make("ControlPlane")
           })),
         }),
       }))
+      .add(HttpApiEndpoint.post("syncAppAccess", "/apps/:name/acl/sync", {
+        params: { name: Schema.String },
+        success: Schema.Struct({ app: Schema.String, queued: Schema.Boolean }).pipe(HttpApiSchema.status(202)),
+      }))
+      .add(HttpApiEndpoint.get("myAccounts", "/me/accounts", {
+        success: UserAccounts,
+      }))
+      .add(HttpApiEndpoint.put("updateMyAccounts", "/me/accounts", {
+        payload: Schema.Struct({
+          githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+          cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+        success: UserAccounts,
+      }))
       .add(HttpApiEndpoint.get("platformUsers", "/platform/users", {
         success: Schema.Struct({ users: Schema.Array(PlatformUser) }),
+      }))
+      .add(HttpApiEndpoint.put("updateUserAccounts", "/platform/users/:sub/accounts", {
+        params: { sub: Schema.String },
+        payload: Schema.Struct({
+          githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+          cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+        success: UserAccounts,
       }))
       .add(HttpApiEndpoint.post("grantSuperadmin", "/platform/superadmins", {
         payload: Schema.Struct({ sub: Schema.String }),
@@ -617,9 +664,16 @@ export const api = {
     clientPromise.then((client) => run(client.addAclMember({ params: { name }, payload: { sub, role } }))),
   removeAclMember: (name: string, sub: string) =>
     clientPromise.then((client) => run(client.removeAclMember({ params: { name, sub } }))),
+  syncAppAccess: (name: string) =>
+    clientPromise.then((client) => run(client.syncAppAccess({ params: { name } }))),
+  myAccounts: () => clientPromise.then((client) => run(client.myAccounts())),
+  updateMyAccounts: (payload: { githubUsername?: string | null; cloudflareEmail?: string | null }) =>
+    clientPromise.then((client) => run(client.updateMyAccounts({ payload }))),
   searchAppUsers: (name: string, q: string) =>
     clientPromise.then((client) => run(client.searchAppUsers({ params: { name }, query: { q } }))),
   platformUsers: () => clientPromise.then((client) => run(client.platformUsers())),
+  updateUserAccounts: (sub: string, payload: { githubUsername?: string | null; cloudflareEmail?: string | null }) =>
+    clientPromise.then((client) => run(client.updateUserAccounts({ params: { sub }, payload }))),
   grantSuperadmin: (sub: string) =>
     clientPromise.then((client) => run(client.grantSuperadmin({ payload: { sub } }))),
 

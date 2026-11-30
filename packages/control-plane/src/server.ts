@@ -35,7 +35,8 @@ import { bootSecretsReport } from "./secrets/boot.ts";
 import { RegisterAppInput, Registry } from "./registry/index.ts";
 import { Acl } from "./acl/index.ts";
 import { aclRoutes } from "./acl/routes.ts";
-import { Scaffold, type ScaffoldOptions } from "./scaffold/index.ts";
+import { AccessSync } from "./access-sync/index.ts";
+import { GitHubAppProvider, Scaffold, type ScaffoldOptions } from "./scaffold/index.ts";
 import { Database } from "./store/database.ts";
 import { PlatformConfigService } from "./config/index.ts";
 import { Provisioning } from "./provisioning/index.ts";
@@ -45,6 +46,7 @@ import {
   deployAppHandler,
   deployPreviewHandler,
   provisionHandler,
+  syncAppAccessHandler,
   teardownPreviewHandler,
 } from "./jobs/handlers.ts";
 import { previewWebhookRoutes } from "./previews/webhook.ts";
@@ -339,12 +341,39 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       .map((part) => part.trim())
       .filter((part) => part.length > 0),
   }).pipe(Layer.provide(databaseLayer));
+  // Best-effort external access sync: GitHub repo collaborators + Cloudflare
+  // granular Worker IAM (admins only). Gracefully skips whichever provider is
+  // unconfigured in this environment.
+  const accessSyncGitLayer = options.scaffold?.github === undefined
+    ? Layer.empty
+    : GitHubAppProvider.layer({
+        ...options.scaffold.github,
+        appsRoot: options.scaffold.appsRoot ?? "/tmp",
+      });
+  const accessSyncLayer = Layer.unwrap(Effect.gen(function*() {
+    let cloudflare: { readonly accountId: string; readonly apiToken: string } | undefined = undefined;
+    if (options.scaffold?.cloudflare !== undefined) {
+      const secrets = yield* SecretsProvider;
+      const token = yield* secrets.resolve("CLOUDFLARE_API_TOKEN");
+      if (Option.isSome(token)) {
+        cloudflare = {
+          accountId: options.scaffold.cloudflare.accountId,
+          apiToken: token.value,
+        };
+      }
+    }
+    return AccessSync.layer({ cloudflare });
+  })).pipe(
+    Layer.provide(secretsLayer),
+    Layer.provide(aclLayer),
+    Layer.provide(accessSyncGitLayer),
+  );
   const deployWorkflowRef = options.githubOidc?.allowedWorkflowRef ?? process.env.GITHUB_DEPLOY_WORKFLOW_REF ?? DEFAULT_ALLOWED_WORKFLOW_REF;
   const deployAudience = (options.githubOidc?.audience || options.baseUrl || "https://api.vibevarium.com").replace(/\/+$/, "");
   const scaffoldLayer = Scaffold.layer({
     ...options.scaffold,
     githubActions: { workflowRef: deployWorkflowRef, audience: deployAudience },
-  }).pipe(Layer.provide(Layer.merge(secretsLayer, databaseLayer)));
+  }).pipe(Layer.provide(Layer.mergeAll(secretsLayer, databaseLayer, accessSyncLayer)));
   // Per-app secrets → the app's own Worker secrets (Cloudflare). Built only
   // when the Cloudflare target is configured; the CF API token resolves via
   // the SecretsProvider (CLOUDFLARE_API_TOKEN). Absent otherwise — the routes
@@ -382,6 +411,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     const deployApp = yield* deployAppHandler;
     const deployPreview = yield* deployPreviewHandler;
     const teardownPreview = yield* teardownPreviewHandler;
+    const syncAppAccess = yield* syncAppAccessHandler;
     return Layer.succeed(
       Handlers,
       Handlers.of({
@@ -391,11 +421,13 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
           deploy_app: deployApp,
           deploy_preview: deployPreview,
           teardown_preview: teardownPreview,
+          sync_app_access: syncAppAccess,
         },
       }),
     );
   })).pipe(
     Layer.provide(scaffoldLayer),
+    Layer.provide(accessSyncLayer),
     Layer.provide(databaseLayer),
     Layer.provide(secretsLayer),
     Layer.provide(connectionsConfigLayer),
@@ -480,7 +512,12 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(provisioningLayer),
       Layer.provide(configLayer),
     ),
-    aclRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(Layer.provide(aclLayer)),
+    aclRoutes(makeGated({ authEnabled, guiAuthEnabled }), {
+      cloudflareAccountId: options.scaffold?.cloudflare?.accountId,
+    }).pipe(
+      Layer.provide(aclLayer),
+      Layer.provide(jobRunnerLayer),
+    ),
     integrationRoutes({
       authEnabled,
       appSecrets: options.appSecrets ?? {},

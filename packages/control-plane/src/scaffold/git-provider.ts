@@ -35,6 +35,16 @@ export interface GitProviderShape {
     ref: string,
   ) => Effect.Effect<GitRepo, ScaffoldError>;
   readonly deleteRepo?: (name: string) => Effect.Effect<void, ScaffoldError>;
+  /** Check whether a GitHub username belongs to the configured organization. */
+  readonly isOrgMember?: (username: string) => Effect.Effect<boolean, ScaffoldError>;
+  /** Grant or update a collaborator's permission on an app repository. */
+  readonly addCollaborator?: (
+    repo: string,
+    username: string,
+    permission: "push" | "maintain",
+  ) => Effect.Effect<void, ScaffoldError>;
+  /** Revoke a collaborator from an app repository (idempotent if already absent). */
+  readonly removeCollaborator?: (repo: string, username: string) => Effect.Effect<void, ScaffoldError>;
 }
 
 export class GitProvider extends Context.Service<GitProvider, GitProviderShape>()(

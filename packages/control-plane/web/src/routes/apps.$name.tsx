@@ -13,6 +13,7 @@ import {
   UsersIcon,
   WrenchIcon,
   XIcon,
+  ZapIcon,
 } from "@vibevarium/ui/lib/icons";
 import { api, type AclMember, type AppAcl, type AppRow } from "../api";
 import { Badge } from "@vibevarium/ui/components/badge";
@@ -23,11 +24,12 @@ import { Label } from "@vibevarium/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@vibevarium/ui/components/select";
 import { UserPicker, type UserOption } from "@vibevarium/ui/components/user-picker";
 import { Separator } from "@vibevarium/ui/components/separator";
+import { RefreshCwIcon } from "@vibevarium/ui/lib/icons";
 import { toast } from "@vibevarium/ui/lib/toast";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
 import { deployedSiteUrl, httpRepoUrl } from "./index";
 
-const APP_SECTIONS = ["tools", "previews", "history", "access"] as const;
+const APP_SECTIONS = ["tools", "previews", "history", "access", "infrastructure"] as const;
 type AppSection = (typeof APP_SECTIONS)[number];
 
 const isAppSection = (value: unknown): value is AppSection =>
@@ -180,6 +182,12 @@ function AppDetailPage() {
     onError: (error) => toast.error(message(error)),
   });
 
+  const syncAccess = useMutation({
+    mutationFn: () => api.syncAppAccess(name),
+    onSuccess: () => toast.success("Queued GitHub & Cloudflare access sync"),
+    onError: (error) => toast.error(message(error)),
+  });
+
   const app = directory.data?.apps.find((candidate) => candidate.name === name) ?? null;
   const policyApp = acl.data?.policyApp;
   const inheritsAccess = policyApp != null && policyApp !== name;
@@ -198,6 +206,8 @@ function AppDetailPage() {
   );
   const autoPushEnabled = appSettings.data?.settings.autoPushDeploys !== false;
 
+  const showInfrastructure = Boolean(acl.data?.caller.isAdmin && acl.data.cloudflareLinks);
+
   const navItems: ReadonlyArray<{
     readonly id: AppSection;
     readonly label: string;
@@ -209,6 +219,7 @@ function AppDetailPage() {
     { id: "previews", label: "Previews", icon: GitPullRequestIcon, count: previews.data?.length ?? 0 },
     { id: "history", label: "Deploy history", icon: HistoryIcon, activeSpinner: hasInFlightDeploy },
     { id: "access", label: "Access", icon: UsersIcon },
+    ...(showInfrastructure ? [{ id: "infrastructure" as const, label: "Infrastructure", icon: ZapIcon }] : []),
   ];
 
   return (
@@ -550,6 +561,8 @@ function AppDetailPage() {
                         addMemberPending={addMember.isPending}
                         onRemoveMember={(sub) => removeMember.mutate(sub)}
                         removeMemberPending={removeMember.isPending}
+                        onSyncAccess={() => syncAccess.mutate()}
+                        syncAccessPending={syncAccess.isPending}
                       />
                       {acl.data.caller.isAdmin && (
                         <>
@@ -560,6 +573,71 @@ function AppDetailPage() {
                     </>
                   )}
                 </>
+              )}
+
+              {section === "infrastructure" && showInfrastructure && acl.data?.cloudflareLinks && (
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm text-muted-foreground">
+                    Underlying Cloudflare resources for this app (visible to app admins and super admins).
+                  </p>
+                  <ul className="flex flex-col gap-2">
+                    <li className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 text-sm">
+                      <div className="flex flex-col">
+                        <span className="font-medium text-foreground">Cloudflare Worker</span>
+                        <span className="font-mono text-xs text-muted-foreground">{name}</span>
+                      </div>
+                      <a
+                        href={acl.data.cloudflareLinks.workerUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      >
+                        Open in Cloudflare
+                        <ArrowUpRightIcon className="size-3.5" />
+                      </a>
+                    </li>
+                    <li className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 text-sm">
+                      <div className="flex flex-col">
+                        <span className="font-medium text-foreground">D1 Database</span>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {acl.data.cloudflareLinks.d1DatabaseName}
+                        </span>
+                      </div>
+                      {acl.data.cloudflareLinks.d1Url ? (
+                        <a
+                          href={acl.data.cloudflareLinks.d1Url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        >
+                          Open in Cloudflare
+                          <ArrowUpRightIcon className="size-3.5" />
+                        </a>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Run Sync access to link</span>
+                      )}
+                    </li>
+                    {acl.data.cloudflareLinks.r2BucketName && acl.data.cloudflareLinks.r2Url && (
+                      <li className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 text-sm">
+                        <div className="flex flex-col">
+                          <span className="font-medium text-foreground">R2 Bucket</span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {acl.data.cloudflareLinks.r2BucketName}
+                          </span>
+                        </div>
+                        <a
+                          href={acl.data.cloudflareLinks.r2Url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        >
+                          Open in Cloudflare
+                          <ArrowUpRightIcon className="size-3.5" />
+                        </a>
+                      </li>
+                    )}
+                  </ul>
+                </div>
               )}
             </div>
           </div>
@@ -585,6 +663,8 @@ function AccessPanel({
   addMemberPending,
   onRemoveMember,
   removeMemberPending,
+  onSyncAccess,
+  syncAccessPending,
 }: {
   acl: AppAcl;
   isAdmin: boolean;
@@ -594,6 +674,8 @@ function AccessPanel({
   addMemberPending: boolean;
   onRemoveMember: (sub: string) => void;
   removeMemberPending: boolean;
+  onSyncAccess: () => void;
+  syncAccessPending: boolean;
 }) {
 
   return (
@@ -625,7 +707,20 @@ function AccessPanel({
       <Separator />
 
       <div className="flex flex-col gap-3">
-        <Label>Members</Label>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-col gap-0.5">
+            <Label>Members</Label>
+            <p className="text-xs text-muted-foreground">
+              Members get GitHub repo access; admins also get Cloudflare Worker Editor access.
+            </p>
+          </div>
+          {isAdmin && (
+            <Button variant="outline" size="sm" disabled={syncAccessPending} onClick={onSyncAccess}>
+              <RefreshCwIcon data-icon="inline-start" />
+              {syncAccessPending ? "Syncing…" : "Sync access"}
+            </Button>
+          )}
+        </div>
         {acl.members.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No members yet. Admins can manage members and visibility; members can access a restricted app.
@@ -654,6 +749,11 @@ function AccessPanel({
                       <span className="text-xs text-muted-foreground">{secondaryEmail}</span>
                     )}
                     <Badge variant={member.role === "admin" ? "default" : "secondary"}>{member.role}</Badge>
+                    {member.githubUsername ? (
+                      <Badge variant="outline">@{member.githubUsername}</Badge>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">no GitHub handle</span>
+                    )}
                     {member.source === "external" && <Badge variant="secondary">synced</Badge>}
                   </span>
                   {isAdmin && (

@@ -63,6 +63,8 @@ export interface MemberView {
   readonly userSub: string;
   readonly userName: string | null;
   readonly userEmail: string | null;
+  readonly githubUsername: string | null;
+  readonly cloudflareEmail: string | null;
   readonly role: AclRole;
   readonly source: AclSource;
   readonly createdAt: string;
@@ -72,11 +74,37 @@ export interface PlatformUserView {
   readonly sub: string;
   readonly name: string | null;
   readonly email: string | null;
+  readonly githubUsername: string | null;
+  readonly cloudflareEmail: string | null;
   readonly isSuperadmin: boolean;
   readonly superadminSource: "env" | "db" | null;
   readonly firstSeenAt: string | null;
   readonly lastSeenAt: string | null;
 }
+
+export interface UserAccountsView {
+  readonly sub: string;
+  readonly name: string | null;
+  readonly email: string | null;
+  readonly githubUsername: string | null;
+  readonly cloudflareEmail: string | null;
+  /** Verified handle from an active GitHub OAuth Connection, if any. */
+  readonly connectedGithubUsername: string | null;
+}
+
+export interface UpdateUserAccountsInput {
+  readonly githubUsername?: string | null | undefined;
+  readonly cloudflareEmail?: string | null | undefined;
+}
+
+export interface UpdateUserAccountsResult {
+  readonly user: UserAccountsView;
+  readonly previousGithubUsername: string | null;
+  readonly memberApps: ReadonlyArray<string>;
+}
+
+const githubUsernamePattern = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
+const simpleEmailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export class Acl extends Context.Service<Acl, {
   /** Resolve a preview to the registered app that controls its ACL. */
@@ -100,6 +128,13 @@ export class Acl extends Context.Service<Acl, {
   readonly grantSuperadmin: (sub: string) => Effect.Effect<void>;
   /** List all known platform users with their superadmin status (superadmin-gated at the route). */
   readonly listUsers: () => Effect.Effect<ReadonlyArray<PlatformUserView>>;
+  /** Read a user's linked developer accounts (GitHub handle + optional Cloudflare email). */
+  readonly getUserAccounts: (sub: string) => Effect.Effect<UserAccountsView>;
+  /** Update a user's linked developer accounts; returns the apps they belong to for re-sync. */
+  readonly updateUserAccounts: (
+    sub: string,
+    input: UpdateUserAccountsInput,
+  ) => Effect.Effect<UpdateUserAccountsResult, AclError>;
 }>()("@vibevarium/control-plane/acl/Acl") {
   static readonly layer = (options: { readonly superadmins?: ReadonlyArray<string> | undefined } = {}) =>
     Layer.effect(Acl)(Effect.gen(function*() {
@@ -110,33 +145,75 @@ export class Acl extends Context.Service<Acl, {
 
       const resolveUserProfiles = Effect.fnUntraced(function*(subs: ReadonlyArray<string>) {
         const uniqueSubs = Array.from(new Set(subs.filter((sub) => sub.length > 0)));
-        const profiles = new Map<string, { name: string | null; email: string | null }>();
+        const profiles = new Map<string, {
+          name: string | null;
+          email: string | null;
+          githubUsername: string | null;
+          cloudflareEmail: string | null;
+        }>();
         if (uniqueSubs.length === 0) return profiles;
 
-        const [userRows, sessionRows] = yield* Effect.promise(() =>
+        const [userRows, sessionRows, ghConnectionRows] = yield* Effect.promise(() =>
           Promise.all([
             db.select({
               sub: platformUsers.sub,
               name: platformUsers.name,
               email: platformUsers.email,
+              githubUsername: platformUsers.githubUsername,
+              cloudflareEmail: platformUsers.cloudflareEmail,
             }).from(platformUsers).where(inArray(platformUsers.sub, uniqueSubs)),
             db.select({
               userSub: sessions.userSub,
               userName: sessions.userName,
             }).from(sessions).where(inArray(sessions.userSub, uniqueSubs)),
+            db.select({
+              userSub: connections.userSub,
+              providerAccountLabel: connections.providerAccountLabel,
+            }).from(connections).where(
+              and(
+                inArray(connections.userSub, uniqueSubs),
+                eq(connections.provider, "github"),
+                eq(connections.status, "active"),
+              ),
+            ),
           ])
         );
 
         for (const row of userRows) {
-          profiles.set(row.sub, { name: row.name, email: row.email });
+          profiles.set(row.sub, {
+            name: row.name,
+            email: row.email,
+            githubUsername: row.githubUsername,
+            cloudflareEmail: row.cloudflareEmail,
+          });
         }
         for (const row of sessionRows) {
           if (row.userName === null) continue;
           const existing = profiles.get(row.userSub);
           if (existing === undefined) {
-            profiles.set(row.userSub, { name: row.userName, email: null });
+            profiles.set(row.userSub, {
+              name: row.userName,
+              email: null,
+              githubUsername: null,
+              cloudflareEmail: null,
+            });
           } else if (existing.name === null) {
             existing.name = row.userName;
+          }
+        }
+        for (const row of ghConnectionRows) {
+          const handle = row.providerAccountLabel.replace(/^@/, "").trim();
+          if (!githubUsernamePattern.test(handle)) continue;
+          const existing = profiles.get(row.userSub);
+          if (existing === undefined) {
+            profiles.set(row.userSub, {
+              name: null,
+              email: null,
+              githubUsername: handle,
+              cloudflareEmail: null,
+            });
+          } else if (existing.githubUsername === null) {
+            existing.githubUsername = handle;
           }
         }
         return profiles;
@@ -245,6 +322,8 @@ export class Acl extends Context.Service<Acl, {
             userSub: row.userSub,
             userName: profile?.name ?? null,
             userEmail: profile?.email ?? null,
+            githubUsername: profile?.githubUsername ?? null,
+            cloudflareEmail: profile?.cloudflareEmail ?? null,
             role: row.role,
             source: row.source,
             createdAt: row.createdAt,
@@ -273,6 +352,8 @@ export class Acl extends Context.Service<Acl, {
           userSub: row.userSub,
           userName: profile?.name ?? null,
           userEmail: profile?.email ?? null,
+          githubUsername: profile?.githubUsername ?? null,
+          cloudflareEmail: profile?.cloudflareEmail ?? null,
           role: row.role,
           source: row.source,
           createdAt: row.createdAt,
@@ -371,6 +452,8 @@ export class Acl extends Context.Service<Acl, {
         const bySub = new Map<string, {
           name: string | null;
           email: string | null;
+          githubUsername: string | null;
+          cloudflareEmail: string | null;
           firstSeenAt: string | null;
           lastSeenAt: string | null;
         }>();
@@ -380,6 +463,8 @@ export class Acl extends Context.Service<Acl, {
           patch: {
             name?: string | null;
             email?: string | null;
+            githubUsername?: string | null;
+            cloudflareEmail?: string | null;
             firstSeenAt?: string | null;
             lastSeenAt?: string | null;
           } = {},
@@ -387,6 +472,8 @@ export class Acl extends Context.Service<Acl, {
           const existing = bySub.get(sub) ?? {
             name: null,
             email: null,
+            githubUsername: null,
+            cloudflareEmail: null,
             firstSeenAt: null,
             lastSeenAt: null,
           };
@@ -395,6 +482,22 @@ export class Acl extends Context.Service<Acl, {
           }
           if (patch.email !== undefined && patch.email !== null && patch.email.length > 0 && existing.email === null) {
             existing.email = patch.email;
+          }
+          if (
+            patch.githubUsername !== undefined &&
+            patch.githubUsername !== null &&
+            patch.githubUsername.length > 0 &&
+            existing.githubUsername === null
+          ) {
+            existing.githubUsername = patch.githubUsername;
+          }
+          if (
+            patch.cloudflareEmail !== undefined &&
+            patch.cloudflareEmail !== null &&
+            patch.cloudflareEmail.length > 0 &&
+            existing.cloudflareEmail === null
+          ) {
+            existing.cloudflareEmail = patch.cloudflareEmail;
           }
           if (
             patch.firstSeenAt !== undefined &&
@@ -417,6 +520,8 @@ export class Acl extends Context.Service<Acl, {
           touch(row.sub, {
             name: row.name,
             email: row.email,
+            githubUsername: row.githubUsername,
+            cloudflareEmail: row.cloudflareEmail,
             firstSeenAt: row.firstSeenAt,
             lastSeenAt: row.lastSeenAt,
           });
@@ -450,6 +555,8 @@ export class Acl extends Context.Service<Acl, {
             sub,
             name: info.name,
             email: info.email,
+            githubUsername: info.githubUsername,
+            cloudflareEmail: info.cloudflareEmail,
             isSuperadmin: superadminSource !== null,
             superadminSource,
             firstSeenAt: info.firstSeenAt,
@@ -470,6 +577,105 @@ export class Acl extends Context.Service<Acl, {
         return result;
       });
 
+      const getUserAccounts = Effect.fnUntraced(function*(sub: string) {
+        const [userRows, ghConnRows] = yield* Effect.promise(() =>
+          Promise.all([
+            db.select().from(platformUsers).where(eq(platformUsers.sub, sub)).limit(1),
+            db.select({ providerAccountLabel: connections.providerAccountLabel })
+              .from(connections)
+              .where(
+                and(
+                  eq(connections.userSub, sub),
+                  eq(connections.provider, "github"),
+                  eq(connections.status, "active"),
+                ),
+              )
+              .limit(1),
+          ])
+        );
+        const row = userRows[0];
+        const rawConnected = ghConnRows[0]?.providerAccountLabel.replace(/^@/, "").trim() ?? null;
+        const connectedGithubUsername = rawConnected !== null && githubUsernamePattern.test(rawConnected)
+          ? rawConnected
+          : null;
+        return {
+          sub,
+          name: row?.name ?? null,
+          email: row?.email ?? null,
+          githubUsername: row?.githubUsername ?? null,
+          cloudflareEmail: row?.cloudflareEmail ?? null,
+          connectedGithubUsername,
+        } satisfies UserAccountsView;
+      });
+
+      const updateUserAccounts = Effect.fnUntraced(function*(sub: string, input: UpdateUserAccountsInput) {
+        let normalizedGh: string | null | undefined = undefined;
+        if (input.githubUsername !== undefined) {
+          if (input.githubUsername === null || input.githubUsername.trim() === "") {
+            normalizedGh = null;
+          } else {
+            const candidate = input.githubUsername.trim().replace(/^@/, "");
+            if (!githubUsernamePattern.test(candidate)) {
+              return yield* Effect.fail(
+                new AclError(400, "Invalid GitHub username (alphanumeric and hyphens, 1-39 characters)"),
+              );
+            }
+            normalizedGh = candidate;
+          }
+        }
+
+        let normalizedCf: string | null | undefined = undefined;
+        if (input.cloudflareEmail !== undefined) {
+          if (input.cloudflareEmail === null || input.cloudflareEmail.trim() === "") {
+            normalizedCf = null;
+          } else {
+            const candidate = input.cloudflareEmail.trim().toLowerCase();
+            if (!simpleEmailPattern.test(candidate)) {
+              return yield* Effect.fail(new AclError(400, "Invalid Cloudflare email address"));
+            }
+            normalizedCf = candidate;
+          }
+        }
+
+        const existingRows = yield* Effect.promise(() =>
+          db.select().from(platformUsers).where(eq(platformUsers.sub, sub)).limit(1)
+        );
+        const existing = existingRows[0];
+        const previousGithubUsername = existing?.githubUsername ?? null;
+
+        const now = yield* nowIso;
+        const nextGh = normalizedGh === undefined ? (existing?.githubUsername ?? null) : normalizedGh;
+        const nextCf = normalizedCf === undefined ? (existing?.cloudflareEmail ?? null) : normalizedCf;
+
+        yield* Effect.promise(() =>
+          db.insert(platformUsers)
+            .values({
+              sub,
+              githubUsername: nextGh,
+              cloudflareEmail: nextCf,
+              firstSeenAt: now,
+              lastSeenAt: now,
+            })
+            .onConflictDoUpdate({
+              target: platformUsers.sub,
+              set: {
+                ...(normalizedGh === undefined ? {} : { githubUsername: normalizedGh }),
+                ...(normalizedCf === undefined ? {} : { cloudflareEmail: normalizedCf }),
+              },
+            })
+        );
+
+        const memberRows = yield* Effect.promise(() =>
+          db.select({ app: appAclMembers.app }).from(appAclMembers).where(eq(appAclMembers.userSub, sub))
+        );
+        const user = yield* getUserAccounts(sub);
+        return {
+          user,
+          previousGithubUsername,
+          memberApps: memberRows.map((row) => row.app),
+        } satisfies UpdateUserAccountsResult;
+      });
+
       return Acl.of({
         searchUsers,
         policyApp,
@@ -483,6 +689,8 @@ export class Acl extends Context.Service<Acl, {
         isSuperadmin,
         grantSuperadmin,
         listUsers,
+        getUserAccounts,
+        updateUserAccounts,
       });
     }));
 }

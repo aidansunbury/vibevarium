@@ -23,6 +23,7 @@ import { SecretsProvider } from "../integrations/secrets.ts";
 import { ConnectionsConfigService } from "../config/connections-schema.ts";
 import { Scaffold } from "../scaffold/index.ts";
 import { asScaffoldError } from "../scaffold/errors.ts";
+import { AccessSync } from "../access-sync/index.ts";
 import type { DeployAppPayload, DeployPreviewPayload, TeardownPreviewPayload } from "../previews/webhook.ts";
 import type { JobHandler, Outcome } from "./index.ts";
 
@@ -48,6 +49,11 @@ export interface DeliverWebhookPayload {
   readonly eventId: string | null;
   readonly source: string;
   readonly eventType: string;
+}
+
+export interface SyncAppAccessPayload {
+  readonly app: string;
+  readonly revokeGithubUsernames?: ReadonlyArray<string> | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -78,6 +84,7 @@ export const provisionStepPlan = (spec: {
 
 export const provisionHandler = Effect.gen(function*() {
   const scaffold = yield* Scaffold;
+  const accessSyncOption = yield* Effect.serviceOption(AccessSync);
 
   const handler: JobHandler = ({ job, steps, markStep }) =>
     Effect.gen(function*() {
@@ -137,6 +144,14 @@ export const provisionHandler = Effect.gen(function*() {
           deployment?.r2BucketName === undefined
             ? Effect.void
             : markStep("r2", "done", `R2 bucket: ${deployment.r2BucketName}`)
+        ),
+        Effect.tap(() =>
+          Option.isSome(accessSyncOption) && spec.previewOf === undefined
+            ? accessSyncOption.value.syncApp({ app: spec.name }).pipe(
+                Effect.tapError((cause) => Effect.logWarning(`Initial access sync failed for ${spec.name}: ${String(cause)}`)),
+                Effect.ignore,
+              )
+            : Effect.void
         ),
         Effect.map((value) =>
           ({
@@ -372,6 +387,29 @@ export const teardownPreviewHandler = Effect.gen(function*() {
           });
         }),
       );
+    });
+
+  return handler;
+});
+
+// ---------------------------------------------------------------------------
+// sync_app_access (best-effort GitHub repo + Cloudflare granular Worker IAM)
+// ---------------------------------------------------------------------------
+
+export const syncAppAccessHandler = Effect.gen(function*() {
+  const accessSync = yield* AccessSync;
+
+  const handler: JobHandler = ({ job }) =>
+    Effect.gen(function*() {
+      const payload = job.payload as unknown as SyncAppAccessPayload;
+      const result = yield* accessSync.syncApp({
+        app: payload.app,
+        revokeGithubUsernames: payload.revokeGithubUsernames,
+      });
+      return {
+        kind: "done",
+        result: result as unknown as Record<string, unknown>,
+      } satisfies Outcome;
     });
 
   return handler;

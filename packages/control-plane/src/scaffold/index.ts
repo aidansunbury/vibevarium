@@ -12,6 +12,7 @@ import { McpServer } from "effect/ai";
 import { mkdir, symlink } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { AccessSync } from "../access-sync/index.ts";
 import { deployTokenBroker } from "../deploys/cloudflare-token.ts";
 import { readAlchemyState, restoreAlchemyState } from "../deploys/local-state.ts";
 import { makeDeployStateStore } from "../deploys/state-store.ts";
@@ -338,6 +339,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         actorSub?: string,
         identity?: { readonly m2mClientId: string; readonly oidcRegistrationToken: string },
         repoUrl?: string,
+        cloudflareResources?: { readonly d1DatabaseId?: string | undefined; readonly r2BucketName?: string | undefined },
       ) {
         const app = yield* registry.register({
           name,
@@ -347,6 +349,8 @@ export class Scaffold extends Context.Service<Scaffold, {
             ? {}
             : { previewOf: preview.previewOf, previewPr: preview.previewPr }),
           ...(repoUrl === undefined ? {} : { repoUrl }),
+          ...(cloudflareResources?.d1DatabaseId === undefined ? {} : { d1DatabaseId: cloudflareResources.d1DatabaseId }),
+          ...(cloudflareResources?.r2BucketName === undefined ? {} : { r2BucketName: cloudflareResources.r2BucketName }),
         }, identity, actorSub);
         const discovered = yield* discovery.discoverApp(app);
         yield* syncGatewayTools.pipe(
@@ -520,6 +524,7 @@ export class Scaffold extends Context.Service<Scaffold, {
             oidcRegistrationToken: identity.oidc.registrationAccessToken,
           },
           repo.repoUrl,
+          { r2BucketName: deployment.r2BucketName },
         );
         if (actions !== undefined && deployStateStore !== undefined && identity !== undefined) {
           yield* deployStateStore.upsert(name, {
@@ -646,6 +651,10 @@ export class Scaffold extends Context.Service<Scaffold, {
         if (router !== undefined) yield* attempt(() => router.directory.delete(name));
         const isPreview = Option.isSome(existing) && existing.value.previewOf !== null;
         if (!isPreview && git.deleteRepo !== undefined) yield* git.deleteRepo(name);
+        const accessSyncOption = yield* Effect.serviceOption(AccessSync);
+        if (Option.isSome(accessSyncOption)) {
+          yield* accessSyncOption.value.cleanupApp(name);
+        }
         yield* registry.remove(name);
         return { name, deleted: true, workerDeleted: true, d1Deleted: true, repoDeleted: !isPreview } as const;
       });
