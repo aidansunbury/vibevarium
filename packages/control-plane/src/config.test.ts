@@ -1,7 +1,8 @@
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
-import { loadPlatformConfig } from "./config/index.ts";
+import { loadPlatformConfig, validateCapabilities } from "./config/index.ts";
+import { SecretsProvider } from "./integrations/secrets.ts";
 
 const ENV_KEYS = [
   "TERRARIUM_AUTH_PROVIDER",
@@ -13,6 +14,11 @@ const ENV_KEYS = [
   "WORKOS_CLIENT_ID",
   "WORKOS_API_KEY",
   "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_WORKERS_SUBDOMAIN",
+  "CLOUDFLARE_ZONE_ID",
+  "ALCHEMY_HOME",
+  "ROUTER_KV_NAMESPACE_ID",
   "GITHUB_APP_ID",
   "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_APP_PRIVATE_KEY_PATH",
@@ -114,6 +120,29 @@ describe("configuration-dependent required secrets", () => {
     const error = await expectConfigError({ TERRARIUM_DEPLOY_TARGETS: "cloudflare", CLOUDFLARE_API_TOKEN: undefined });
     expect(error).toContain("Cloudflare deploy target");
     expect(error).toContain("CLOUDFLARE_API_TOKEN");
+  });
+
+  it("offers direct Cloudflare deployments without a router KV namespace", async () => {
+    await withEnv({
+      TERRARIUM_DEPLOY_TARGETS: "cloudflare",
+      CLOUDFLARE_ACCOUNT_ID: "account",
+      CLOUDFLARE_WORKERS_SUBDOMAIN: "workers",
+      CLOUDFLARE_ZONE_ID: "zone",
+      ALCHEMY_HOME: "/data/alchemy-home",
+    }, async () => {
+      const result = await load();
+      if (result._tag === "Failure") throw result.failure;
+      const config = result.success;
+      expect(config.cloudflare?.routerNamespaceId).toBeUndefined();
+      const report = await Effect.runPromise(Effect.gen(function*() {
+        return yield* validateCapabilities(config, yield* SecretsProvider);
+      }).pipe(Effect.provide(SecretsProvider.envLayer)));
+      expect(report.deployTargets.cloudflare).toEqual({
+        enabled: true,
+        credentialsValid: true,
+        missing: [],
+      });
+    });
   });
 
   it("requires WorkOS credentials only when WorkOS auth is enabled", async () => {

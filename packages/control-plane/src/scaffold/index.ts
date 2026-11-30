@@ -62,7 +62,8 @@ export interface ScaffoldOptions {
     readonly workersSubdomain: string;
     /** Base domain app hostnames hang off of, e.g. `vibevarium.com`. */
     readonly domain: string;
-    readonly routerNamespaceId: string;
+    /** Set only for deployments that also serve apps through the legacy router. */
+    readonly routerNamespaceId?: string | undefined;
     readonly zoneId: string;
   } | undefined;
   /** Casdoor DCR config for auto-registering each app's OIDC client. */
@@ -246,16 +247,16 @@ export class Scaffold extends Context.Service<Scaffold, {
       const deployer = options.cloudflare === undefined
         ? undefined
         : new CloudflareDeployer(options.cloudflare);
-      const routerBindings = options.cloudflare === undefined
-        ? undefined
-        : yield* loadRouterBindings(workspaceRoot, options.cloudflare.accountId);
-      const routerDirectory = options.cloudflare === undefined
-        ? undefined
-        : new RouterDirectory({
+      const router = options.cloudflare?.routerNamespaceId
+        ? {
+          bindings: yield* loadRouterBindings(workspaceRoot, options.cloudflare.accountId),
+          directory: new RouterDirectory({
             accountId: options.cloudflare.accountId,
             namespaceId: options.cloudflare.routerNamespaceId,
             zoneId: options.cloudflare.zoneId,
-           });
+          }),
+        }
+        : undefined;
 
       const requirements = Effect.fnUntraced(function*(name: string) {
         if (!dnsLabel.test(name)) {
@@ -446,8 +447,10 @@ export class Scaffold extends Context.Service<Scaffold, {
           : { oidc, m2m, platformAudience: casdoor.platformAudience, issuer: casdoor.issuer };
         const deployment = yield* attempt(() => deployer.deploy(name, repo.directory, identity, features));
         if (phase !== undefined) yield* phase("deploy", deployment.hostname);
-        yield* attempt(() => routerBindings!.add(name));
-        yield* attempt(() => routerDirectory!.put(name, name));
+        if (router !== undefined) {
+          yield* attempt(() => router.bindings.add(name));
+          yield* attempt(() => router.directory.put(name, name));
+        }
         if (phase !== undefined) yield* phase("router", appUrl);
         const directoryEntry = yield* register(name, `${appUrl}/mcp`, oidc?.clientId, preview, actorSub,
           identity === undefined ? undefined : {
@@ -469,10 +472,10 @@ export class Scaffold extends Context.Service<Scaffold, {
       }, Effect.scoped);
 
       const syncCloudflareDirectory = Effect.fnUntraced(function*() {
-        if (routerDirectory === undefined) return;
+        if (router === undefined) return;
         const apps = yield* registry.list();
         yield* Effect.forEach(apps, (app) =>
-          attempt(() => routerDirectory.put(app.name, app.name)),
+          attempt(() => router.directory.put(app.name, app.name)),
           { discard: true },
         );
       });
@@ -560,9 +563,9 @@ export class Scaffold extends Context.Service<Scaffold, {
           }
         }
         // Worker.lookup cannot resolve a deleted worker during the router redeploy.
-        yield* attempt(() => routerBindings!.remove(name));
+        if (router !== undefined) yield* attempt(() => router.bindings.remove(name));
         yield* attempt(() => deployer.destroy(name, appDirectory));
-        yield* attempt(() => routerDirectory!.delete(name));
+        if (router !== undefined) yield* attempt(() => router.directory.delete(name));
         if (git.deleteRepo !== undefined) yield* git.deleteRepo(name);
         yield* registry.remove(name);
         return { name, deleted: true, workerDeleted: true, d1Deleted: true, repoDeleted: true } as const;

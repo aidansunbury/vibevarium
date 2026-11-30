@@ -247,7 +247,6 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         CLOUDFLARE_ACCOUNT_ID: "7bbaa8f97d6ababf1a5e29eb79491ce3",
         CLOUDFLARE_WORKERS_SUBDOMAIN: "modal-opencode-test",
         CLOUDFLARE_ZONE_ID: "c6ae3b555628f3c6c0fb3883c479dcc4",
-        ROUTER_KV_NAMESPACE_ID: "7953882922294f5b84298ba7d8794fe4",
         ALCHEMY_HOME: "/data/alchemy-home",
         TERRARIUM_DOMAIN: options.domain,
         SECRETS_PROVIDER: "aws",
@@ -260,8 +259,7 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         // Full postgres:// DSN for THIS stack's RDS (deploy script reads the
         // master password from the RDS-managed secret and writes this).
         DATABASE_URL: options.ecsDatabaseUrlArn,
-        // RouterDirectory reads CLOUDFLARE_API_TOKEN from env (Fargate has no
-        // Alchemy profile file).
+        // App deployments use this token from env (Fargate has no Alchemy profile).
         CLOUDFLARE_API_TOKEN: options.cloudflareApiTokenArn,
       },
       taskRoleManagedPolicyArns: [options.secretsPolicyArn],
