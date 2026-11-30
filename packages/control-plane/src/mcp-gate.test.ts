@@ -108,4 +108,31 @@ describe("meta-MCP gate", () => {
     expect(body.result._meta["io.modelcontextprotocol/serverInfo"].name).toBe("vibevarium-meta-mcp");
     expect(body.result.supportedVersions).toContain(MCP_PROTOCOL_VERSION);
   });
+
+  it("accepts the older initialization handshake from external clients", async () => {
+    const token = await Effect.runPromise(
+      fetchDevToken({ issuer: issuer.issuer, sub: "ada", audience: AUDIENCE }),
+    );
+    const response = await fetch(`${controlPlane.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token.access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "external-client", version: "0.0.1" },
+        },
+      }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.result.protocolVersion).toBe("2025-11-25");
+  });
 });
