@@ -113,6 +113,45 @@ describe("control-plane API", () => {
     await expect(api.subscribeEvent({ app: "tickets", source: "github" })).resolves.toEqual(subscription);
   });
 
+  it("accepts successful 201 app member and scaffold responses", async () => {
+    const member = { app: "tickets", userSub: "user-1", role: "member" };
+    const scaffold = { name: "tickets", url: "https://tickets.example.test" };
+    fetchMock
+      .mockResolvedValueOnce(Response.json(member, { status: 201 }))
+      .mockResolvedValueOnce(Response.json(scaffold, { status: 201 }));
+    const { api } = await import("./api");
+
+    await expect(api.addAclMember("tickets", "user-1", "member")).resolves.toEqual(member);
+    await expect(api.scaffold("tickets")).resolves.toEqual(scaffold);
+  });
+
+  it("preserves the message and status of API errors", async () => {
+    const body = { error: "Preview access is managed on tickets" };
+    fetchMock.mockResolvedValue(Response.json(body, { status: 409 }));
+    const { api } = await import("./api");
+
+    await expect(api.setVisibility("tickets-pr-1", "restricted")).rejects.toMatchObject({
+      status: 409,
+      body,
+      message: body.error,
+    });
+  });
+
+  it("handles a non-JSON gateway failure as an HTTP error", async () => {
+    fetchMock.mockResolvedValue(new Response("<h1>Bad Gateway</h1>", { status: 502 }));
+    const { api } = await import("./api");
+
+    await expect(api.apps()).rejects.toMatchObject({ status: 502, message: "HTTP 502" });
+  });
+
+  it("maps a 401 to an expired session before decoding its body", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 401 }));
+    const { api, isUnauthenticated } = await import("./api");
+
+    const error = await api.me().catch((cause: unknown) => cause);
+    expect(isUnauthenticated(error)).toBe(true);
+  });
+
   it("decodes platform users and superadmin grants", async () => {
     const users = [{
       sub: "user-1",
