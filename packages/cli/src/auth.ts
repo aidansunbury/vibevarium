@@ -15,18 +15,17 @@ import * as Schema from "effect/Schema";
 import { authFile, readJsonFile, writeJsonFile } from "./config.ts";
 
 // ---------------------------------------------------------------------------
-// OIDC client configuration (Logto). The CLI is a native/public application:
+// OIDC client configuration (Casdoor). The CLI is a native/public application:
 // no client secret, PKCE only. Defaults are the live tenant; overridable by env.
 // ---------------------------------------------------------------------------
-const ISSUER = (process.env.PLATFORM_OIDC_ISSUER ?? "https://auth.vibevarium.com/oidc").replace(/\/+$/, "");
-const CLIENT_ID = process.env.LOGTO_CLI_APP_ID ?? "a4mo5zbso2lrb6nipf7hj";
+const ISSUER = (process.env.PLATFORM_OIDC_ISSUER ?? "https://auth.vibevarium.com/orgs/vibevarium").replace(/\/+$/, "");
+const CLIENT_ID = process.env.CASDOOR_CLI_CLIENT_ID ?? "e0c1d4118c92dcd9167a";
 /** RFC 8707 resource indicator: keeps the access token audience-restricted. */
 const RESOURCE = process.env.PLATFORM_OIDC_AUDIENCE ?? "https://api.vibevarium.com/mcp";
 const LOOPBACK_PORT = Number(process.env.TERRARIUM_CLI_CALLBACK_PORT ?? 8919);
 const REDIRECT_URI = `http://127.0.0.1:${LOOPBACK_PORT}/callback`;
-// offline_access → refresh token; the api.vibevarium.com/mcp API scopes are granted
-// against the RFC 8707 resource indicator (and become the access token's scope).
-const SCOPES = "openid profile offline_access member admin apps:read apps:write";
+// offline_access requests a refresh token alongside the OIDC identity claims.
+const SCOPES = "openid profile email offline_access";
 
 const CachedSession = Schema.Struct({
   version: Schema.Literal(2),
@@ -82,6 +81,7 @@ const discoveryUrl = `${ISSUER}/.well-known/openid-configuration`;
 interface Discovery {
   readonly authorization_endpoint: string;
   readonly token_endpoint: string;
+  readonly revocation_endpoint?: string;
 }
 
 const fetchDiscovery = async (): Promise<Discovery> => {
@@ -167,9 +167,6 @@ const buildAuthorizeUrl = (challenge: string, state: string, authorizationEndpoi
   url.searchParams.set("code_challenge", challenge);
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("state", state);
-  // First-party apps auto-consent; asking for consent explicitly is what makes
-  // Logto grant offline_access (the refresh token) alongside the API scopes.
-  url.searchParams.set("prompt", "consent");
   return url;
 };
 
@@ -226,7 +223,7 @@ const waitForCallback = (state: string): Promise<{ code: string }> =>
     setTimeout(() => {
       server.close();
       reject(new Error(`Timed out waiting for the sign-in callback on ${REDIRECT_URI}`));
-    }, 5 * 60 * 1000);
+    }, 5 * 60 * 1000).unref();
   });
 
 const liveLogin = async (): Promise<CachedSession> => {
@@ -242,9 +239,8 @@ const liveLogin = async (): Promise<CachedSession> => {
   );
   const { code } = await callback;
 
-  // RFC 8707: the resource indicator must be repeated at the token exchange
-  // for Logto to issue a JWT access token audience-restricted to it (and to
-  // grant the offline_access refresh token alongside the API scopes).
+  // RFC 8707: repeat the resource indicator so the access token keeps the
+  // audience restriction from the authorization request.
   const tokens = await tokenRequest({
     grant_type: "authorization_code",
     client_id: CLIENT_ID,
@@ -391,7 +387,7 @@ export const login = Command.make("login", {}, () =>
   }),
 ).pipe(
   Command.withDescription(
-    "Log in via the OIDC issuer (loopback PKCE against Logto; PLATFORM_AUTH_MODE=dev uses the local dev issuer)",
+    "Log in via the OIDC issuer (loopback PKCE against Casdoor; PLATFORM_AUTH_MODE=dev uses the local dev issuer)",
   ),
 );
 
@@ -404,8 +400,8 @@ export const logout = Command.make("logout", {}, () =>
     if (cached._tag === "Some" && cached.value.refreshToken !== undefined) {
       yield* Effect.tryPromise({
         try: async () => {
-          const { token_endpoint } = await fetchDiscovery();
-          const revocation = token_endpoint.replace(/\/token$/, "/token/revocation");
+          const { token_endpoint, revocation_endpoint } = await fetchDiscovery();
+          const revocation = revocation_endpoint ?? token_endpoint.replace(/\/token$/, "/token/revocation");
           await fetch(revocation, {
             method: "POST",
             headers: { "content-type": "application/x-www-form-urlencoded" },

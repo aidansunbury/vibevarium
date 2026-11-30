@@ -102,7 +102,44 @@ if ! api GET "/api/get-application?id=admin/$DISCOVERY_NAME" | python3 -c "impor
     | python3 -c "import sys,json;d=json.load(sys.stdin);assert d.get('status')=='ok',d.get('msg');print('  created gateway discovery client')"
 fi
 
-# 7. Write the control-plane credentials to AWS Secrets Manager (never printed).
+# 7. Create or reconcile the public CLI client for browser sign-in with PKCE.
+CLI_APP_NAME="vibevarium-cli"
+CLI_CLIENT_ID="${CASDOOR_CLI_CLIENT_ID:-e0c1d4118c92dcd9167a}"
+CLI_UPDATE=$(api GET "/api/get-organization-applications?organization=$ORG" | python3 -c '
+import json, sys
+
+organization, name, client_id = sys.argv[1:]
+result = json.load(sys.stdin)
+assert result.get("status") == "ok", result.get("msg")
+existing = next((app for app in result.get("data") or [] if app["name"] == name), None)
+settings = {
+    "redirectUris": ["http://127.0.0.1:8919/callback"],
+    "grantTypes": ["authorization_code", "refresh_token"],
+    "tokenEndpointAuthMethod": "none",
+    "disableSignin": False,
+}
+if existing is None:
+    app = {
+        "owner": "admin", "name": name, "organization": organization,
+        "displayName": "Vibevarium CLI", "clientId": client_id,
+        "enablePassword": True, "enableSignUp": False,
+    }
+    print("/api/add-application")
+    print(json.dumps({**app, **settings}))
+elif any(existing.get(key) != value for key, value in settings.items()):
+    print("/api/update-application?id=admin/" + name)
+    print(json.dumps({**existing, **settings}))
+' "$ORG" "$CLI_APP_NAME" "$CLI_CLIENT_ID")
+if [ -n "$CLI_UPDATE" ]; then
+  {
+    IFS= read -r cli_endpoint
+    IFS= read -r cli_payload
+  } <<< "$CLI_UPDATE"
+  api POST "$cli_endpoint" "$cli_payload" \
+    | python3 -c 'import json, sys; result = json.load(sys.stdin); assert result.get("status") == "ok", result.get("msg"); print("  configured CLI application")'
+fi
+
+# 8. Write the control-plane credentials to AWS Secrets Manager (never printed).
 if command -v aws >/dev/null 2>&1 && { [ -n "${AWS_PROFILE:-}" ] || [ -n "${AWS_ACCESS_KEY_ID:-}" ]; }; then
   CREDS=$(api GET "/api/get-organization-applications?organization=$ORG" | python3 -c "
 import sys,json

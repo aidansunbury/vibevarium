@@ -35,5 +35,5 @@ export const rpcUrl = (appUrl: string) => `${appUrl.replace(/\/+$/, "")}/rpc`;
  * development (e.g. http://127.0.0.1:4100).
  */
 export const controlPlaneUrl = (
-  process.env.PLATFORM_CONTROL_PLANE_URL ?? "https://platform.vibevarium.com"
+  process.env.PLATFORM_CONTROL_PLANE_URL ?? "https://api.vibevarium.com"
 ).replace(/\/+$/, "");
