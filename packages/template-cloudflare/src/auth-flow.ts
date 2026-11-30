@@ -82,8 +82,13 @@ export interface Session {
   readonly expiresAt: number;
 }
 
-const SESSION_COOKIE = "vibevarium_session";
-const PENDING_COOKIE = "vibevarium_login";
+// Distinct from the control plane's `vibevarium_session` / `vibevarium_login`
+// cookies (which are set with Domain=.vibevarium.com). Sharing cookie names
+// across the parent domain and app subdomains causes browsers to send both
+// (older parent-domain cookie first per RFC 6265 §5.4.2), shadowing the app's
+// own session cookie and triggering an infinite login redirect loop.
+export const SESSION_COOKIE = "vibevarium_app_session";
+export const PENDING_COOKIE = "vibevarium_app_login";
 /** Pending-login transactions are good for 10 minutes. */
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const SESSIONS_TABLE = "_vibevarium_sessions";

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as Effect from "effect/Effect";
-import { AuthFlow, type Session, type SessionDatabase, type SessionPreparedStatement } from "./auth-flow.ts";
+import {
+  AuthFlow,
+  PENDING_COOKIE,
+  SESSION_COOKIE,
+  type Session,
+  type SessionDatabase,
+  type SessionPreparedStatement,
+} from "./auth-flow.ts";
 
 /** Minimal in-memory fake matching the D1 queries used by AuthFlow. */
 const makeFakeD1 = (): { db: SessionDatabase<never>; rows: Map<string, Record<string, unknown>> } => {
@@ -101,6 +108,11 @@ describe("template-cloudflare D1-backed AuthFlow", () => {
       flow.getSession(cookie) as Effect.Effect<Session | undefined, never, never>,
     );
     assert.equal(afterLogout, undefined);
+  });
+
+  it("uses app-scoped cookie names that do not collide with the control plane's .vibevarium.com cookies", () => {
+    assert.notEqual(SESSION_COOKIE, "vibevarium_session");
+    assert.notEqual(PENDING_COOKIE, "vibevarium_login");
   });
 
   it("evicts expired sessions on read", async () => {
