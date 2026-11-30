@@ -29,7 +29,7 @@ import {
   type GitHubOidcConfig,
   type VerifiedGitHubOidcClaims,
 } from "./github-oidc.ts";
-import { cloudflareDeployTokens } from "./cloudflare-token.ts";
+import { deployTokenBroker } from "./cloudflare-token.ts";
 import { decodeAlchemyState } from "./local-state.ts";
 import { makeDeployStateStore } from "./state-store.ts";
 
@@ -78,21 +78,6 @@ const resolveTargetName = (
   return previewNameForPr(claims.repoName, prNumber);
 };
 
-const tokenBroker = (options: DeployRoutesOptions) => Effect.gen(function*() {
-  const secrets = yield* SecretsProvider;
-  const minter = yield* secrets.resolve("GITHUB_DEPLOY_CLOUDFLARE_MINTER_TOKEN");
-  const rawPolicies = yield* secrets.resolve("GITHUB_DEPLOY_CLOUDFLARE_POLICIES");
-  if (!options.cloudflare || Option.isNone(minter) || Option.isNone(rawPolicies)) return undefined;
-  const policies: unknown = yield* Effect.try({
-    try: () => JSON.parse(rawPolicies.value) as unknown,
-    catch: () => new GitHubOidcError(503, "invalid_deploy_policy", "Invalid Cloudflare deploy token policies"),
-  });
-  if (!Array.isArray(policies) || policies.length === 0) {
-    return yield* Effect.fail(new GitHubOidcError(503, "invalid_deploy_policy", "Cloudflare deploy token policies are empty"));
-  }
-  return cloudflareDeployTokens(options.cloudflare.accountId, minter.value, policies);
-});
-
 export const deployRoutes = (options: DeployRoutesOptions) =>
   HttpRouter.use((router) =>
     Effect.gen(function*() {
@@ -100,7 +85,7 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
       const registry = yield* Registry;
       const discovery = yield* Discovery;
       const secrets = yield* SecretsProvider;
-      const getTokenBroker = tokenBroker(options).pipe(Effect.provideService(SecretsProvider, secrets));
+      const getTokenBroker = deployTokenBroker(options.cloudflare).pipe(Effect.provideService(SecretsProvider, secrets));
       const verifyOidc = makeGitHubOidcVerifier(options.oidc);
 
       const encryptionKey = yield* secrets.resolve("SESSION_ENCRYPTION_KEY").pipe(
