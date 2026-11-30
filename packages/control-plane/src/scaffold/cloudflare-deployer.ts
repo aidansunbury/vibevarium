@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 import { existsSync } from "node:fs";
 import { symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -109,9 +109,13 @@ export class CloudflareDeployer {
           maxBuffer: 4 * 1024 * 1024,
         });
       } catch (cause) {
-        const error = cause as { stdout?: string; stderr?: string; message?: string };
-        lastOutput = `${error.stdout ?? ""}\n${error.stderr ?? ""}`.trim();
-        if (!lastOutput.includes("InstanceNotFound")) break;
+        const error = cause as ExecFileException & { stdout?: string; stderr?: string };
+        const termination = error.signal
+          ? `Alchemy process terminated by ${error.signal}.`
+          : error.code === undefined ? "" : `Alchemy process failed (${error.code}).`;
+        const output = `${error.stdout ?? ""}\n${error.stderr ?? ""}`.trim();
+        lastOutput = [termination, output].filter(Boolean).join("\n");
+        if (error.signal || !output.includes("InstanceNotFound")) break;
         console.warn(`Alchemy ${command}: transient Workflow InstanceNotFound; retrying (${retryIndex + 1}/3)`);
       }
     }
