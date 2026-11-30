@@ -22,6 +22,7 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
   const jwk = await exportJWK(publicKey);
   const nativeFetch = globalThis.fetch;
   const cloudflareMethods: string[] = [];
+  let rejectMint = false;
   const casdoorRequests: string[] = [];
 
   vi.stubEnv("CASDOOR_PROVISIONER_CLIENT_ID", "provisioner-id");
@@ -53,6 +54,9 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
             permission_groups: [{ id: "28f4b596e7d643029c524985477ae49a" }],
           },
         ]);
+      }
+      if (rejectMint && init?.method === "POST") {
+        return Response.json({ success: false, errors: [{ code: 1001, message: "private upstream detail" }] }, { status: 400 });
       }
       return Response.json({ success: true, result: { id: "issued-token-id", value: "ephemeral-token" } });
     }
@@ -133,6 +137,15 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
       const token = await jwt();
       expect((await call("begin", { mode: "push" }, await jwt({ job_workflow_ref: "other" }))).status).toBe(403);
       expect((await call("begin", { mode: "push" }, await jwt({ ref: "refs/heads/other" }))).status).toBe(403);
+      rejectMint = true;
+      const rejected = await call("begin", { mode: "push" }, token);
+      expect(rejected.status).toBe(502);
+      expect(await rejected.json()).toEqual({
+        error: "cloudflare_token_error",
+        error_description: "Cloudflare could not mint the deploy token (HTTP 400; Cloudflare codes 1001)",
+      });
+      rejectMint = false;
+      cloudflareMethods.length = 0;
       const begin = await call("begin", { mode: "push" }, token);
       expect(begin.status).toBe(200);
       const response = await begin.json() as { deployId: string; alchemyState: string; env: Record<string, string> };
