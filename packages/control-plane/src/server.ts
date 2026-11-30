@@ -1,6 +1,7 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import { Auth, CurrentActor, InvalidTokenError, requireAuth } from "@vibevarium/auth";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
 import { McpProtocol, McpServer } from "effect/ai";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -42,12 +43,15 @@ import { Provisioning } from "./provisioning/index.ts";
 import { Handlers, JobRunner } from "./jobs/index.ts";
 import {
   deliverWebhookHandler,
+  deployAppHandler,
   deployPreviewHandler,
   provisionHandler,
   syncAppAccessHandler,
   teardownPreviewHandler,
 } from "./jobs/handlers.ts";
 import { previewWebhookRoutes } from "./previews/webhook.ts";
+import { deployRoutes } from "./deploys/routes.ts";
+import { DEFAULT_ALLOWED_WORKFLOW_REF, type GitHubOidcConfig } from "./deploys/github-oidc.ts";
 import { Events } from "./events/service.ts";
 import { connectionsConfig as defaultConnectionsConfig } from "./config/connections.config.ts";
 import { ConnectionsConfigService, validateConnectionsConfig, type ConnectionsConfig } from "./config/connections-schema.ts";
@@ -74,6 +78,7 @@ export interface ControlPlaneOptions {
     readonly resource: string;
     readonly scope: string;
   } | undefined;
+  readonly githubOidc?: GitHubOidcConfig | undefined;
   readonly scaffold?: ScaffoldOptions | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   /**
@@ -212,7 +217,9 @@ const operationalRoutes = (options: {
             details: decoded.failure.message,
           }, { status: 400 });
         }
-        const app = yield* registry.register(decoded.success);
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        const actorSub = Option.isSome(actor) ? actor.value.sub : undefined;
+        const app = yield* registry.register(decoded.success, undefined, actorSub);
         return yield* HttpServerResponse.json(app, { status: 201 });
       })));
 
@@ -273,7 +280,6 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const servicesLayer = Layer.mergeAll(
     Discovery.layer({
       timeoutMs: options.discoveryTimeoutMs ?? 3_000,
-      protocol: options.scaffold?.mode === "cloudflare" ? McpProtocol.v2026_07_28 : McpProtocol.v2025_11_25,
       ...options.discoveryM2M !== undefined
         ? { token: mintDiscoveryToken(options.discoveryM2M) }
         : options.discoveryToken === undefined
@@ -362,9 +368,12 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     Layer.provide(aclLayer),
     Layer.provide(accessSyncGitLayer),
   );
-  const scaffoldLayer = Scaffold.layer(options.scaffold).pipe(
-    Layer.provide(Layer.mergeAll(aclLayer, secretsLayer, accessSyncLayer)),
-  );
+  const deployWorkflowRef = options.githubOidc?.allowedWorkflowRef ?? process.env.GITHUB_DEPLOY_WORKFLOW_REF ?? DEFAULT_ALLOWED_WORKFLOW_REF;
+  const deployAudience = (options.githubOidc?.audience || options.baseUrl || "https://api.vibevarium.com").replace(/\/+$/, "");
+  const scaffoldLayer = Scaffold.layer({
+    ...options.scaffold,
+    githubActions: { workflowRef: deployWorkflowRef, audience: deployAudience },
+  }).pipe(Layer.provide(Layer.mergeAll(secretsLayer, databaseLayer, accessSyncLayer)));
   // Per-app secrets → the app's own Worker secrets (Cloudflare). Built only
   // when the Cloudflare target is configured; the CF API token resolves via
   // the SecretsProvider (CLOUDFLARE_API_TOKEN). Absent otherwise — the routes
@@ -399,6 +408,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const handlersLayer = Layer.unwrap(Effect.gen(function*() {
     const provision = yield* provisionHandler;
     const deliverWebhook = yield* deliverWebhookHandler;
+    const deployApp = yield* deployAppHandler;
     const deployPreview = yield* deployPreviewHandler;
     const teardownPreview = yield* teardownPreviewHandler;
     const syncAppAccess = yield* syncAppAccessHandler;
@@ -408,6 +418,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         resolve: {
           provision,
           deliver_webhook: deliverWebhook,
+          deploy_app: deployApp,
           deploy_preview: deployPreview,
           teardown_preview: teardownPreview,
           sync_app_access: syncAppAccess,
@@ -464,9 +475,28 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(aclLayer),
     ),
     previewWebhookRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
+      Layer.provide(databaseLayer),
       Layer.provide(aclLayer),
       Layer.provide(secretsLayer),
       Layer.provide(jobRunnerLayer),
+    ),
+    deployRoutes({
+      oidc: options.githubOidc ?? {
+        audience: deployAudience,
+        repositoryOwner: options.scaffold?.github?.org ?? process.env.GITHUB_ORG ?? "terrarium-sandbox",
+        allowedWorkflowRef: deployWorkflowRef,
+      },
+      cloudflare: options.scaffold?.cloudflare === undefined
+        ? undefined
+        : {
+          accountId: options.scaffold.cloudflare.accountId,
+          domain: options.scaffold.cloudflare.domain,
+          zoneId: options.scaffold.cloudflare.zoneId,
+        },
+      casdoor: options.scaffold?.casdoor,
+    }).pipe(
+      Layer.provide(databaseLayer),
+      Layer.provide(secretsLayer),
     ),
     eventsRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
       Layer.provide(eventsLayer),
@@ -475,13 +505,16 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(connectionsConfigLayer),
     ),
     jobRunnerWorkerLayer,
-    authFlowRoutes.pipe(Layer.provide(aclLayer)),
+    authFlowRoutes(authEnabled).pipe(Layer.provide(aclLayer)),
     Scaffold.routes(makeGated({ authEnabled, guiAuthEnabled })).pipe(Layer.provide(scaffoldLayer)),
     Provisioning.routes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
+      Layer.provide(aclLayer),
       Layer.provide(provisioningLayer),
       Layer.provide(configLayer),
     ),
-    aclRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
+    aclRoutes(makeGated({ authEnabled, guiAuthEnabled }), {
+      cloudflareAccountId: options.scaffold?.cloudflare?.accountId,
+    }).pipe(
       Layer.provide(aclLayer),
       Layer.provide(jobRunnerLayer),
     ),
@@ -519,7 +552,8 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       name: "vibevarium-meta-mcp",
       version: "0.0.1",
       path: MCP_INTERNAL_PATH,
-      protocols: [McpProtocol.v2025_11_25],
+      // External MCP clients can still connect over the older transport.
+      protocols: [PlatformMcpProtocol, McpProtocol.v2025_11_25],
     })),
     Layer.provide(servicesLayer),
   );

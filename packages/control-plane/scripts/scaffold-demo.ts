@@ -1,5 +1,6 @@
 import { startDevIssuer } from "@vibevarium/dev-issuer";
-import { McpClient, McpProtocol } from "effect/ai";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
+import { McpClient } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import assert from "node:assert/strict";
@@ -86,7 +87,7 @@ const callThroughGateway = (gatewayUrl: string, token: string) =>
       name: "vibevarium-scaffold-proof",
       version: "0.0.1",
       url: `${gatewayUrl}/mcp`,
-      protocol: McpProtocol.v2025_11_25,
+      protocol: PlatformMcpProtocol,
       headers: { authorization: `Bearer ${token}` },
       timeout: 10_000,
     })),

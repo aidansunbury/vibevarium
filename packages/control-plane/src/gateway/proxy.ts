@@ -1,4 +1,5 @@
-import { McpClient, McpProtocol } from "effect/ai";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
+import { McpClient } from "effect/ai";
 import type * as McpClientError from "effect/ai/McpClientError";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Context from "effect/Context";
@@ -76,9 +77,7 @@ export class AppProxy extends Context.Service<AppProxy, {
             name: "vibevarium-gateway",
             version: "0.0.1",
             url: app.value.url,
-            protocol: new URL(app.value.url).hostname.endsWith(".workers.dev")
-              ? McpProtocol.v2026_07_28
-              : McpProtocol.v2025_11_25,
+            protocol: PlatformMcpProtocol,
             headers: forwardedHeaders(callerHeaders),
             timeout: options.timeoutMs,
           })),

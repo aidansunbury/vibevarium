@@ -13,7 +13,7 @@
  * plane, unlike the app's /openapi.json).
  *
  * Auth: a first-party session cookie set by the server's /auth/callback — no
- * token is held in JS; every call is `credentials: "same-origin"`. A 401 maps
+ * token is held in JS; every call is `credentials: "include"`. A 401 maps
  * to `UnauthenticatedError` and the router bounces to /auth/login.
  */
 import * as Effect from "effect/Effect";
@@ -36,7 +36,7 @@ export const isUnauthenticated = (error: unknown): error is UnauthenticatedError
   error instanceof UnauthenticatedError ||
   (typeof error === "object" && error !== null && (error as { _tag?: string })._tag === "UnauthenticatedError");
 
-/** A non-2xx that isn't a 401 — status plus the server's error body. */
+/** An HTTP failure with the original status and any JSON error body. */
 export class ApiError extends Error {
   readonly _tag = "ApiError";
   constructor(
@@ -44,41 +44,24 @@ export class ApiError extends Error {
     readonly body: unknown,
   ) {
     super(
-      typeof body === "object" && body !== null && "error_description" in body
-        ? String((body as { error_description: unknown }).error_description)
+      typeof body === "object" && body !== null
+        ? serverErrorMessage(body) ?? `HTTP ${status}`
         : `HTTP ${status}`,
     );
   }
 }
 
-/**
- * Every gated route 401s with this body when the session is missing/expired.
- * DECLARED on every endpoint below: without it, Effect's HttpApiClient throws
- * "Decode: undeclared status code (401 …)" — an error shape isSessionExpired
- * can't match, so the session bounce never fires and the raw decode error
- * leaks into the page (the integrations-page bug). With the declaration, a
- * 401 decodes into this schema and isSessionExpired matches `response.status`.
- */
-const ErrorBody = Schema.Struct({
-  error: Schema.optional(Schema.String),
-  error_description: Schema.optional(Schema.String),
-});
-const Unauthorized = ErrorBody.pipe(HttpApiSchema.status(401));
-const Forbidden = ErrorBody.pipe(HttpApiSchema.status(403));
-const BadRequest = ErrorBody.pipe(HttpApiSchema.status(400));
-const NotFound = ErrorBody.pipe(HttpApiSchema.status(404));
-const Conflict = ErrorBody.pipe(HttpApiSchema.status(409));
-
-export const isApiError = (error: unknown): error is ApiError =>
-  error instanceof ApiError ||
-  (typeof error === "object" && error !== null && (error as { _tag?: string })._tag === "ApiError");
+const serverErrorMessage = (body: object): string | undefined => {
+  if ("error_description" in body && typeof body.error_description === "string") {
+    return body.error_description;
+  }
+  if ("error" in body && typeof body.error === "string") return body.error;
+};
 
 export const errorMessage = (error: unknown): string => {
-  if (typeof error === "object" && error !== null && "error_description" in error) {
-    const description = error.error_description;
-    if (typeof description === "string") return description;
-  }
-  return error instanceof Error ? error.message : String(error);
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null) return serverErrorMessage(error) ?? String(error);
+  return String(error);
 };
 
 // --- response schemas (mirror the hand-written routes) ------------------------
@@ -107,6 +90,7 @@ export const PreviewRow = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   status: Schema.Literals(["deploying", "tearing_down", "failed", "unknown", "up", "down"]),
   jobId: Schema.optional(Schema.String),
+  runUrl: Schema.optional(Schema.String),
   error: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type PreviewRow = typeof PreviewRow.Type;
@@ -115,6 +99,7 @@ export const AppSettingsResponse = Schema.Struct({
   name: Schema.String,
   settings: Schema.Struct({
     autoPreviewDeploys: Schema.optional(Schema.Boolean),
+    autoPushDeploys: Schema.optional(Schema.Boolean),
   }),
 });
 export type AppSettingsResponse = typeof AppSettingsResponse.Type;
@@ -263,6 +248,7 @@ export type AclMember = typeof AclMember.Type;
 
 export const AppAcl = Schema.Struct({
   app: Schema.String,
+  policyApp: Schema.optional(Schema.NullOr(Schema.String)),
   visibility: Schema.Literals(["internal", "restricted"]),
   createdBy: Schema.NullOr(Schema.String),
   createdByName: Schema.optional(Schema.NullOr(Schema.String)),
@@ -273,6 +259,17 @@ export const AppAcl = Schema.Struct({
     isAdmin: Schema.Boolean,
     isSuperadmin: Schema.Boolean,
   }),
+  cloudflareLinks: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        workerUrl: Schema.String,
+        d1DatabaseName: Schema.String,
+        d1Url: Schema.NullOr(Schema.String),
+        r2BucketName: Schema.NullOr(Schema.String),
+        r2Url: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
 });
 export type AppAcl = typeof AppAcl.Type;
 
@@ -362,12 +359,14 @@ export type ProvisionStep = typeof ProvisionStep.Type;
 
 export const ProvisionStatus = Schema.Struct({
   jobId: Schema.String,
+  kind: Schema.optional(Schema.String),
   name: Schema.String,
   status: Schema.Literals(["pending", "running", "succeeded", "failed", "dead"]),
   steps: Schema.Array(ProvisionStep),
   result: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   error: Schema.optional(Schema.String),
   spec: Schema.Record(Schema.String, Schema.Unknown),
+  createdAt: Schema.optional(Schema.String),
 });
 export type ProvisionStatus = typeof ProvisionStatus.Type;
 
@@ -382,102 +381,96 @@ const OpsApi = HttpApi.make("ControlPlane")
           auth: Schema.Literals(["on", "off"]),
           isSuperadmin: Schema.optional(Schema.Boolean),
         }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("apps", "/apps", {
         success: Schema.Struct({ apps: Schema.Array(AppRow) }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("directory", "/directory", {
         success: Schema.Struct({ apps: Schema.Array(AppRow), tools: Schema.Array(DirectoryTool) }),
-        error: Unauthorized,
       }))
-      .add(HttpApiEndpoint.post("discover", "/discover", { success: Schema.Unknown, error: Unauthorized }))
+      .add(HttpApiEndpoint.post("discover", "/discover", { success: Schema.Unknown }))
       .add(HttpApiEndpoint["delete"]("deleteApp", "/apps/:name", {
         params: { name: Schema.String },
         success: Schema.Unknown,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.post("scaffold", "/scaffold", {
         payload: Schema.Struct({ name: Schema.String }),
-        success: Schema.Unknown,
-        error: Unauthorized,
+        success: Schema.Unknown.pipe(HttpApiSchema.status(201)),
       }))
       .add(HttpApiEndpoint.get("provisioningOptions", "/provisioning/options", {
         success: ProvisioningOptions,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.post("provision", "/provisioning", {
         payload: ProvisionSpec,
         success: Schema.Struct({ jobId: Schema.String }).pipe(HttpApiSchema.status(202)),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("provisionRequirements", "/provisioning/requirements/:name", {
         params: { name: Schema.String },
         success: ProvisionRequirements,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("provisionStatus", "/provisioning/:jobId", {
         params: { jobId: Schema.String },
         success: ProvisionStatus,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.post("createPreview", "/apps/:name/previews", {
         params: { name: Schema.String },
         payload: Schema.Struct({ pr: Schema.String }),
         success: Schema.Struct({ jobId: Schema.String }).pipe(HttpApiSchema.status(202)),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("previews", "/previews", {
         success: Schema.Struct({ previews: Schema.Array(PreviewRow) }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("appSettings", "/apps/:name/settings", {
         params: { name: Schema.String },
         success: AppSettingsResponse,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.patch("updateAppSettings", "/apps/:name/settings", {
         params: { name: Schema.String },
-        payload: Schema.Struct({ autoPreviewDeploys: Schema.optional(Schema.Boolean) }),
+        payload: Schema.Struct({
+          autoPreviewDeploys: Schema.optional(Schema.Boolean),
+          autoPushDeploys: Schema.optional(Schema.Boolean),
+        }),
         success: AppSettingsResponse,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("appHistory", "/apps/:name/history", {
         params: { name: Schema.String },
         success: Schema.Struct({ history: Schema.Array(ProvisionStatus) }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("appAcl", "/apps/:name/acl", {
         params: { name: Schema.String },
         success: AppAcl,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.put("setVisibility", "/apps/:name/acl/visibility", {
         params: { name: Schema.String },
         payload: Schema.Struct({ visibility: Schema.Literals(["internal", "restricted"]) }),
         success: Schema.Unknown,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.post("addAclMember", "/apps/:name/acl/members", {
         params: { name: Schema.String },
         payload: Schema.Struct({ sub: Schema.String, role: Schema.Literals(["admin", "member"]) }),
-        success: Schema.Unknown,
-        error: Unauthorized,
+        success: Schema.Unknown.pipe(HttpApiSchema.status(201)),
       }))
       .add(HttpApiEndpoint["delete"]("removeAclMember", "/apps/:name/acl/members/:sub", {
         params: { name: Schema.String, sub: Schema.String },
         success: Schema.Unknown,
-        error: Unauthorized,
+      }))
+      .add(HttpApiEndpoint.get("searchAppUsers", "/apps/:name/acl/users", {
+        params: { name: Schema.String },
+        query: Schema.Struct({ q: Schema.String }),
+        success: Schema.Struct({
+          users: Schema.Array(Schema.Struct({
+            sub: Schema.String,
+            name: Schema.NullOr(Schema.String),
+            email: Schema.NullOr(Schema.String),
+          })),
+        }),
       }))
       .add(HttpApiEndpoint.post("syncAppAccess", "/apps/:name/acl/sync", {
         params: { name: Schema.String },
         success: Schema.Struct({ app: Schema.String, queued: Schema.Boolean }).pipe(HttpApiSchema.status(202)),
-        error: [Unauthorized, Forbidden, BadRequest],
       }))
       .add(HttpApiEndpoint.get("myAccounts", "/me/accounts", {
         success: UserAccounts,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.put("updateMyAccounts", "/me/accounts", {
         payload: Schema.Struct({
@@ -485,11 +478,9 @@ const OpsApi = HttpApi.make("ControlPlane")
           cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
         }),
         success: UserAccounts,
-        error: [Unauthorized, BadRequest],
       }))
       .add(HttpApiEndpoint.get("platformUsers", "/platform/users", {
         success: Schema.Struct({ users: Schema.Array(PlatformUser) }),
-        error: [Unauthorized, Forbidden],
       }))
       .add(HttpApiEndpoint.put("updateUserAccounts", "/platform/users/:sub/accounts", {
         params: { sub: Schema.String },
@@ -498,81 +489,66 @@ const OpsApi = HttpApi.make("ControlPlane")
           cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
         }),
         success: UserAccounts,
-        error: [Unauthorized, Forbidden, BadRequest],
       }))
       .add(HttpApiEndpoint.post("grantSuperadmin", "/platform/superadmins", {
         payload: Schema.Struct({ sub: Schema.String }),
         success: Schema.Struct({ granted: Schema.String }).pipe(HttpApiSchema.status(201)),
-        error: [Unauthorized, Forbidden, BadRequest],
       })),
   )
   .add(
     HttpApiGroup.make("integrations", { topLevel: true })
       .add(HttpApiEndpoint.get("integrations", "/integrations", {
         success: Schema.Struct({ integrations: Schema.Array(IntegrationView) }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("integrationGrants", "/integrations/grants", {
         success: Schema.Struct({ grants: Schema.Array(GrantPair) }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.post("grantIntegration", "/integrations/:integration/grants", {
         params: { integration: Schema.String },
         payload: Schema.Struct({ app: Schema.String }),
         success: Schema.Unknown.pipe(HttpApiSchema.status(201)),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint["delete"]("revokeIntegration", "/integrations/:integration/grants/:app", {
         params: { integration: Schema.String, app: Schema.String },
         success: Schema.Unknown,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("integrationAudit", "/integrations/:integration/audit", {
         params: { integration: Schema.String },
         success: Schema.Struct({ audit: Schema.Array(AuditRow) }),
-        error: Unauthorized,
       })),
   )
   .add(
     HttpApiGroup.make("connections", { topLevel: true })
       .add(HttpApiEndpoint.get("providers", "/connections/providers", {
         success: Schema.Struct({ providers: Schema.Array(ProviderView) }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("connections", "/connections", {
         success: Schema.Struct({ connections: Schema.Array(ConnectionView) }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.post("startConnection", "/connections/start", {
         payload: Schema.Struct({ provider: Schema.String, scopes: Schema.optional(Schema.Array(Schema.String)) }),
         success: Schema.Struct({ authorization_url: Schema.String }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.post("revokeConnection", "/connections/revoke", {
         payload: Schema.Struct({ connectionId: Schema.String }),
         success: Schema.Unknown,
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.get("grants", "/grants", {
         success: Schema.Struct({ grants: Schema.Array(GrantView) }),
-        error: Unauthorized,
       }))
       .add(HttpApiEndpoint.post("revokeGrant", "/grants/revoke", {
         payload: Schema.Struct({ grantId: Schema.String }),
         success: Schema.Unknown,
-        error: Unauthorized,
       })),
   )
   .add(
     HttpApiGroup.make("events", { topLevel: true })
       .add(HttpApiEndpoint.get("eventSources", "/events/sources", {
         success: Schema.Struct({ sources: Schema.Array(EventSourceView) }),
-        error: [Unauthorized, Forbidden],
       }))
       .add(HttpApiEndpoint.get("eventSubscriptions", "/events/subscriptions", {
         query: Schema.Struct({ app: Schema.optional(Schema.String), source: Schema.optional(Schema.String) }),
         success: Schema.Struct({ subscriptions: Schema.Array(EventSubscriptionView) }),
-        error: [Unauthorized, Forbidden],
       }))
       .add(HttpApiEndpoint.post("subscribeEvent", "/events/subscriptions", {
         payload: Schema.Struct({
@@ -582,12 +558,10 @@ const OpsApi = HttpApi.make("ControlPlane")
           scopes: Schema.optional(Schema.Array(Schema.String)),
         }),
         success: EventSubscriptionView.pipe(HttpApiSchema.status(201)),
-        error: [Unauthorized, Forbidden, BadRequest, NotFound, Conflict],
       }))
       .add(HttpApiEndpoint["delete"]("unsubscribeEvent", "/events/subscriptions/:id", {
         params: { id: Schema.String },
         success: Schema.Unknown,
-        error: [Unauthorized, Forbidden],
       }))
       .add(HttpApiEndpoint.get("eventDeliveries", "/events/deliveries", {
         query: Schema.Struct({
@@ -595,7 +569,6 @@ const OpsApi = HttpApi.make("ControlPlane")
           status: Schema.optional(Schema.String),
         }),
         success: Schema.Struct({ deliveries: Schema.Array(EventDeliveryView) }),
-        error: [Unauthorized, Forbidden],
       })),
   )
   .add(
@@ -603,7 +576,6 @@ const OpsApi = HttpApi.make("ControlPlane")
       .add(HttpApiEndpoint.get("secrets", "/secrets", {
         query: Schema.Struct({ app: Schema.String }),
         success: Schema.Struct({ secrets: Schema.Array(SecretMeta), app: Schema.String }),
-        error: [Unauthorized, Forbidden],
       }))
       .add(HttpApiEndpoint.put("putSecret", "/secrets", {
         payload: Schema.Struct({
@@ -612,7 +584,6 @@ const OpsApi = HttpApi.make("ControlPlane")
           app: Schema.String,
         }),
         success: Schema.Unknown,
-        error: [Unauthorized, Forbidden],
       }))
       .add(HttpApiEndpoint["delete"]("deleteSecret", "/secrets", {
         payload: Schema.Struct({
@@ -620,27 +591,10 @@ const OpsApi = HttpApi.make("ControlPlane")
           app: Schema.String,
         }),
         success: Schema.Unknown,
-        error: [Unauthorized, Forbidden],
       })),
   );
 
 // --- the client ---------------------------------------------------------------
-
-// A 401 is an expired/missing session regardless of the exact error wrapper the
-// Effect client produces. Effect's HttpApiClient surfaces it as an
-// HttpClientError whose reason is a DecodeError carrying the response — the
-// status lives at `error.reason.response.status`, not `error.response.status` —
-// and the tag varies across versions. Match a 401 at any nesting depth.
-const hasStatus401 = (value: unknown, depth: number): boolean => {
-  if (depth > 4 || typeof value !== "object" || value === null) return false;
-  const record = value as Record<string, unknown>;
-  if (record.status === 401) return true;
-  for (const key of ["response", "reason", "error", "cause"]) {
-    if (hasStatus401(record[key], depth + 1)) return true;
-  }
-  return false;
-};
-export const isSessionExpired = (error: unknown): boolean => hasStatus401(error, 0);
 
 /**
  * The API origin. Same-origin in single-container dev (relative `/`). In the
@@ -651,31 +605,30 @@ export const isSessionExpired = (error: unknown): boolean => hasStatus401(error,
  */
 export const API_ORIGIN: string = (import.meta.env?.VITE_API_ORIGIN as string | undefined) ?? "";
 
-const transport = Layer.effect(
-  HttpClient.HttpClient,
-  Effect.map(
-    HttpClient.HttpClient,
-    (client): HttpClient.HttpClient =>
-      HttpClient.transformResponse(
-        Effect.catchIf(
-          isSessionExpired,
-          () => Effect.fail(new UnauthenticatedError("the session is missing or expired")),
-        ),
-        // oxlint-disable-next-line typescript/no-explicit-any
-      )(client as any) as HttpClient.HttpClient,
-  ),
-).pipe(
-  Layer.provide(
-    FetchHttpClient.layer.pipe(
-      // "include" carries the cross-subdomain session cookie; "same-origin"
-      // would drop it on api.<domain> from platform.<domain>.
-      Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { credentials: "include" })),
-    ),
-  ),
+const transport = FetchHttpClient.layer.pipe(
+  Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { credentials: "include" })),
 );
 
 const clientPromise = Effect.runPromise(
-  Effect.provide(HttpApiClient.make(OpsApi, { baseUrl: API_ORIGIN === "" ? undefined : API_ORIGIN }), transport),
+  Effect.gen(function*() {
+    const client = yield* HttpClient.HttpClient;
+    // Handle HTTP failures before endpoint decoding. Routers and upstream
+    // proxies can return errors that aren't part of an endpoint's contract.
+    const httpClient = HttpClient.transformResponse(client, Effect.flatMap((response) => {
+      if (response.status >= 200 && response.status < 300) return Effect.succeed(response);
+      if (response.status === 401) {
+        return Effect.fail(new UnauthenticatedError("the session is missing or expired"));
+      }
+      return Effect.flatMap(
+        response.json.pipe(Effect.orElseSucceed(() => undefined)),
+        (body) => Effect.fail(new ApiError(response.status, body)),
+      );
+    }));
+    return yield* HttpApiClient.makeWith(OpsApi, {
+      httpClient,
+      baseUrl: API_ORIGIN === "" ? undefined : API_ORIGIN,
+    });
+  }).pipe(Effect.provide(transport)),
 );
 
 const run = <A>(effect: Effect.Effect<A, unknown>): Promise<A> => Effect.runPromise(effect);
@@ -698,8 +651,10 @@ export const api = {
     clientPromise.then((client) => run(client.createPreview({ params: { name }, payload: { pr } }))),
   previews: () => clientPromise.then((client) => run(client.previews())),
   appSettings: (name: string) => clientPromise.then((client) => run(client.appSettings({ params: { name } }))),
-  updateAppSettings: (name: string, patch: { readonly autoPreviewDeploys?: boolean }) =>
-    clientPromise.then((client) => run(client.updateAppSettings({ params: { name }, payload: patch }))),
+  updateAppSettings: (
+    name: string,
+    patch: { readonly autoPreviewDeploys?: boolean; readonly autoPushDeploys?: boolean },
+  ) => clientPromise.then((client) => run(client.updateAppSettings({ params: { name }, payload: patch }))),
   appHistory: (name: string) => clientPromise.then((client) => run(client.appHistory({ params: { name } }))),
 
   appAcl: (name: string) => clientPromise.then((client) => run(client.appAcl({ params: { name } }))),
@@ -714,6 +669,8 @@ export const api = {
   myAccounts: () => clientPromise.then((client) => run(client.myAccounts())),
   updateMyAccounts: (payload: { githubUsername?: string | null; cloudflareEmail?: string | null }) =>
     clientPromise.then((client) => run(client.updateMyAccounts({ payload }))),
+  searchAppUsers: (name: string, q: string) =>
+    clientPromise.then((client) => run(client.searchAppUsers({ params: { name }, query: { q } }))),
   platformUsers: () => clientPromise.then((client) => run(client.platformUsers())),
   updateUserAccounts: (sub: string, payload: { githubUsername?: string | null; cloudflareEmail?: string | null }) =>
     clientPromise.then((client) => run(client.updateUserAccounts({ params: { sub }, payload }))),

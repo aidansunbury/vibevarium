@@ -132,6 +132,66 @@ describe("admin user listing and superadmin promotion", () => {
       const initialBody = await initialList.json() as { users: Array<{ sub: string; isSuperadmin: boolean }> };
       expect(initialBody.users.some((u) => u.sub === "super-1" && u.isSuperadmin)).toBe(true);
 
+      const register = (name: string, token: string, previewOf?: string) =>
+        fetch(`${cp.url}/apps`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ name, url: "https://example.test/mcp", previewOf }),
+        });
+      const parent = "restricted-app";
+      const preview = "restricted-app-pr-1";
+      expect((await register(parent, superToken)).status).toBe(201);
+      expect((await register(preview, memberToken, parent)).status).toBe(201);
+      // A refresh must preserve the original creator and preview lineage.
+      expect((await register(preview, superToken)).status).toBe(201);
+      const changeVisibility = (name: string) => fetch(`${cp.url}/apps/${name}/acl/visibility`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${superToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ visibility: "restricted" }),
+      });
+      expect((await changeVisibility(parent)).status).toBe(200);
+      expect((await changeVisibility(preview)).status).toBe(409);
+      const readAcl = (token: string) => fetch(`${cp.url}/apps/${preview}/acl`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect((await readAcl(memberToken)).status).toBe(403);
+      const previewAcl = await readAcl(superToken);
+      expect(await previewAcl.json()).toMatchObject({
+        policyApp: parent,
+        visibility: "restricted",
+        createdBy: "member-1",
+        members: [{ userSub: "super-1", role: "admin" }],
+        caller: { isAdmin: true, isSuperadmin: true },
+      });
+      const previews = await fetch(`${cp.url}/previews`, {
+        headers: { authorization: `Bearer ${memberToken}` },
+      });
+      expect(await previews.json()).toEqual({ previews: [] });
+
+      const addParentMember = await fetch(`${cp.url}/apps/${parent}/acl/members`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${superToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ sub: "member-1", role: "member" }),
+      });
+      expect(addParentMember.status).toBe(201);
+      const inheritedAccess = await readAcl(memberToken);
+      expect(inheritedAccess.status).toBe(200);
+      expect(await inheritedAccess.json()).toMatchObject({
+        caller: { isAdmin: false, isSuperadmin: false },
+      });
+
+      const search = (token: string) => fetch(`${cp.url}/apps/${parent}/acl/users?q=ada`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect((await search(memberToken)).status).toBe(403);
+      const appAdmin = await fetch(`${cp.url}/apps/${parent}/acl/members`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${superToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ sub: "member-1", role: "admin" }),
+      });
+      expect(appAdmin.status).toBe(201);
+      expect((await search(memberToken)).status).toBe(200);
+
       // Superadmin promotes member-1.
       const promote = await fetch(`${cp.url}/platform/superadmins`, {
         method: "POST",
@@ -177,7 +237,7 @@ describe("admin user listing and superadmin promotion", () => {
         name: "demo-app",
         url: "https://demo-app.vibevarium.com/mcp",
         repoUrl: "https://github.com/terrarium-sandbox/demo-app",
-      });
+      }, undefined, "user-ada");
       yield* Effect.promise(() =>
         db.insert(platformUsers).values({
           sub: "user-ada",
@@ -187,12 +247,15 @@ describe("admin user listing and superadmin promotion", () => {
           lastSeenAt: "2026-01-02T00:00:00.000Z",
         })
       );
-      yield* acl.seedCreator("demo-app", "user-ada");
       const view = yield* acl.getAcl("demo-app");
       const members = yield* acl.listMembers("demo-app");
-      return { view, members };
+      const matches = yield* acl.searchUsers("LOVELACE ada@example");
+      const wildcard = yield* acl.searchUsers("%");
+      return { view, members, matches, wildcard };
     })));
 
+    expect(result.matches).toEqual([{ sub: "user-ada", name: "Ada Lovelace", email: "ada@example.com" }]);
+    expect(result.wildcard).toEqual([]);
     expect(result.view._tag).toBe("Some");
     if (result.view._tag === "Some") {
       expect(result.view.value).toMatchObject({

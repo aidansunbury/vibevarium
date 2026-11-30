@@ -12,8 +12,11 @@ import { McpServer } from "effect/ai";
 import { mkdir, symlink } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Acl } from "../acl/index.ts";
 import { AccessSync } from "../access-sync/index.ts";
+import { deployTokenBroker } from "../deploys/cloudflare-token.ts";
+import { readAlchemyState, restoreAlchemyState } from "../deploys/local-state.ts";
+import { makeDeployStateStore } from "../deploys/state-store.ts";
+import { Database } from "../store/database.ts";
 import { Directory, Discovery, type DirectoryTool } from "../discovery/index.ts";
 import { AppProxy } from "../gateway/proxy.ts";
 import { syncGatewayTools } from "../gateway/tools.ts";
@@ -75,6 +78,7 @@ export interface ScaffoldOptions {
     /** The platform audience every app also accepts (Option B′). */
     readonly platformAudience: string;
   } | undefined;
+  readonly githubActions?: { readonly workflowRef: string; readonly audience: string };
   readonly github?: {
     readonly appId: string;
     /** Path to a PEM file on disk (env mode). */
@@ -212,6 +216,12 @@ export class Scaffold extends Context.Service<Scaffold, {
     readonly prNumber: number;
     readonly headSha: string;
   }) => Effect.Effect<ScaffoldResult, ScaffoldError>;
+  /** Redeploy an existing registered app from a specific git commit SHA (push auto-deploy). */
+  readonly deployApp: (input: {
+    readonly appName: string;
+    readonly headSha: string;
+    readonly onPhase?: (phase: "checkout" | "deploy" | "discover", detail?: string) => Effect.Effect<void>;
+  }) => Effect.Effect<ScaffoldResult, ScaffoldError>;
   readonly remove: (
     name: string,
   ) => Effect.Effect<{
@@ -226,13 +236,20 @@ export class Scaffold extends Context.Service<Scaffold, {
   static readonly layer = (options: ScaffoldOptions = {}) =>
     Layer.effect(Scaffold)(Effect.gen(function*() {
       const registry = yield* Registry;
-      const acl = yield* Acl;
       const directory = yield* Directory;
       const discovery = yield* Discovery;
       const proxy = yield* AppProxy;
       const mcpServer = yield* McpServer.McpServer;
       const git = yield* GitProvider;
       const secrets = yield* SecretsProvider;
+      const databaseOpt = yield* Effect.serviceOption(Database);
+      const deployEncKey = yield* secrets.resolve("SESSION_ENCRYPTION_KEY").pipe(
+        Effect.flatMap((key) => Option.isSome(key) ? Effect.succeed(key) : secrets.resolve("CONNECTIONS_TOKEN_ENCRYPTION_KEY")),
+        Effect.map(Option.getOrUndefined),
+      );
+      const deployStateStore = Option.isSome(databaseOpt)
+        ? makeDeployStateStore(databaseOpt.value.db, deployEncKey)
+        : undefined;
       const getProvisioner = Effect.gen(function*() {
         const [id, secret] = yield* Effect.all([
           secrets.resolve("CASDOOR_PROVISIONER_CLIENT_ID"),
@@ -334,12 +351,7 @@ export class Scaffold extends Context.Service<Scaffold, {
           ...(repoUrl === undefined ? {} : { repoUrl }),
           ...(cloudflareResources?.d1DatabaseId === undefined ? {} : { d1DatabaseId: cloudflareResources.d1DatabaseId }),
           ...(cloudflareResources?.r2BucketName === undefined ? {} : { r2BucketName: cloudflareResources.r2BucketName }),
-        }, identity);
-        // Seed the creator as the app's ACL admin (docs/previews-and-acl.md
-        // Part 2). Previews inherit the parent's ACL instead (no new rows).
-        if (actorSub !== undefined && preview === undefined) {
-          yield* acl.seedCreator(name, actorSub);
-        }
+        }, identity, actorSub);
         const discovered = yield* discovery.discoverApp(app);
         yield* syncGatewayTools.pipe(
           Effect.provideService(McpServer.McpServer, mcpServer),
@@ -357,7 +369,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         };
       });
 
-      const createLocal = Effect.fnUntraced(function*(name: string, actorSub?: string) {
+      const createLocal = Effect.fnUntraced(function*(name: string, preview?: { readonly previewOf: string; readonly previewPr: string }, actorSub?: string) {
         if (options.issuer === undefined || options.issuer.length === 0) {
           return yield* Effect.fail(new ScaffoldError(
             503,
@@ -383,7 +395,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         yield* attempt(() => waitForHealth(running, startupTimeoutMs)).pipe(
           Effect.tapError(() => attempt(() => processes.stop(name))),
         );
-        const directoryEntry = yield* register(name, `${running.url}/mcp`, undefined, undefined, actorSub, undefined, repo.repoUrl);
+        const directoryEntry = yield* register(name, `${running.url}/mcp`, undefined, preview, actorSub, undefined, repo.repoUrl);
         if (directoryEntry.discoveryWarning !== undefined) {
           return yield* Effect.fail(new ScaffoldError(
             502,
@@ -413,7 +425,45 @@ export class Scaffold extends Context.Service<Scaffold, {
         const appUrl = `https://${name}.${options.cloudflare!.domain}`;
         const casdoor = options.casdoor;
         const provisioner = casdoor === undefined ? undefined : yield* getProvisioner;
-        const files = yield* attempt(() => materializeCloudflareTemplate(templateRoot, name, features));
+        const actions = yield* Effect.gen(function*() {
+          if (preview !== undefined || options.github === undefined || options.githubActions === undefined ||
+            options.cloudflare?.routerNamespaceId !== undefined || !deployEncKey || !deployStateStore || !provisioner || !casdoor) {
+            return undefined;
+          }
+          const broker = yield* deployTokenBroker(options.cloudflare).pipe(Effect.provideService(SecretsProvider, secrets));
+          if (broker === undefined) return undefined;
+          // Check the actual runner policy before committing the workflow and
+          // selecting GitHub Actions for this app.
+          const probe = yield* broker.mint(`vibevarium-${name}-provision-check`).pipe(
+            Effect.catch((error) => error.code === "cloudflare_token_permission_denied"
+              ? Effect.logWarning("Cloudflare token cannot mint deploy tokens; using webhook deploys").pipe(Effect.as(undefined))
+              : Effect.fail(error)),
+          );
+          if (probe === undefined) return undefined;
+          yield* broker.revoke(probe.id);
+          return options.githubActions;
+        }).pipe(Effect.mapError((error) => new ScaffoldError(error.status, error.message)));
+        const files = yield* attempt(() => materializeCloudflareTemplate(templateRoot, name, features, actions !== undefined));
+        if (actions !== undefined) {
+          const workflowRef = actions.workflowRef.replace("@refs/heads/", "@").replace("@refs/tags/", "@");
+          files[".github/workflows/deploy.yml"] = [
+            "name: Deploy app",
+            "on:",
+            "  push:",
+            "    branches: [main]",
+            "  pull_request:",
+            "    types: [opened, synchronize, reopened, ready_for_review, closed]",
+            "permissions:",
+            "  contents: read",
+            "  id-token: write",
+            "jobs:",
+            "  deploy:",
+            `    uses: ${JSON.stringify(workflowRef)}`,
+            "    with:",
+            `      control-plane-url: ${JSON.stringify(actions.audience)}`,
+            "",
+          ].join("\n");
+        }
         const repo = yield* git.createRepo(name, files).pipe(
           Effect.catch((error) =>
             error.status === 409 && git.resumeRepo !== undefined
@@ -458,13 +508,16 @@ export class Scaffold extends Context.Service<Scaffold, {
         const identity = oidc === undefined || m2m === undefined || casdoor === undefined
           ? undefined
           : { oidc, m2m, platformAudience: casdoor.platformAudience, issuer: casdoor.issuer };
-        const deployment = yield* attempt(() => deployer.deploy(name, repo.directory, identity, features));
+        const deployment = yield* attempt(() => deployer.deploy(name, repo.directory, identity, features, actions !== undefined));
         if (phase !== undefined) yield* phase("deploy", deployment.hostname);
         if (router !== undefined) {
           yield* attempt(() => router.bindings.add(name));
           yield* attempt(() => router.directory.put(name, name));
         }
         if (phase !== undefined) yield* phase("router", appUrl);
+        const alchemyState = actions === undefined
+          ? undefined
+          : yield* attempt(() => readAlchemyState(repo.directory, name));
         const directoryEntry = yield* register(name, `${appUrl}/mcp`, oidc?.clientId, preview, actorSub,
           identity === undefined ? undefined : {
             m2mClientId: identity.m2m.clientId,
@@ -473,6 +526,14 @@ export class Scaffold extends Context.Service<Scaffold, {
           repo.repoUrl,
           { r2BucketName: deployment.r2BucketName },
         );
+        if (actions !== undefined && deployStateStore !== undefined && identity !== undefined) {
+          yield* deployStateStore.upsert(name, {
+            oidcClientSecret: identity.oidc.clientSecret,
+            m2mClientSecret: identity.m2m.clientSecret,
+            alchemyState,
+            r2Enabled: features.includes("r2"),
+          });
+        }
         if (phase !== undefined) yield* phase("directory");
         return {
           name,
@@ -518,7 +579,7 @@ export class Scaffold extends Context.Service<Scaffold, {
             return yield* Effect.fail(new ScaffoldError(404, `Parent app ${preview.previewOf} is not registered`));
           }
         }
-        return yield* (mode === "cloudflare" ? createCloudflare(name, preview, actorSub) : createLocal(name, actorSub));
+        return yield* (mode === "cloudflare" ? createCloudflare(name, preview, actorSub) : createLocal(name, preview, actorSub));
       });
 
       const createTracked = Effect.fnUntraced(function*(
@@ -546,7 +607,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         }
         return yield* (mode === "cloudflare"
           ? createCloudflare(name, preview, actorSub, phase, features)
-          : createLocal(name, actorSub));
+          : createLocal(name, preview, actorSub));
       });
 
       const removeLocal = Effect.fnUntraced(function*(name: string) {
@@ -564,7 +625,14 @@ export class Scaffold extends Context.Service<Scaffold, {
           return yield* Effect.fail(new ScaffoldError(503, "Cloudflare deployment is not configured"));
         }
         const appDirectory = join(appsRoot, name);
+        const state = yield* (deployStateStore?.read(name) ?? Effect.succeed(undefined));
         const existing = yield* registry.get(name);
+        if (state !== undefined && Option.isSome(existing) && existing.value.previewOf !== null) {
+          return yield* Effect.fail(new ScaffoldError(409, "Close the pull request to delete this GitHub Actions preview"));
+        }
+        if (state?.alchemyState !== undefined) {
+          yield* attempt(() => restoreAlchemyState(appDirectory, name, state.alchemyState!));
+        }
         if (options.casdoor !== undefined && Option.isSome(existing)) {
           const { oidcClientId, m2mClientId } = existing.value;
           if (m2mClientId !== null) {
@@ -579,7 +647,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         }
         // Worker.lookup cannot resolve a deleted worker during the router redeploy.
         if (router !== undefined) yield* attempt(() => router.bindings.remove(name));
-        yield* attempt(() => deployer.destroy(name, appDirectory));
+        yield* attempt(() => deployer.destroy(name, appDirectory, state !== undefined));
         if (router !== undefined) yield* attempt(() => router.directory.delete(name));
         const isPreview = Option.isSome(existing) && existing.value.previewOf !== null;
         if (!isPreview && git.deleteRepo !== undefined) yield* git.deleteRepo(name);
@@ -703,6 +771,58 @@ export class Scaffold extends Context.Service<Scaffold, {
         } satisfies ScaffoldResult;
       }, Effect.scoped);
 
+      const deployApp = Effect.fnUntraced(function*(input: {
+        readonly appName: string;
+        readonly headSha: string;
+        readonly onPhase?: (phase: "checkout" | "deploy" | "discover", detail?: string) => Effect.Effect<void>;
+      }) {
+        if (mode !== "cloudflare" || deployer === undefined || options.cloudflare === undefined) {
+          return yield* Effect.fail(new ScaffoldError(503, "Cloudflare deployment is not configured"));
+        }
+        if (git.checkoutRef === undefined) {
+          return yield* Effect.fail(new ScaffoldError(503, "GitHub checkout is not configured for push deploys"));
+        }
+        if (!dnsLabel.test(input.appName)) {
+          return yield* Effect.fail(new ScaffoldError(400, "Invalid DNS-label-safe app name"));
+        }
+        const existing = yield* registry.get(input.appName);
+        if (Option.isNone(existing) || existing.value.previewOf !== null) {
+          return yield* Effect.fail(new ScaffoldError(404, `App ${input.appName} is not registered`));
+        }
+
+        const repo = yield* git.checkoutRef(input.appName, input.appName, input.headSha);
+        if (input.onPhase !== undefined) {
+          yield* input.onPhase("checkout", `Checked out ${input.headSha.slice(0, 7)}`);
+        }
+        const appUrl = `https://${input.appName}.${options.cloudflare.domain}`;
+        const deployment = yield* attempt(() => deployer.deploy(input.appName, repo.directory));
+        if (input.onPhase !== undefined) {
+          yield* input.onPhase("deploy", `Deployed ${deployment.hostname}`);
+        }
+        const directoryEntry = yield* register(
+          input.appName,
+          `${appUrl}/mcp`,
+          existing.value.oidcClientId ?? undefined,
+          undefined,
+          undefined,
+          undefined,
+          repo.repoUrl,
+        );
+        if (input.onPhase !== undefined) {
+          yield* input.onPhase("discover", `Discovered ${directoryEntry.tools.length} tool(s)`);
+        }
+        return {
+          name: input.appName,
+          url: appUrl,
+          audience: "unauthenticated-real-spike",
+          repoUrl: repo.repoUrl,
+          processId: 0,
+          hostname: deployment.hostname,
+          deployment,
+          directoryEntry,
+        } satisfies ScaffoldResult;
+      });
+
       const remove = Effect.fnUntraced(function*(name: string) {
         const existing = yield* registry.get(name);
         if (Option.isNone(existing)) {
@@ -712,7 +832,7 @@ export class Scaffold extends Context.Service<Scaffold, {
       });
 
       yield* syncCloudflareDirectory();
-      return Scaffold.of({ requirements, create, createTracked, deployPreview, remove });
+      return Scaffold.of({ requirements, create, createTracked, deployPreview, deployApp, remove });
     })).pipe(
       Layer.provide(options.github === undefined
         ? LocalGitProvider.layer(options.appsRoot ?? join(options.workspaceRoot ?? defaultWorkspaceRoot, "apps"))

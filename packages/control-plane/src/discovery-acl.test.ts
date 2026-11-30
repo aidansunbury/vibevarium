@@ -1,7 +1,8 @@
 import { fetchDevToken } from "@vibevarium/auth";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
 import { startDevIssuer } from "@vibevarium/dev-issuer";
 import { startTicketsServer } from "@vibevarium/template/server";
-import { McpClient, McpProtocol } from "effect/ai";
+import { McpClient } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -22,7 +23,7 @@ const listMcpTools = (mcpUrl: string, token: string) =>
           name: "acl-test-client",
           version: "0.0.1",
           url: mcpUrl,
-          protocol: McpProtocol.v2025_11_25,
+          protocol: PlatformMcpProtocol,
           headers: { authorization: `Bearer ${token}` },
         }),
       ),
@@ -45,7 +46,7 @@ const callMcpTool = (mcpUrl: string, token: string, toolName: string, args: Reco
           name: "acl-test-client",
           version: "0.0.1",
           url: mcpUrl,
-          protocol: McpProtocol.v2025_11_25,
+          protocol: PlatformMcpProtocol,
           headers: { authorization: `Bearer ${token}` },
         }),
       ),

@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, errorMessage, isUnauthenticated, type PlatformUser } from "../api";
+import { api, errorMessage, isUnauthenticated } from "../api";
 import { useSession } from "./__root";
 import { Badge } from "@vibevarium/ui/components/badge";
 import { Button } from "@vibevarium/ui/components/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@vibevarium/ui/components/card";
 import { Input } from "@vibevarium/ui/components/input";
 import { Label } from "@vibevarium/ui/components/label";
+import { UserPicker, type UserOption } from "@vibevarium/ui/components/user-picker";
 import { Separator } from "@vibevarium/ui/components/separator";
 import {
   Table,
@@ -33,6 +34,7 @@ const formatTimestamp = (value: string | null): string => {
 function AdminPage() {
   const session = useSession();
   const queryClient = useQueryClient();
+  const [selectedUser, setSelectedUser] = useState<UserOption | null>(null);
   const [manualSub, setManualSub] = useState("");
   const [promotingSub, setPromotingSub] = useState<string | null>(null);
   const [editingSub, setEditingSub] = useState<string | null>(null);
@@ -98,10 +100,10 @@ function AdminPage() {
     });
   };
 
-  const handlePromoteRow = (user: PlatformUser) => {
+  const handlePromoteRow = (user: UserOption) => {
     const label = user.name ? `${user.name} (${user.sub})` : user.sub;
     if (!globalThis.confirm?.(`Promote ${label} to super admin?`)) return;
-    promote.mutate(user.sub);
+    promote.mutate(user.sub, { onSuccess: () => setSelectedUser(null) });
   };
 
   return (
@@ -269,22 +271,44 @@ function AdminPage() {
 
           <Separator />
 
-          <form onSubmit={handleManualPromote} className="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <div className="flex flex-1 flex-col gap-1.5">
-              <Label htmlFor="promote-sub">Promote by user ID</Label>
-              <Input
-                id="promote-sub"
-                placeholder="Paste a user sub (UUID)"
-                value={manualSub}
-                onChange={(event) => setManualSub(event.target.value)}
-                disabled={promote.isPending}
-              />
-            </div>
-            <Button type="submit" variant="outline" disabled={promote.isPending || manualSub.trim().length === 0}>
-              <UserPlusIcon data-icon="inline-start" />
+          <div className="flex flex-wrap items-end gap-2">
+            <UserPicker
+              label="Find a user to promote"
+              users={users.data?.users.filter((user) => !user.isSuperadmin) ?? []}
+              value={selectedUser}
+              onChange={setSelectedUser}
+              status={users.isPending ? "Loading users…" : users.isError ? errorMessage(users.error) : undefined}
+              disabled={promote.isPending}
+            />
+            <Button
+              variant="outline"
+              disabled={selectedUser === null || promote.isPending}
+              onClick={() => {
+                if (selectedUser !== null) handlePromoteRow(selectedUser);
+              }}
+            >
               Promote
             </Button>
-          </form>
+          </div>
+          <details>
+            <summary className="cursor-pointer text-sm text-muted-foreground">Promote by user ID</summary>
+            <form onSubmit={handleManualPromote} className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+              <div className="flex flex-1 flex-col gap-1.5">
+                <Label htmlFor="promote-sub">Promote by user ID</Label>
+                <Input
+                  id="promote-sub"
+                  placeholder="Paste a user sub (UUID)"
+                  value={manualSub}
+                  onChange={(event) => setManualSub(event.target.value)}
+                  disabled={promote.isPending}
+                />
+              </div>
+              <Button type="submit" variant="outline" disabled={promote.isPending || manualSub.trim().length === 0}>
+                <UserPlusIcon data-icon="inline-start" />
+                Promote
+              </Button>
+            </form>
+          </details>
         </CardContent>
       </Card>
     </div>

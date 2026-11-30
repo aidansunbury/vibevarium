@@ -1,4 +1,5 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
+import { OAuthProvidersCatalog } from "../components/connections/oauth-connections";
 import { ProxiedSecrets } from "../components/connections/proxied-secrets";
 import { Webhooks } from "../components/connections/webhooks";
 
@@ -7,13 +8,7 @@ export const Route = createFileRoute("/connections")({ component: ConnectionsPag
 function ConnectionsPage() {
   return (
     <div className="flex flex-col gap-6">
-      <p className="text-sm text-muted-foreground">
-        Platform-level credentials and webhooks. Looking for your personal OAuth connections or GitHub handle?{" "}
-        <Link to="/profile" className="font-medium text-foreground underline underline-offset-4">
-          Manage them in Profile
-        </Link>
-        .
-      </p>
+      <OAuthProvidersCatalog />
       <ProxiedSecrets />
       <Webhooks />
     </div>

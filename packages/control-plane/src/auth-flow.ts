@@ -638,9 +638,8 @@ const logoutRoute = Effect.gen(function*() {
 });
 
 /** GET /auth/me — the actor for the GUI header. */
-const meRoute = Effect.gen(function*() {
+const meRoute = (acl: Context.Service.Shape<typeof Acl>) => Effect.gen(function*() {
   const guiAuth = yield* GuiAuth;
-  const acl = yield* Effect.serviceOption(Acl);
   const request = yield* HttpServerRequest.HttpServerRequest;
   const sessionId = request.cookies[SESSION_COOKIE];
   const resolved = yield* Effect.result(sessionId === undefined ? Effect.succeed(undefined) : guiAuth.getSession(sessionId));
@@ -649,7 +648,7 @@ const meRoute = Effect.gen(function*() {
   if (session === undefined) {
     return HttpServerResponse.jsonUnsafe({ actor: null, auth: "on", isSuperadmin: false });
   }
-  const isSuperadmin = Option.isSome(acl) ? yield* acl.value.isSuperadmin(session.sub) : false;
+  const isSuperadmin = yield* acl.isSuperadmin(session.sub);
   return yield* HttpServerResponse.json({
     actor: { sub: session.sub, name: session.name },
     auth: "on",
@@ -657,12 +656,15 @@ const meRoute = Effect.gen(function*() {
   });
 });
 
-export const authFlowRoutes = HttpRouter.use((router) =>
+export const authFlowRoutes = (authEnabled: boolean) => HttpRouter.use((router) =>
   Effect.gen(function*() {
     yield* router.add("GET", "/auth/login", loginRoute);
     yield* router.add("GET", "/auth/callback", callbackRoute);
     yield* router.add("POST", "/auth/logout", logoutRoute);
-    yield* router.add("GET", "/auth/me", meRoute);
+    const acl = yield* Acl;
+    yield* router.add("GET", "/auth/me", authEnabled ? meRoute(acl) : Effect.succeed(
+      HttpServerResponse.jsonUnsafe({ actor: null, auth: "off", isSuperadmin: false }),
+    ));
   })
 );
 

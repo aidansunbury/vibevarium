@@ -1,0 +1,153 @@
+name: Deploy app
+
+on:
+  workflow_call:
+    inputs:
+      control-plane-url:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: vibevarium-app-deploy-${{ github.repository }}-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+        github.base_ref == 'main' && (github.event.action == 'closed' || !github.event.pull_request.draft))
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.11.1
+
+      - name: Install and build
+        run: |
+          pnpm install --no-frozen-lockfile
+          pnpm build
+
+      - name: Deploy or remove app
+        env:
+          CONTROL_PLANE_URL: ${{ inputs.control-plane-url }}
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          origin = os.environ["CONTROL_PLANE_URL"].rstrip("/")
+          if urllib.parse.urlsplit(origin).scheme != "https":
+              sys.exit("The deploy endpoint requires HTTPS")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect)
+
+          def call(path, body):
+              oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+              query = urllib.parse.urlencode({"audience": origin})
+              oidc = urllib.request.Request(
+                  f"{oidc_url}&{query}",
+                  headers={"Authorization": f'Bearer {os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}'},
+              )
+              with opener.open(oidc, timeout=30) as response:
+                  token = json.load(response)["value"]
+              request = urllib.request.Request(
+                  origin + path,
+                  data=json.dumps(body).encode(),
+                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+              )
+              try:
+                  with opener.open(request, timeout=60) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as error:
+                  sys.exit(f"{path} returned HTTP {error.code}")
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              mode = "push"
+              target = {"mode": mode}
+          else:
+              mode = "teardown" if event["action"] == "closed" else "preview"
+              target = {"mode": mode, "prNumber": event["number"]}
+
+          begin = call("/deploys/begin", {
+              **target,
+              "commitMessage": (event.get("head_commit") or {}).get("message", ""),
+          })
+          if begin["skip"]:
+              print(f'Deploy skipped ({begin["reason"]})')
+              sys.exit(0)
+
+          complete = {
+              **target,
+              "deployId": begin["deployId"],
+              "targetName": begin["targetName"],
+              "status": "failed",
+          }
+          env = begin["env"]
+          for key, value in env.items():
+              if key.endswith("_SECRET") or key == "CLOUDFLARE_API_TOKEN":
+                  print("::add-mask::" + value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"), flush=True)
+          stage = Path(".alchemy/state") / env["STACK_NAME"] / "live"
+          command = "destroy" if mode == "teardown" else "deploy"
+          started = False
+
+          try:
+              snapshot = json.loads(begin["alchemyState"]) if begin["alchemyState"] else {}
+              if snapshot:
+                  stage.mkdir(parents=True, exist_ok=True)
+                  for name, contents in snapshot.items():
+                      if not name.endswith(".json") or "/" in name or "\\" in name or "\x00" in name:
+                          raise ValueError("Invalid state filename")
+                      (stage / name).write_text(contents)
+              if mode != "teardown" or snapshot:
+                  child_env = {key: value for key, value in os.environ.items() if not key.startswith("ACTIONS_ID_TOKEN_")}
+                  child_env.update(env, CI="1", ALCHEMY_PHASE="plan")
+                  started = True
+                  subprocess.run(
+                      ["pnpm", "exec", "alchemy", command, "--stage", "live", "--no-input", "--yes"],
+                      env=child_env,
+                      timeout=780,
+                      check=True,
+                  )
+              complete["status"] = "succeeded"
+          except (OSError, ValueError, subprocess.SubprocessError) as error:
+              complete["error"] = f"Alchemy {command} failed ({type(error).__name__}). See GitHub Actions logs."
+          finally:
+              try:
+                  if started and (mode != "teardown" or complete["status"] == "failed"):
+                      files = {file.name: file.read_text() for file in stage.glob("*.json") if file.is_file()}
+                      if files:
+                          complete["alchemyState"] = json.dumps(files)
+              except OSError:
+                  complete["status"] = "failed"
+                  complete["error"] = "Failed to read the Alchemy state. See GitHub Actions logs."
+              call("/deploys/complete", complete)
+
+          if complete["status"] != "succeeded":
+              sys.exit(complete["error"])

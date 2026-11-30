@@ -5,7 +5,8 @@
  * into `effect/cli` subcommands and flags, and executes invocations through
  * the control plane's meta-MCP endpoint (`/mcp`) with the user's SSO bearer.
  */
-import { McpClient, McpProtocol, McpSchema } from "effect/ai";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
+import { McpClient, McpSchema } from "effect/ai";
 import type * as McpClientError from "effect/ai/McpClientError";
 import * as CliError from "effect/cli/CliError";
 import * as Command from "effect/cli/Command";
@@ -143,7 +144,7 @@ const callMcpTool = (
           name: "vibevarium-cli",
           version: cliVersion,
           url: `${controlPlaneUrl}/mcp`,
-          protocol: McpProtocol.v2025_11_25,
+          protocol: PlatformMcpProtocol,
           headers,
         }),
       ),

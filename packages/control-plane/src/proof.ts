@@ -1,6 +1,7 @@
 import { startTicketsServer } from "@vibevarium/template/server";
 import assert from "node:assert/strict";
-import { McpClient, McpProtocol } from "effect/ai";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
+import { McpClient } from "effect/ai";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -18,6 +19,7 @@ const OPEN_TICKET = "TicketsApi_OpenTicket_send";
 const A_OPEN_TICKET = `tickets-a_${OPEN_TICKET}`;
 const B_OPEN_TICKET = `tickets-b_${OPEN_TICKET}`;
 const MARKER = "proof-from-agent";
+const CUSTOM_APP_MCP_URL = "https://tickets-a.example.test/mcp";
 
 interface RecordedRequest {
   readonly url: string;
@@ -97,7 +99,7 @@ const requiredTool = (tools: ReadonlyArray<McpSchema.Tool>, name: string) => {
 const atLeast = (receipt: typeof Receipt.Type) =>
   new URLSearchParams({ stream: receipt.stream, version: String(receipt.version) });
 
-const makeRecordingFetch = (requests: Array<RecordedRequest>): typeof globalThis.fetch =>
+const makeRecordingFetch = (requests: Array<RecordedRequest>, localAppUrl: string): typeof globalThis.fetch =>
   Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
@@ -116,14 +118,16 @@ const makeRecordingFetch = (requests: Array<RecordedRequest>): typeof globalThis
         headers: Object.fromEntries(request.headers.entries()),
         ...(text === undefined ? {} : { body }),
       });
-      return globalThis.fetch(request);
+      return globalThis.fetch(request.url === CUSTOM_APP_MCP_URL
+        ? new Request(`${localAppUrl}/mcp`, request)
+        : request);
     },
     { preconnect() {} },
   );
 
 const childToolCalls = (requests: ReadonlyArray<RecordedRequest>, appUrl: string) =>
   requests.filter((request) => {
-    if (request.url !== `${appUrl}/mcp` || !Predicate.isReadonlyObject(request.body)) return false;
+    if (request.url !== appUrl || !Predicate.isReadonlyObject(request.body)) return false;
     if (request.body.method !== "tools/call" || !Predicate.isReadonlyObject(request.body.params)) return false;
     return request.body.params.name === OPEN_TICKET;
   });
@@ -138,10 +142,10 @@ export const runGatewayProof = Effect.gen(function*() {
     discoveryIntervalMs: 0,
     discoveryTimeoutMs: 1_000,
     callTimeoutMs: 750,
-    fetch: makeRecordingFetch(transportLedger),
+    fetch: makeRecordingFetch(transportLedger, appA.url),
   });
 
-  yield* Effect.promise(() => postJson(`${gateway.url}/apps`, { name: "tickets-a", url: `${appA.url}/mcp` }));
+  yield* Effect.promise(() => postJson(`${gateway.url}/apps`, { name: "tickets-a", url: CUSTOM_APP_MCP_URL }));
   yield* Effect.promise(() => postJson(`${gateway.url}/apps`, { name: "tickets-b", url: `${appB.url}/mcp` }));
   const initialDiscovery = Schema.decodeUnknownSync(DiscoveryResponse)(yield* Effect.promise(() =>
     postJson(`${gateway.url}/discover`, undefined)
@@ -155,7 +159,7 @@ export const runGatewayProof = Effect.gen(function*() {
       name: "vibevarium-gateway-proof",
       version: "0.0.1",
       url: `${gateway.url}/mcp`,
-      protocol: McpProtocol.v2025_11_25,
+      protocol: PlatformMcpProtocol,
       headers: { authorization: "Bearer proof-token", "x-spike-marker": MARKER },
       timeout: 5_000,
     }).pipe(Layer.provide(FetchHttpClient.layer)),
@@ -217,7 +221,7 @@ export const runGatewayProof = Effect.gen(function*() {
     requestJson(`${appA.url}/TicketById/proof-a-2?${atLeast(receiptAAfterKill)}`)
   );
 
-  const forwardedCalls = childToolCalls(transportLedger, appA.url).filter((request) =>
+  const forwardedCalls = childToolCalls(transportLedger, CUSTOM_APP_MCP_URL).filter((request) =>
     request.headers["x-spike-marker"] === MARKER
   );
   const forwardedHeaderProof = forwardedCalls[0];
@@ -285,6 +289,7 @@ export const runGatewayProof = Effect.gen(function*() {
     assert.ok(forwardedHeaderProof, "the child MCP transport must carry the caller marker header");
     assert.equal(forwardedHeaderProof.headers.authorization, undefined, "the unauthenticated MCP gate strips unverified tokens");
     assert.equal(forwardedHeaderProof.headers["x-spike-marker"], MARKER);
+    assert.equal(forwardedHeaderProof.headers["mcp-protocol-version"], PlatformMcpProtocol.protocolVersion);
   });
 
   return {

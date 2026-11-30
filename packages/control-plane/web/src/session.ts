@@ -5,7 +5,7 @@
  * is on but there's no session — matching its existing UX — while auth-off
  * dev mode (`{ auth: "off" }`) renders straight through.
  */
-import { api, isUnauthenticated, isSessionExpired } from "./api";
+import { api, isUnauthenticated } from "./api";
 
 export interface Session {
   readonly authOn: boolean;
@@ -23,7 +23,7 @@ export const loadSession = async (): Promise<Session> => {
       isSuperadmin: authOn ? Boolean(me.isSuperadmin) : true,
     };
   } catch (error) {
-    if (isUnauthenticated(error) || isSessionExpired(error)) {
+    if (isUnauthenticated(error)) {
       return { authOn: true, actor: null, isSuperadmin: false };
     }
     throw error;

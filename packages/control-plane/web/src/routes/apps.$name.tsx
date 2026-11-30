@@ -1,6 +1,6 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -13,6 +13,7 @@ import {
   UsersIcon,
   WrenchIcon,
   XIcon,
+  ZapIcon,
 } from "@vibevarium/ui/lib/icons";
 import { api, type AclMember, type AppAcl, type AppRow } from "../api";
 import { Badge } from "@vibevarium/ui/components/badge";
@@ -21,13 +22,24 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@vibe
 import { Input } from "@vibevarium/ui/components/input";
 import { Label } from "@vibevarium/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@vibevarium/ui/components/select";
+import { UserPicker, type UserOption } from "@vibevarium/ui/components/user-picker";
 import { Separator } from "@vibevarium/ui/components/separator";
 import { RefreshCwIcon } from "@vibevarium/ui/lib/icons";
 import { toast } from "@vibevarium/ui/lib/toast";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
 import { deployedSiteUrl, httpRepoUrl } from "./index";
 
-export const Route = createFileRoute("/apps/$name")({ component: AppDetailPage });
+const APP_SECTIONS = ["tools", "previews", "history", "access", "infrastructure"] as const;
+type AppSection = (typeof APP_SECTIONS)[number];
+
+const isAppSection = (value: unknown): value is AppSection =>
+  typeof value === "string" && (APP_SECTIONS as readonly string[]).includes(value);
+
+export const Route = createFileRoute("/apps/$name")({
+  validateSearch: (search: Record<string, unknown>): { tab?: AppSection } =>
+    isAppSection(search.tab) ? { tab: search.tab } : {},
+  component: AppDetailPage,
+});
 
 const directoryQuery = {
   queryKey: ["directory"] as const,
@@ -49,8 +61,6 @@ const displayUrl = (raw: string): string => {
   }
 };
 
-type AppSection = "tools" | "previews" | "history" | "access";
-
 const memberDisplayName = (member: AclMember): string =>
   member.userName?.trim() || member.userEmail?.trim() || member.userSub;
 
@@ -59,9 +69,18 @@ const creatorDisplayName = (acl: AppAcl): string | null =>
 
 function AppDetailPage() {
   const { name } = Route.useParams();
-  const navigate = useNavigate();
+  const { tab } = Route.useSearch();
+  const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
-  const [section, setSection] = useState<AppSection>("tools");
+  const section: AppSection = tab ?? "tools";
+  const setSection = (next: AppSection) => {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        tab: next === "tools" ? undefined : next,
+      }),
+    });
+  };
   const directory = useQuery(directoryQuery);
   const previews = useQuery({
     queryKey: ["previews", name] as const,
@@ -79,20 +98,34 @@ function AppDetailPage() {
     queryFn: () => api.appSettings(name),
   });
   const updateAppSettings = useMutation({
-    mutationFn: (autoPreviewDeploys: boolean) => api.updateAppSettings(name, { autoPreviewDeploys }),
-    onSuccess: (updated) => {
+    mutationFn: (patch: { readonly autoPreviewDeploys?: boolean; readonly autoPushDeploys?: boolean }) =>
+      api.updateAppSettings(name, patch),
+    onSuccess: (updated, patch) => {
       queryClient.setQueryData(["appSettings", name], updated);
-      toast.success(
-        updated.settings.autoPreviewDeploys
-          ? "Automatic PR preview deploys enabled"
-          : "Automatic PR preview deploys disabled",
-      );
+      if (patch.autoPreviewDeploys !== undefined) {
+        toast.success(
+          updated.settings.autoPreviewDeploys
+            ? "Automatic PR preview deploys enabled"
+            : "Automatic PR preview deploys disabled",
+        );
+      }
+      if (patch.autoPushDeploys !== undefined) {
+        toast.success(
+          updated.settings.autoPushDeploys !== false
+            ? "Automatic push deploys enabled"
+            : "Automatic push deploys disabled",
+        );
+      }
     },
     onError: (error) => toast.error(message(error)),
   });
   const history = useQuery({
     queryKey: ["history", name] as const,
     queryFn: () => api.appHistory(name),
+    refetchInterval: (query) => {
+      const list = query.state.data?.history ?? [];
+      return list.some((job) => job.status === "pending" || job.status === "running") ? 3_000 : false;
+    },
   });
   const acl = useQuery({
     queryKey: ["acl", name] as const,
@@ -156,6 +189,9 @@ function AppDetailPage() {
   });
 
   const app = directory.data?.apps.find((candidate) => candidate.name === name) ?? null;
+  const policyApp = acl.data?.policyApp;
+  const inheritsAccess = policyApp != null && policyApp !== name;
+  const creator = acl.data === undefined ? null : creatorDisplayName(acl.data);
   const tools = directory.data?.tools.filter((tool) => tool.appName === name) ?? [];
   const siteUrl = app !== null ? deployedSiteUrl(app) : null;
   const repoUrl = app !== null ? httpRepoUrl(app) : null;
@@ -165,16 +201,25 @@ function AppDetailPage() {
     remove.mutate();
   };
 
+  const hasInFlightDeploy = (history.data?.history ?? []).some(
+    (job) => job.status === "pending" || job.status === "running",
+  );
+  const autoPushEnabled = appSettings.data?.settings.autoPushDeploys !== false;
+
+  const showInfrastructure = Boolean(acl.data?.caller.isAdmin && acl.data.cloudflareLinks);
+
   const navItems: ReadonlyArray<{
     readonly id: AppSection;
     readonly label: string;
     readonly icon: typeof WrenchIcon;
     readonly count?: number;
+    readonly activeSpinner?: boolean;
   }> = [
     { id: "tools", label: "Tools", icon: WrenchIcon, count: tools.length },
     { id: "previews", label: "Previews", icon: GitPullRequestIcon, count: previews.data?.length ?? 0 },
-    { id: "history", label: "Deploy history", icon: HistoryIcon },
+    { id: "history", label: "Deploy history", icon: HistoryIcon, activeSpinner: hasInFlightDeploy },
     { id: "access", label: "Access", icon: UsersIcon },
+    ...(showInfrastructure ? [{ id: "infrastructure" as const, label: "Infrastructure", icon: ZapIcon }] : []),
   ];
 
   return (
@@ -191,6 +236,11 @@ function AppDetailPage() {
             {name}
             {app?.previewOf != null && <Badge variant="secondary">preview of {app.previewOf}</Badge>}
           </CardTitle>
+          {acl.data !== undefined && (
+            <p className="text-sm text-muted-foreground" title={acl.data.createdBy ?? undefined}>
+              Created by {creator ?? "Unknown"}
+            </p>
+          )}
           {app !== null && (
             <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <Badge variant={statusVariant(app.status)}>{app.status}</Badge>
@@ -251,7 +301,9 @@ function AppDetailPage() {
                       <Icon className="size-4 shrink-0" />
                       {item.label}
                     </span>
-                    {item.count !== undefined && (
+                    {item.activeSpinner ? (
+                      <Loader2Icon className="size-3.5 animate-spin text-primary" />
+                    ) : item.count !== undefined && (
                       <span
                         className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${
                           active ? "bg-background text-foreground" : "bg-muted/80 text-muted-foreground"
@@ -306,7 +358,9 @@ function AppDetailPage() {
                       size="sm"
                       disabled={appSettings.isPending || updateAppSettings.isPending}
                       onClick={() =>
-                        updateAppSettings.mutate(!(appSettings.data?.settings.autoPreviewDeploys ?? false))
+                        updateAppSettings.mutate({
+                          autoPreviewDeploys: !(appSettings.data?.settings.autoPreviewDeploys ?? false),
+                        })
                       }
                     >
                       {appSettings.data?.settings.autoPreviewDeploys ? "Enabled" : "Disabled"}
@@ -365,6 +419,11 @@ function AppDetailPage() {
                                 </span>
                               )}
                             </div>
+                            {preview.runUrl && (
+                              <a className="text-xs text-muted-foreground hover:underline" href={preview.runUrl} target="_blank" rel="noreferrer">
+                                GitHub Actions logs
+                              </a>
+                            )}
                             {preview.status === "failed" && preview.error && (
                               <p className="text-xs text-destructive">{preview.error}</p>
                             )}
@@ -378,53 +437,97 @@ function AppDetailPage() {
 
               {section === "history" && (
                 <>
+                  {app?.previewOf == null && (
+                    <div className="flex items-center justify-between gap-4 rounded-md border px-3 py-2.5 text-sm">
+                      <div>
+                        <div className="font-medium">Automatic deploys on push</div>
+                        <div className="text-xs text-muted-foreground">
+                          Automatically redeploy this app whenever commits are pushed to its default branch.
+                        </div>
+                      </div>
+                      <Button
+                        variant={autoPushEnabled ? "default" : "outline"}
+                        size="sm"
+                        disabled={appSettings.isPending || updateAppSettings.isPending}
+                        onClick={() => updateAppSettings.mutate({ autoPushDeploys: !autoPushEnabled })}
+                      >
+                        {autoPushEnabled ? "Enabled" : "Disabled"}
+                      </Button>
+                    </div>
+                  )}
                   {history.isPending && <p className="text-sm text-muted-foreground">Loading history…</p>}
                   {history.isError && <p className="text-sm text-destructive">⚠ {message(history.error)}</p>}
                   {(history.data?.history.length ?? 0) === 0 && !history.isPending ? (
-                    <p className="text-sm text-muted-foreground">No provisioning jobs recorded for this app yet.</p>
+                    <p className="text-sm text-muted-foreground">No deploy jobs recorded for this app yet.</p>
                   ) : (
                     <ul className="flex flex-col gap-3">
-                      {history.data?.history.map((job) => (
-                        <li key={job.jobId} className="rounded-md border p-3 text-sm">
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="flex items-center gap-2">
-                              {job.status === "succeeded" ? (
-                                <Badge variant="success">succeeded</Badge>
-                              ) : job.status === "failed" ? (
-                                <Badge variant="destructive">failed</Badge>
-                              ) : (
-                                <Badge variant="secondary">
-                                  <Loader2Icon className="size-3 animate-spin" /> running
-                                </Badge>
-                              )}
-                              <span className="font-medium">{String(job.spec.target ?? "cloudflare")}</span>
-                              {(job.spec.previewOf as string | undefined) !== undefined && (
-                                <Badge variant="secondary">preview PR #{String(job.spec.previewPr ?? "")}</Badge>
-                              )}
-                            </span>
-                            <span className="text-xs text-muted-foreground">{job.jobId}</span>
-                          </div>
-                          {job.error !== undefined && (
-                            <p className="mt-2 text-xs text-destructive">{job.error}</p>
-                          )}
-                          <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                            {job.steps.map((step) => (
-                              <li key={step.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                {step.state === "done" ? (
-                                  <CheckIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
-                                ) : step.state === "failed" ? (
-                                  <XIcon className="size-3 text-destructive" />
-                                ) : step.state === "running" ? (
-                                  <Loader2Icon className="size-3 animate-spin text-primary" />
+                      {history.data?.history.map((job) => {
+                        const isPushDeploy = job.kind === "deploy_app";
+                        const runUrl = typeof job.spec.runUrl === "string" ? job.spec.runUrl : undefined;
+                        const headSha = typeof job.spec.headSha === "string" ? job.spec.headSha : undefined;
+                        const commitMessage = typeof job.spec.commitMessage === "string" ? job.spec.commitMessage : undefined;
+                        const refName = typeof job.spec.ref === "string"
+                          ? job.spec.ref.replace(/^refs\/heads\//, "")
+                          : undefined;
+                        return (
+                          <li key={job.jobId} className="rounded-md border p-3 text-sm">
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="flex flex-wrap items-center gap-2">
+                                {job.status === "succeeded" ? (
+                                  <Badge variant="success">succeeded</Badge>
+                                ) : job.status === "failed" || job.status === "dead" ? (
+                                  <Badge variant="destructive">failed</Badge>
                                 ) : (
-                                  <span className="size-1.5 rounded-full bg-current" />
+                                  <Badge variant="secondary">
+                                    <Loader2Icon className="size-3 animate-spin" />{" "}
+                                    {job.status === "pending" ? "queued" : "deploying"}
+                                  </Badge>
                                 )}
-                                {step.label}
-                              </li>
-                            ))}
-                          </ol>
-                        </li>
-                      ))}
+                                <span className="font-medium">
+                                  {isPushDeploy ? "push deploy" : String(job.spec.target ?? "cloudflare")}
+                                </span>
+                                {headSha !== undefined && (
+                                  <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{headSha.slice(0, 7)}</code>
+                                )}
+                                {refName !== undefined && (
+                                  <Badge variant="secondary">{refName}</Badge>
+                                )}
+                                {(job.spec.previewOf as string | undefined) !== undefined && (
+                                  <Badge variant="secondary">preview PR #{String(job.spec.previewPr ?? "")}</Badge>
+                                )}
+                              </span>
+                              <span className="text-xs text-muted-foreground">{job.jobId}</span>
+                            </div>
+                            {runUrl && (
+                              <a className="text-xs text-muted-foreground hover:underline" href={runUrl} target="_blank" rel="noreferrer">
+                                GitHub Actions logs
+                              </a>
+                            )}
+                            {commitMessage !== undefined && (
+                              <p className="mt-1.5 truncate text-xs text-muted-foreground">{commitMessage}</p>
+                            )}
+                            {job.error !== undefined && (
+                              <p className="mt-2 text-xs text-destructive">{job.error}</p>
+                            )}
+                            <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                              {job.steps.map((step) => (
+                                <li key={step.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                  {step.state === "done" ? (
+                                    <CheckIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
+                                  ) : step.state === "failed" ? (
+                                    <XIcon className="size-3 text-destructive" />
+                                  ) : step.state === "running" ? (
+                                    <Loader2Icon className="size-3 animate-spin text-primary" />
+                                  ) : (
+                                    <span className="size-1.5 rounded-full bg-current" />
+                                  )}
+                                  {step.label}
+                                </li>
+                              ))}
+                            </ol>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </>
@@ -436,12 +539,25 @@ function AppDetailPage() {
                   {acl.isError && <p className="text-sm text-destructive">⚠ {message(acl.error)}</p>}
                   {acl.data !== undefined && (
                     <>
+                      {inheritsAccess && (
+                        <p className="text-sm text-muted-foreground">
+                          Access is managed on{" "}
+                          <Link
+                            to="/apps/$name"
+                            params={{ name: policyApp }}
+                            search={{ tab: "access" }}
+                            className="underline"
+                          >
+                            {policyApp}
+                          </Link>.
+                        </p>
+                      )}
                       <AccessPanel
                         acl={acl.data}
-                        isAdmin={acl.data.caller.isAdmin}
+                        isAdmin={acl.data.caller.isAdmin && !inheritsAccess && policyApp !== null}
                         onSetVisibility={(visibility) => setVisibility.mutate(visibility)}
                         visibilityPending={setVisibility.isPending}
-                        onAddMember={(sub, role) => addMember.mutate({ sub, role })}
+                        onAddMember={(sub, role) => addMember.mutateAsync({ sub, role })}
                         addMemberPending={addMember.isPending}
                         onRemoveMember={(sub) => removeMember.mutate(sub)}
                         removeMemberPending={removeMember.isPending}
@@ -457,6 +573,71 @@ function AppDetailPage() {
                     </>
                   )}
                 </>
+              )}
+
+              {section === "infrastructure" && showInfrastructure && acl.data?.cloudflareLinks && (
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm text-muted-foreground">
+                    Underlying Cloudflare resources for this app (visible to app admins and super admins).
+                  </p>
+                  <ul className="flex flex-col gap-2">
+                    <li className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 text-sm">
+                      <div className="flex flex-col">
+                        <span className="font-medium text-foreground">Cloudflare Worker</span>
+                        <span className="font-mono text-xs text-muted-foreground">{name}</span>
+                      </div>
+                      <a
+                        href={acl.data.cloudflareLinks.workerUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      >
+                        Open in Cloudflare
+                        <ArrowUpRightIcon className="size-3.5" />
+                      </a>
+                    </li>
+                    <li className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 text-sm">
+                      <div className="flex flex-col">
+                        <span className="font-medium text-foreground">D1 Database</span>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {acl.data.cloudflareLinks.d1DatabaseName}
+                        </span>
+                      </div>
+                      {acl.data.cloudflareLinks.d1Url ? (
+                        <a
+                          href={acl.data.cloudflareLinks.d1Url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        >
+                          Open in Cloudflare
+                          <ArrowUpRightIcon className="size-3.5" />
+                        </a>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Run Sync access to link</span>
+                      )}
+                    </li>
+                    {acl.data.cloudflareLinks.r2BucketName && acl.data.cloudflareLinks.r2Url && (
+                      <li className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 text-sm">
+                        <div className="flex flex-col">
+                          <span className="font-medium text-foreground">R2 Bucket</span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {acl.data.cloudflareLinks.r2BucketName}
+                          </span>
+                        </div>
+                        <a
+                          href={acl.data.cloudflareLinks.r2Url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        >
+                          Open in Cloudflare
+                          <ArrowUpRightIcon className="size-3.5" />
+                        </a>
+                      </li>
+                    )}
+                  </ul>
+                </div>
               )}
             </div>
           </div>
@@ -489,15 +670,13 @@ function AccessPanel({
   isAdmin: boolean;
   onSetVisibility: (visibility: "internal" | "restricted") => void;
   visibilityPending: boolean;
-  onAddMember: (sub: string, role: "admin" | "member") => void;
+  onAddMember: (sub: string, role: "admin" | "member") => Promise<unknown>;
   addMemberPending: boolean;
   onRemoveMember: (sub: string) => void;
   removeMemberPending: boolean;
   onSyncAccess: () => void;
   syncAccessPending: boolean;
 }) {
-  const creatorLabel = creatorDisplayName(acl);
-  const creatorIsSubOnly = !acl.createdByName && !acl.createdByEmail;
 
   return (
     <>
@@ -520,19 +699,9 @@ function AccessPanel({
           <p className="text-sm text-muted-foreground">
             {acl.visibility === "internal"
               ? "Any authenticated platform user can access this app."
-              : "Only named members can access this app."}
+              : "App members and platform superadmins can access this app."}
           </p>
         </div>
-        {creatorLabel !== null && (
-          <p className="text-xs text-muted-foreground" title={acl.createdBy ?? undefined}>
-            Created by{" "}
-            {creatorIsSubOnly ? (
-              <code className="rounded bg-muted px-1 py-0.5">{creatorLabel}</code>
-            ) : (
-              <span className="font-medium text-foreground">{creatorLabel}</span>
-            )}
-          </p>
-        )}
       </div>
 
       <Separator />
@@ -607,40 +776,55 @@ function AccessPanel({
       {isAdmin && (
         <>
           <Separator />
-          <AddMemberForm isPending={addMemberPending} onSubmit={onAddMember} />
+          <AddMemberForm key={acl.app} app={acl.app} isPending={addMemberPending} onSubmit={onAddMember} />
         </>
       )}
     </>
   );
 }
 
-function AddMemberForm({
-  isPending,
-  onSubmit,
-}: {
+function AddMemberForm({ app, isPending, onSubmit }: {
+  app: string;
   isPending: boolean;
-  onSubmit: (sub: string, role: "admin" | "member") => void;
+  onSubmit: (sub: string, role: "admin" | "member") => Promise<unknown>;
 }) {
-  const [sub, setSub] = useState("");
+  const [user, setUser] = useState<UserOption | null>(null);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const [role, setRole] = useState<"admin" | "member">("member");
-  const trimmed = sub.trim();
-  const submit = () => {
-    if (trimmed === "" || isPending) return;
-    onSubmit(trimmed, role);
-    setSub("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 200);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const users = useQuery({
+    queryKey: ["app-user-search", app, query],
+    queryFn: () => api.searchAppUsers(app, query),
+  });
+  const searching = search.trim() !== query || users.isPending;
+  const submit = async () => {
+    if (user === null || isPending) return;
+    try {
+      await onSubmit(user.sub, role);
+      setUser(null);
+      setSearch("");
+    } catch {
+      // The mutation reports the error and the selection remains available to retry.
+    }
   };
+
   return (
-    <div className="flex items-end gap-2">
-      <div className="grid flex-1 gap-1.5">
-        <Label htmlFor="member-sub">Add member</Label>
-        <Input
-          id="member-sub"
-          placeholder="User sub (from the identity provider)"
-          value={sub}
-          onChange={(event) => setSub(event.target.value)}
-          onKeyDown={(event) => event.key === "Enter" && submit()}
-        />
-      </div>
+    <div className="flex flex-wrap items-end gap-2">
+      <UserPicker
+        label="Add or update member"
+        users={searching ? [] : users.data?.users ?? []}
+        value={user}
+        onChange={setUser}
+        onSearch={setSearch}
+        status={searching ? "Searching…" : users.isError ? message(users.error) : undefined}
+        disabled={isPending}
+      />
       <Select value={role} onValueChange={(value) => setRole(value as "admin" | "member")}>
         <SelectTrigger className="w-32">
           <SelectValue />
@@ -650,7 +834,7 @@ function AddMemberForm({
           <SelectItem value="admin">admin</SelectItem>
         </SelectContent>
       </Select>
-      <Button disabled={isPending || trimmed === ""} onClick={submit}>
+      <Button disabled={isPending || user === null} onClick={() => void submit()}>
         {isPending ? "Adding…" : "Add"}
       </Button>
     </div>

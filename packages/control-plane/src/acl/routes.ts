@@ -25,6 +25,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Acl, AclError } from "./index.ts";
 import { JobRunner } from "../jobs/index.ts";
+import { Registry } from "../registry/index.ts";
 
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -63,11 +64,15 @@ type Gated = <E, R>(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, any>;
 
-export const aclRoutes = (gated: Gated) =>
+export const aclRoutes = (
+  gated: Gated,
+  options: { readonly cloudflareAccountId?: string | undefined } = {},
+) =>
   HttpRouter.use((router) =>
     Effect.gen(function*() {
       const acl = yield* Acl;
       const jobRunnerOption = yield* Effect.serviceOption(JobRunner);
+      const registryOption = yield* Effect.serviceOption(Registry);
 
       const enqueueAccessSync = (app: string, revokeGithubUsernames?: ReadonlyArray<string>) => {
         if (Option.isNone(jobRunnerOption)) return Effect.void;
@@ -106,8 +111,34 @@ export const aclRoutes = (gated: Gated) =>
         }
         const view = yield* acl.getAcl(name);
         const members = yield* acl.listMembers(name);
-        const admin = Option.isSome(sub) ? yield* acl.isAdmin(name, sub.value) : false;
+        const admin = Option.isSome(sub) ? yield* acl.isAdmin(name, sub.value) : true;
         const superadmin = Option.isSome(sub) ? yield* acl.isSuperadmin(sub.value) : false;
+        let cloudflareLinks: {
+          readonly workerUrl: string;
+          readonly d1DatabaseName: string;
+          readonly d1Url: string | null;
+          readonly r2BucketName: string | null;
+          readonly r2Url: string | null;
+        } | null = null;
+        if (admin && options.cloudflareAccountId !== undefined && Option.isSome(registryOption)) {
+          const appRow = yield* registryOption.value.get(name);
+          if (Option.isSome(appRow)) {
+            const accountId = options.cloudflareAccountId;
+            const d1Id = appRow.value.d1DatabaseId;
+            const r2Bucket = appRow.value.r2BucketName;
+            cloudflareLinks = {
+              workerUrl: `https://dash.cloudflare.com/${accountId}/workers/services/view/${encodeURIComponent(name)}/production`,
+              d1DatabaseName: `${name}-data`,
+              d1Url: d1Id === null
+                ? null
+                : `https://dash.cloudflare.com/${accountId}/workers/d1/databases/${encodeURIComponent(d1Id)}`,
+              r2BucketName: r2Bucket,
+              r2Url: r2Bucket === null
+                ? null
+                : `https://dash.cloudflare.com/${accountId}/r2/default/buckets/${encodeURIComponent(r2Bucket)}`,
+            };
+          }
+        }
         const current = Option.getOrElse(view, () => ({
           app: name,
           visibility: "internal" as const,
@@ -117,12 +148,14 @@ export const aclRoutes = (gated: Gated) =>
         }));
         return yield* HttpServerResponse.json({
           app: name,
+          policyApp: (yield* acl.policyApp(name)) ?? null,
           visibility: current.visibility,
           createdBy: current.createdBy,
           createdByName: current.createdByName,
           createdByEmail: current.createdByEmail,
           members,
           caller: { sub: Option.getOrNull(sub), isAdmin: admin, isSuperadmin: superadmin },
+          cloudflareLinks,
         });
       })));
 
@@ -316,6 +349,24 @@ export const aclRoutes = (gated: Gated) =>
             Effect.map(({ user }) => user),
           ),
         );
+      })));
+
+      yield* router.add("GET", "/apps/:name/acl/users", gated(Effect.gen(function*() {
+        const { name } = yield* HttpRouter.params;
+        if (name === undefined || !dnsLabel.test(name)) {
+          return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor) && !(yield* acl.isAdmin(name, actor.value.sub))) {
+          return yield* HttpServerResponse.json({ error: "App admin access is required" }, { status: 403 });
+        }
+        const request = yield* HttpServerRequest;
+        const query = new URL(request.url, "http://localhost").searchParams.get("q")?.trim() ?? "";
+        if (query.length > 200) {
+          return yield* HttpServerResponse.json({ error: "Search must be at most 200 characters" }, { status: 400 });
+        }
+        const users = yield* acl.searchUsers(query);
+        return yield* HttpServerResponse.json({ users });
       })));
 
       // Platform admin: list known users and their superadmin status (superadmin-only).

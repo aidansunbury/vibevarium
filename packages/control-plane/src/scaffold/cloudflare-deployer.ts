@@ -4,6 +4,7 @@ import { symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
+import { actionsStage } from "../deploys/local-state.ts";
 import { attempt, ScaffoldError } from "./errors.ts";
 import { r2BucketName } from "./template.ts";
 
@@ -83,6 +84,7 @@ export class CloudflareDeployer {
     deployment: CloudflareDeployment,
     identity?: AppIdentity,
     features: ReadonlyArray<string> = [],
+    githubActions = false,
   ) {
     if (this.#options.packageManager === "pnpm") {
       await execFileAsync("pnpm", ["install", "--frozen-lockfile=false"], {
@@ -102,7 +104,7 @@ export class CloudflareDeployer {
     let lastOutput = "";
     for (let retryIndex = 0; retryIndex < (command === "deploy" ? 3 : 1); retryIndex++) {
       try {
-        return await execFileAsync(process.execPath, [alchemyCli, command, "--no-input", "--yes"], {
+        return await execFileAsync(process.execPath, [alchemyCli, command, "--no-input", "--yes", ...(githubActions ? ["--stage", actionsStage] : [])], {
           cwd: deployment.directory,
           env: this.env(deployment.name, identity, features),
           timeout: 5 * 60_000,
@@ -127,6 +129,7 @@ export class CloudflareDeployer {
     directory: string,
     identity?: AppIdentity,
     features: ReadonlyArray<string> = [],
+    githubActions = false,
   ): Promise<CloudflareDeployment> {
     const deployment = {
       name,
@@ -137,11 +140,11 @@ export class CloudflareDeployer {
       databaseName: `${name}-data`,
       ...(features.includes("r2") ? { r2BucketName: r2BucketName(name) } : {}),
     };
-    await this.alchemy("deploy", deployment, identity, features);
+    await this.alchemy("deploy", deployment, identity, features, githubActions);
     return deployment;
   }
 
-  async destroy(name: string, directory: string): Promise<void> {
+  async destroy(name: string, directory: string, githubActions = false): Promise<void> {
     await this.alchemy("destroy", {
       name,
       directory,
@@ -149,7 +152,7 @@ export class CloudflareDeployer {
       workerUrl: `https://${name}.${this.#options.workersSubdomain}.workers.dev`,
       hostname: `${name}.${this.#options.domain}`,
       databaseName: `${name}-data`,
-    });
+    }, undefined, [], githubActions);
   }
 }
 
