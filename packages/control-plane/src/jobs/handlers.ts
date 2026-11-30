@@ -23,6 +23,7 @@ import { SecretsProvider } from "../integrations/secrets.ts";
 import { ConnectionsConfigService } from "../config/connections-schema.ts";
 import { Scaffold } from "../scaffold/index.ts";
 import { asScaffoldError } from "../scaffold/errors.ts";
+import type { DeployPreviewPayload, TeardownPreviewPayload } from "../previews/webhook.ts";
 import type { JobHandler, Outcome } from "./index.ts";
 
 // ---------------------------------------------------------------------------
@@ -252,6 +253,71 @@ export const deliverWebhookHandler = Effect.gen(function*() {
         return { kind: "retry", error: `transport: ${response.transportError}` } satisfies Outcome;
       }
       return classify(response.status, response.retryAfterMs);
+    });
+
+  return handler;
+});
+
+// ---------------------------------------------------------------------------
+// deploy_preview / teardown_preview (GitHub PR webhook jobs)
+// ---------------------------------------------------------------------------
+
+export const deployPreviewHandler = Effect.gen(function*() {
+  const scaffold = yield* Scaffold;
+
+  const handler: JobHandler = ({ job }) =>
+    Effect.gen(function*() {
+      const payload = job.payload as unknown as DeployPreviewPayload;
+      return yield* scaffold.deployPreview({
+        parentApp: payload.parentApp,
+        previewName: payload.previewName,
+        prNumber: payload.prNumber,
+        headSha: payload.headSha,
+      }).pipe(
+        Effect.map((value) =>
+          ({
+            kind: "done",
+            result: {
+              name: value.name,
+              url: value.url,
+              repoUrl: value.repoUrl,
+              headSha: payload.headSha,
+            },
+          }) satisfies Outcome
+        ),
+        Effect.catch((error) => {
+          const e = asScaffoldError(error);
+          return Effect.succeed({
+            kind: e.status >= 500 ? "retry" : "dead",
+            error: e.message,
+          } satisfies Outcome);
+        }),
+      );
+    });
+
+  return handler;
+});
+
+export const teardownPreviewHandler = Effect.gen(function*() {
+  const scaffold = yield* Scaffold;
+
+  const handler: JobHandler = ({ job }) =>
+    Effect.gen(function*() {
+      const payload = job.payload as unknown as TeardownPreviewPayload;
+      return yield* scaffold.remove(payload.previewName).pipe(
+        Effect.map(() => ({ kind: "done", result: { previewName: payload.previewName, deleted: true } }) satisfies Outcome),
+        Effect.catch((error): Effect.Effect<Outcome> => {
+          const e = asScaffoldError(error);
+          // Already torn down → treat as done so retries don't loop.
+          if (e.status === 404) {
+            return Effect.succeed({ kind: "done", result: { previewName: payload.previewName, deleted: false } });
+          }
+          return Effect.succeed({
+            kind: e.status >= 500 ? "retry" : "dead",
+            error: e.message,
+          });
+        }),
+      );
     });
 
   return handler;

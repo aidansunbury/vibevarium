@@ -204,6 +204,13 @@ export class Scaffold extends Context.Service<Scaffold, {
     phase: (stepId: "repo" | "oidc" | "deploy" | "router" | "directory", detail?: string) => Effect.Effect<void>,
     features?: ReadonlyArray<string>,
   ) => Effect.Effect<ScaffoldResult, ScaffoldError>;
+  /** Deploy or update a PR preview directly from the parent app's GitHub ref. */
+  readonly deployPreview: (input: {
+    readonly parentApp: string;
+    readonly previewName: string;
+    readonly prNumber: number;
+    readonly headSha: string;
+  }) => Effect.Effect<ScaffoldResult, ScaffoldError>;
   readonly remove: (
     name: string,
   ) => Effect.Effect<{
@@ -569,10 +576,123 @@ export class Scaffold extends Context.Service<Scaffold, {
         if (router !== undefined) yield* attempt(() => router.bindings.remove(name));
         yield* attempt(() => deployer.destroy(name, appDirectory));
         if (router !== undefined) yield* attempt(() => router.directory.delete(name));
-        if (git.deleteRepo !== undefined) yield* git.deleteRepo(name);
+        const isPreview = Option.isSome(existing) && existing.value.previewOf !== null;
+        if (!isPreview && git.deleteRepo !== undefined) yield* git.deleteRepo(name);
         yield* registry.remove(name);
-        return { name, deleted: true, workerDeleted: true, d1Deleted: true, repoDeleted: true } as const;
+        return { name, deleted: true, workerDeleted: true, d1Deleted: true, repoDeleted: !isPreview } as const;
       });
+
+      const deployPreview = Effect.fnUntraced(function*(input: {
+        readonly parentApp: string;
+        readonly previewName: string;
+        readonly prNumber: number;
+        readonly headSha: string;
+      }) {
+        if (mode !== "cloudflare" || deployer === undefined || options.cloudflare === undefined) {
+          return yield* Effect.fail(new ScaffoldError(503, "Cloudflare deployment is not configured"));
+        }
+        if (git.checkoutRef === undefined) {
+          return yield* Effect.fail(new ScaffoldError(503, "GitHub checkout is not configured for preview deploys"));
+        }
+        if (!dnsLabel.test(input.previewName)) {
+          return yield* Effect.fail(new ScaffoldError(400, "Invalid DNS-label-safe preview name"));
+        }
+        const parent = yield* registry.get(input.parentApp);
+        if (Option.isNone(parent)) {
+          return yield* Effect.fail(new ScaffoldError(404, `Parent app ${input.parentApp} is not registered`));
+        }
+
+        const repo = yield* git.checkoutRef(input.parentApp, input.previewName, input.headSha);
+        const appUrl = `https://${input.previewName}.${options.cloudflare.domain}`;
+        const existing = yield* registry.get(input.previewName);
+
+        // Existing preview (PR synchronize): redeploy updated code to the existing
+        // Worker without recreating its Casdoor OIDC client or registry row.
+        if (Option.isSome(existing)) {
+          const deployment = yield* attempt(() => deployer.deploy(input.previewName, repo.directory));
+          const directoryEntry = yield* register(
+            input.previewName,
+            `${appUrl}/mcp`,
+            existing.value.oidcClientId ?? undefined,
+            { previewOf: input.parentApp, previewPr: String(input.prNumber) },
+          );
+          return {
+            name: input.previewName,
+            url: appUrl,
+            audience: "unauthenticated-real-spike",
+            repoUrl: repo.repoUrl,
+            processId: 0,
+            hostname: deployment.hostname,
+            deployment,
+            directoryEntry,
+          } satisfies ScaffoldResult;
+        }
+
+        // First deploy for this PR: register per-preview Casdoor credentials + Worker.
+        const casdoor = options.casdoor;
+        const provisioner = casdoor === undefined ? undefined : yield* getProvisioner;
+        const oidc = yield* Effect.acquireRelease(
+          casdoor === undefined
+            ? Effect.succeed(undefined)
+            : createOidcClient(casdoor, {
+              name: `${input.previewName}.vibevarium`,
+              callbackUrl: `${appUrl}/auth/callback`,
+              logoutUrl: `${appUrl}/`,
+            }),
+          (client) => Effect.gen(function*() {
+            if (casdoor === undefined || client === undefined) return;
+            const current = yield* registry.get(input.previewName);
+            if (Option.isSome(current) && current.value.oidcClientId === client.clientId) return;
+            yield* deleteOidcClient(casdoor, client.clientId, client.registrationAccessToken).pipe(
+              Effect.tapError(() => Effect.logWarning(`Failed to clean up OIDC client for ${input.previewName}`)),
+              Effect.ignore,
+            );
+          }),
+        );
+        const m2m = yield* Effect.acquireRelease(
+          casdoor === undefined || provisioner === undefined
+            ? Effect.succeed(undefined)
+            : createM2mClient(casdoor, provisioner),
+          (client) => Effect.gen(function*() {
+            if (casdoor === undefined || provisioner === undefined || client === undefined) return;
+            const current = yield* registry.get(input.previewName);
+            if (Option.isSome(current) && current.value.m2mClientId === client.clientId) return;
+            yield* deleteM2mClient(casdoor, provisioner, client.clientId).pipe(
+              Effect.tapError(() => Effect.logWarning(`Failed to clean up M2M client for ${input.previewName}`)),
+              Effect.ignore,
+            );
+          }),
+        );
+        const identity = oidc === undefined || m2m === undefined || casdoor === undefined
+          ? undefined
+          : { oidc, m2m, platformAudience: casdoor.platformAudience, issuer: casdoor.issuer };
+        const deployment = yield* attempt(() => deployer.deploy(input.previewName, repo.directory, identity));
+        if (router !== undefined) {
+          yield* attempt(() => router.bindings.add(input.previewName));
+          yield* attempt(() => router.directory.put(input.previewName, input.previewName));
+        }
+        const directoryEntry = yield* register(
+          input.previewName,
+          `${appUrl}/mcp`,
+          oidc?.clientId,
+          { previewOf: input.parentApp, previewPr: String(input.prNumber) },
+          undefined,
+          identity === undefined ? undefined : {
+            m2mClientId: identity.m2m.clientId,
+            oidcRegistrationToken: identity.oidc.registrationAccessToken,
+          },
+        );
+        return {
+          name: input.previewName,
+          url: appUrl,
+          audience: "unauthenticated-real-spike",
+          repoUrl: repo.repoUrl,
+          processId: 0,
+          hostname: deployment.hostname,
+          deployment,
+          directoryEntry,
+        } satisfies ScaffoldResult;
+      }, Effect.scoped);
 
       const remove = Effect.fnUntraced(function*(name: string) {
         const existing = yield* registry.get(name);
@@ -583,7 +703,7 @@ export class Scaffold extends Context.Service<Scaffold, {
       });
 
       yield* syncCloudflareDirectory();
-      return Scaffold.of({ requirements, create, createTracked, remove });
+      return Scaffold.of({ requirements, create, createTracked, deployPreview, remove });
     })).pipe(
       Layer.provide(options.github === undefined
         ? LocalGitProvider.layer(options.appsRoot ?? join(options.workspaceRoot ?? defaultWorkspaceRoot, "apps"))

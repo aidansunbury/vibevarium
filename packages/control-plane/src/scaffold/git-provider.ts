@@ -28,6 +28,12 @@ export interface GitProviderShape {
     name: string,
     files: Readonly<Record<string, string>>,
   ) => Effect.Effect<GitRepo, ScaffoldError>;
+  /** Check out an existing repository at a specific git ref (branch/SHA) into a target directory. */
+  readonly checkoutRef?: (
+    repoName: string,
+    targetName: string,
+    ref: string,
+  ) => Effect.Effect<GitRepo, ScaffoldError>;
   readonly deleteRepo?: (name: string) => Effect.Effect<void, ScaffoldError>;
 }
 
