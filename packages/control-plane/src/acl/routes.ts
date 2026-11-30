@@ -181,6 +181,24 @@ export const aclRoutes = (gated: Gated) =>
         return yield* respond(Effect.as(acl.removeMember(name, target), { removed: target }));
       })));
 
+      yield* router.add("GET", "/apps/:name/acl/users", gated(Effect.gen(function*() {
+        const { name } = yield* HttpRouter.params;
+        if (name === undefined || !dnsLabel.test(name)) {
+          return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor) && !(yield* acl.isAdmin(name, actor.value.sub))) {
+          return yield* HttpServerResponse.json({ error: "App admin access is required" }, { status: 403 });
+        }
+        const request = yield* HttpServerRequest;
+        const query = new URL(request.url, "http://localhost").searchParams.get("q")?.trim() ?? "";
+        if (query.length > 200) {
+          return yield* HttpServerResponse.json({ error: "Search must be at most 200 characters" }, { status: 400 });
+        }
+        const users = yield* acl.searchUsers(query);
+        return yield* HttpServerResponse.json({ users });
+      })));
+
       // Platform admin: list known users and their superadmin status (superadmin-only).
       yield* router.add("GET", "/platform/users", gated(Effect.gen(function*() {
         const actor = yield* Effect.serviceOption(CurrentActor);

@@ -180,6 +180,18 @@ describe("admin user listing and superadmin promotion", () => {
         caller: { isAdmin: false, isSuperadmin: false },
       });
 
+      const search = (token: string) => fetch(`${cp.url}/apps/${parent}/acl/users?q=ada`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect((await search(memberToken)).status).toBe(403);
+      const appAdmin = await fetch(`${cp.url}/apps/${parent}/acl/members`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${superToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ sub: "member-1", role: "admin" }),
+      });
+      expect(appAdmin.status).toBe(201);
+      expect((await search(memberToken)).status).toBe(200);
+
       // Superadmin promotes member-1.
       const promote = await fetch(`${cp.url}/platform/superadmins`, {
         method: "POST",
@@ -237,9 +249,13 @@ describe("admin user listing and superadmin promotion", () => {
       );
       const view = yield* acl.getAcl("demo-app");
       const members = yield* acl.listMembers("demo-app");
-      return { view, members };
+      const matches = yield* acl.searchUsers("LOVELACE ada@example");
+      const wildcard = yield* acl.searchUsers("%");
+      return { view, members, matches, wildcard };
     })));
 
+    expect(result.matches).toEqual([{ sub: "user-ada", name: "Ada Lovelace", email: "ada@example.com" }]);
+    expect(result.wildcard).toEqual([]);
     expect(result.view._tag).toBe("Some");
     if (result.view._tag === "Some") {
       expect(result.view.value).toMatchObject({

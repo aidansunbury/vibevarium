@@ -20,7 +20,7 @@
  * - the `TERRARIUM_SUPERADMINS` env var (comma-separated subs), and
  * - the `platform_roles` table (runtime grants).
  */
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, ilike, inArray, or } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -80,6 +80,7 @@ export interface PlatformUserView {
 
 export class Acl extends Context.Service<Acl, {
   /** Resolve a preview to the registered app that controls its ACL. */
+  readonly searchUsers: (query: string) => Effect.Effect<ReadonlyArray<{ sub: string; name: string | null; email: string | null }>>;
   readonly policyApp: (app: string) => Effect.Effect<string | undefined>;
   /** Effective visibility and the requested app's own creator attribution. */
   readonly getAcl: (app: string) => Effect.Effect<Option.Option<AclView>>;
@@ -334,6 +335,19 @@ export class Acl extends Context.Service<Acl, {
         );
       });
 
+      const searchUsers = (query: string) => Effect.promise(() => {
+        const terms = query.trim().split(/\s+/).filter(Boolean);
+        const matches = terms.map((term) => {
+          const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+          return or(ilike(platformUsers.name, pattern), ilike(platformUsers.email, pattern), ilike(platformUsers.sub, pattern));
+        });
+        return db.select({ sub: platformUsers.sub, name: platformUsers.name, email: platformUsers.email })
+          .from(platformUsers)
+          .where(and(...matches))
+          .orderBy(platformUsers.name, platformUsers.email, platformUsers.sub)
+          .limit(25);
+      });
+
       const listUsers = Effect.fnUntraced(function*() {
         const [userRows, sessionRows, roleRows, memberRows, connectionRows] = yield* Effect.promise(() =>
           Promise.all([
@@ -457,6 +471,7 @@ export class Acl extends Context.Service<Acl, {
       });
 
       return Acl.of({
+        searchUsers,
         policyApp,
         getAcl,
         setVisibility,

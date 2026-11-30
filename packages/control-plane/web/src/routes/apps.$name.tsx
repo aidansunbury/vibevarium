@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -21,6 +21,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@vibe
 import { Input } from "@vibevarium/ui/components/input";
 import { Label } from "@vibevarium/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@vibevarium/ui/components/select";
+import { UserPicker, type UserOption } from "@vibevarium/ui/components/user-picker";
 import { Separator } from "@vibevarium/ui/components/separator";
 import { toast } from "@vibevarium/ui/lib/toast";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
@@ -545,7 +546,7 @@ function AppDetailPage() {
                         isAdmin={acl.data.caller.isAdmin && !inheritsAccess && policyApp !== null}
                         onSetVisibility={(visibility) => setVisibility.mutate(visibility)}
                         visibilityPending={setVisibility.isPending}
-                        onAddMember={(sub, role) => addMember.mutate({ sub, role })}
+                        onAddMember={(sub, role) => addMember.mutateAsync({ sub, role })}
                         addMemberPending={addMember.isPending}
                         onRemoveMember={(sub) => removeMember.mutate(sub)}
                         removeMemberPending={removeMember.isPending}
@@ -589,7 +590,7 @@ function AccessPanel({
   isAdmin: boolean;
   onSetVisibility: (visibility: "internal" | "restricted") => void;
   visibilityPending: boolean;
-  onAddMember: (sub: string, role: "admin" | "member") => void;
+  onAddMember: (sub: string, role: "admin" | "member") => Promise<unknown>;
   addMemberPending: boolean;
   onRemoveMember: (sub: string) => void;
   removeMemberPending: boolean;
@@ -675,40 +676,55 @@ function AccessPanel({
       {isAdmin && (
         <>
           <Separator />
-          <AddMemberForm isPending={addMemberPending} onSubmit={onAddMember} />
+          <AddMemberForm key={acl.app} app={acl.app} isPending={addMemberPending} onSubmit={onAddMember} />
         </>
       )}
     </>
   );
 }
 
-function AddMemberForm({
-  isPending,
-  onSubmit,
-}: {
+function AddMemberForm({ app, isPending, onSubmit }: {
+  app: string;
   isPending: boolean;
-  onSubmit: (sub: string, role: "admin" | "member") => void;
+  onSubmit: (sub: string, role: "admin" | "member") => Promise<unknown>;
 }) {
-  const [sub, setSub] = useState("");
+  const [user, setUser] = useState<UserOption | null>(null);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const [role, setRole] = useState<"admin" | "member">("member");
-  const trimmed = sub.trim();
-  const submit = () => {
-    if (trimmed === "" || isPending) return;
-    onSubmit(trimmed, role);
-    setSub("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 200);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const users = useQuery({
+    queryKey: ["app-user-search", app, query],
+    queryFn: () => api.searchAppUsers(app, query),
+  });
+  const searching = search.trim() !== query || users.isPending;
+  const submit = async () => {
+    if (user === null || isPending) return;
+    try {
+      await onSubmit(user.sub, role);
+      setUser(null);
+      setSearch("");
+    } catch {
+      // The mutation reports the error and the selection remains available to retry.
+    }
   };
+
   return (
-    <div className="flex items-end gap-2">
-      <div className="grid flex-1 gap-1.5">
-        <Label htmlFor="member-sub">Add member</Label>
-        <Input
-          id="member-sub"
-          placeholder="User sub (from the identity provider)"
-          value={sub}
-          onChange={(event) => setSub(event.target.value)}
-          onKeyDown={(event) => event.key === "Enter" && submit()}
-        />
-      </div>
+    <div className="flex flex-wrap items-end gap-2">
+      <UserPicker
+        label="Add or update member"
+        users={searching ? [] : users.data?.users ?? []}
+        value={user}
+        onChange={setUser}
+        onSearch={setSearch}
+        status={searching ? "Searching…" : users.isError ? message(users.error) : undefined}
+        disabled={isPending}
+      />
       <Select value={role} onValueChange={(value) => setRole(value as "admin" | "member")}>
         <SelectTrigger className="w-32">
           <SelectValue />
@@ -718,7 +734,7 @@ function AddMemberForm({
           <SelectItem value="admin">admin</SelectItem>
         </SelectContent>
       </Select>
-      <Button disabled={isPending || trimmed === ""} onClick={submit}>
+      <Button disabled={isPending || user === null} onClick={() => void submit()}>
         {isPending ? "Adding…" : "Add"}
       </Button>
     </div>
