@@ -12,6 +12,7 @@ import { McpServer } from "effect/ai";
 import { mkdir, symlink } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { deployTokenBroker } from "../deploys/cloudflare-token.ts";
 import { readAlchemyState, restoreAlchemyState } from "../deploys/local-state.ts";
 import { makeDeployStateStore } from "../deploys/state-store.ts";
 import { Database } from "../store/database.ts";
@@ -427,16 +428,24 @@ export class Scaffold extends Context.Service<Scaffold, {
         const appUrl = `https://${name}.${options.cloudflare!.domain}`;
         const casdoor = options.casdoor;
         const provisioner = casdoor === undefined ? undefined : yield* getProvisioner;
-        const [minter, policies] = yield* Effect.all([
-          secrets.resolve("GITHUB_DEPLOY_CLOUDFLARE_MINTER_TOKEN"),
-          secrets.resolve("GITHUB_DEPLOY_CLOUDFLARE_POLICIES"),
-        ], { concurrency: "unbounded" });
-        const actions = preview === undefined && options.github !== undefined &&
-          options.cloudflare?.routerNamespaceId === undefined && Option.isSome(minter) && Option.isSome(policies)
-          ? options.githubActions : undefined;
-        if (actions !== undefined && (!deployEncKey || !deployStateStore || !provisioner || !casdoor)) {
-          return yield* Effect.fail(new ScaffoldError(503, "GitHub deploys require encrypted state and Casdoor provisioning"));
-        }
+        const actions = yield* Effect.gen(function*() {
+          if (preview !== undefined || options.github === undefined || options.githubActions === undefined ||
+            options.cloudflare?.routerNamespaceId !== undefined || !deployEncKey || !deployStateStore || !provisioner || !casdoor) {
+            return undefined;
+          }
+          const broker = yield* deployTokenBroker(options.cloudflare).pipe(Effect.provideService(SecretsProvider, secrets));
+          if (broker === undefined) return undefined;
+          // Check the actual runner policy before committing the workflow and
+          // selecting GitHub Actions for this app.
+          const probe = yield* broker.mint(`vibevarium-${name}-provision-check`).pipe(
+            Effect.catch((error) => error.code === "cloudflare_token_permission_denied"
+              ? Effect.logWarning("Cloudflare token cannot mint deploy tokens; using webhook deploys").pipe(Effect.as(undefined))
+              : Effect.fail(error)),
+          );
+          if (probe === undefined) return undefined;
+          yield* broker.revoke(probe.id);
+          return options.githubActions;
+        }).pipe(Effect.mapError((error) => new ScaffoldError(error.status, error.message)));
         const files = yield* attempt(() => materializeCloudflareTemplate(templateRoot, name, features, actions !== undefined));
         if (actions !== undefined) {
           const workflowRef = actions.workflowRef.replace("@refs/heads/", "@").replace("@refs/tags/", "@");

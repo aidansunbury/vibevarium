@@ -54,22 +54,25 @@ workflow ref. The default is
 The app flow uses the control plane as its OIDC relying party and requires no
 AWS IAM or Casdoor identity-provider setup.
 
-Add these to the control plane's Secrets Manager prefix, or supply them as
-environment variables in a self-hosted installation:
+Use an account-owned token for the production control plane's existing
+`CLOUDFLARE_API_TOKEN`. It needs the app provisioning permissions and
+**Account API Tokens Write** to mint and revoke short-lived runner tokens.
+Provisioning checks that the token can issue and revoke a runner token before
+adding the workflow. If Cloudflare denies token issuance, the app uses the
+webhook deploy path.
 
-- `GITHUB_DEPLOY_CLOUDFLARE_MINTER_TOKEN` is a separate account token authorized
-  to create and revoke short-lived Cloudflare API tokens.
-- `GITHUB_DEPLOY_CLOUDFLARE_POLICIES` is the Cloudflare token API's JSON
-  `policies` array for the target account and zone. Use only the permission
-  groups Alchemy needs for Workers, D1, the app hostname, and R2 when enabled.
-  The runner policy should exclude token administration.
-- `SESSION_ENCRYPTION_KEY` encrypts per-app Casdoor secrets and Alchemy state
-  snapshots in Postgres. Each runner restores the target's snapshot, and the
-  control plane retains updated state after the run. App runners need no
-  direct access to the database or its encryption key.
+The default runner policy grants Workers Scripts, D1, and R2 write access in
+the configured account and Workers Routes write access in the configured zone.
+The default excludes token administration. Self-hosted operators can override
+it with the Cloudflare token API's JSON `policies` array in the control plane's
+`GITHUB_DEPLOY_CLOUDFLARE_POLICIES` environment variable.
+
+`SESSION_ENCRYPTION_KEY` encrypts per-app Casdoor secrets and Alchemy state
+snapshots in Postgres. Each runner restores the target's snapshot, and the
+control plane retains updated state after the run.
 
 Cloudflare deployment permissions can cover multiple Workers in an account.
-Enable the token broker only for repositories whose code you trust with the
+Use a token with minting permission only for repositories you trust with the
 configured policy. A reusable workflow and a short expiry do not isolate
 Cloudflare resources from the code that runs in that workflow. Casdoor
 provisioning credentials stay on the control plane. Each deploy gets the

@@ -28,14 +28,32 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
   vi.stubEnv("CASDOOR_PROVISIONER_CLIENT_SECRET", "provisioner-secret");
   vi.stubEnv("SESSION_ENCRYPTION_KEY", "test-state-key");
   vi.stubEnv("CLOUDFLARE_API_TOKEN", "platform-deploy-token");
-  vi.stubEnv("GITHUB_DEPLOY_CLOUDFLARE_MINTER_TOKEN", "token-minter");
-  vi.stubEnv("GITHUB_DEPLOY_CLOUDFLARE_POLICIES", '[{"effect":"allow"}]');
+  vi.stubEnv("GITHUB_DEPLOY_CLOUDFLARE_POLICIES", undefined);
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === jwksUri) return Response.json({ keys: [{ ...jwk, alg: "RS256", kid: "test" }] });
     if (url.startsWith("https://api.cloudflare.com/")) {
       cloudflareMethods.push(init?.method ?? "");
-      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer token-minter");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer platform-deploy-token");
+      if (init?.method === "POST") {
+        const { policies } = JSON.parse(String(init.body)) as { policies: unknown[] };
+        expect(policies).toEqual([
+          {
+            effect: "allow",
+            resources: { "com.cloudflare.api.account.account": "*" },
+            permission_groups: [
+              { id: "e086da7e2179491d91ee5f35b3ca210a" },
+              { id: "09b2857d1c31407795e75e3fed8617a1" },
+              { id: "bf7481a1826f439697cb59a20b22293e" },
+            ],
+          },
+          {
+            effect: "allow",
+            resources: { "com.cloudflare.api.account.zone.zone": "*" },
+            permission_groups: [{ id: "28f4b596e7d643029c524985477ae49a" }],
+          },
+        ]);
+      }
       return Response.json({ success: true, result: { id: "issued-token-id", value: "ephemeral-token" } });
     }
     if (url.startsWith("https://casdoor.example.com/")) {
