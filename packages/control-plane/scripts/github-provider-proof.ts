@@ -44,7 +44,7 @@ const octokit = new Octokit({ authStrategy: createAppAuth, auth: { appId: option
 await auth({ type: "installation" });
 const commits = await octokit.rest.repos.listCommits({ owner: org, repo: name, per_page: 5 });
 console.log(`Verified ${commits.data.length} commit: ${commits.data[0]?.sha} ${commits.data[0]?.commit.message}`);
-console.log(`Worker source committed: ${files["src/TicketsWorker.ts"]?.includes("layerDurableObjects") === true}`);
+console.log(`Worker source committed: ${files["src/AppWorker.ts"]?.includes("AppWorker") === true}`);
 
 if (process.env.KEEP_REPO !== "1") {
   if (git.deleteRepo === undefined) throw new Error("GitHub provider must implement deleteRepo");

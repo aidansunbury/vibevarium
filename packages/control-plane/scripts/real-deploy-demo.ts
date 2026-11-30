@@ -61,9 +61,9 @@ console.log(JSON.stringify({
 
 const commits = await octokit.rest.repos.listCommits({ owner: org, repo: name });
 assert.ok(commits.data.length >= 1);
-const source = await octokit.rest.repos.getContent({ owner: org, repo: name, path: "src/TicketsWorker.ts" });
+const source = await octokit.rest.repos.getContent({ owner: org, repo: name, path: "src/AppWorker.ts" });
 assert.equal("content" in source.data && source.data.type, "file");
-console.log(`GitHub: ${commits.data.length} commit(s), ${commits.data[0]?.sha}, ${commits.data[0]?.commit.message}; src/TicketsWorker.ts exists`);
+console.log(`GitHub: ${commits.data.length} commit(s), ${commits.data[0]?.sha}, ${commits.data[0]?.commit.message}; src/AppWorker.ts exists`);
 
 const routerBase = process.env.DEMO_ROUTER_URL ?? `https://${name}.gitprops.com`;
 const routerHeaders = process.env.DEMO_ROUTER_URL === undefined ? {} : { "x-forwarded-host": `${name}.gitprops.com` };

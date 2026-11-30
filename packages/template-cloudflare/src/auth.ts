@@ -20,6 +20,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { RemoteJWKSet } from "jose";
+import type { RuntimeContext } from "alchemy/RuntimeContext";
 import { AuthFlow, sessionFromCookie } from "./auth-flow.ts";
 
 export const Actor = Schema.Struct({
@@ -167,7 +168,7 @@ export const requireAuth = <E, R>(
 ): Effect.Effect<
   HttpServerResponse.HttpServerResponse,
   E,
-  Auth | AuthFlow | HttpServerRequest | Exclude<R, CurrentActor>
+  Auth | AuthFlow | HttpServerRequest | RuntimeContext | Exclude<R, CurrentActor>
 > =>
   Effect.gen(function*() {
     const request = yield* HttpServerRequest;
@@ -185,12 +186,10 @@ export const requireAuth = <E, R>(
       );
     }
 
-    // 2. Signed session cookie (first-party SPA via /auth/login).
+    // 2. D1-backed session cookie (first-party SPA via /auth/login).
     const flowOption = yield* Effect.serviceOption(AuthFlow);
     if (flowOption._tag === "Some") {
-      const session = yield* Effect.promise(() =>
-        sessionFromCookie(flowOption.value, request.cookies.vibevarium_session)
-      );
+      const session = yield* sessionFromCookie(flowOption.value, request.cookies.vibevarium_session);
       if (session !== undefined) {
         const verified = yield* Effect.result(auth.verify(session.accessToken));
         if (verified._tag === "Success") {
