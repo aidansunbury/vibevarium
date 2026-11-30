@@ -89,6 +89,9 @@ const decodeTokenResponse = Schema.decodeUnknownPromise(TokenResponseSchema);
 const decodeTokenError = Schema.decodeUnknownSync(TokenErrorSchema);
 const decodeUserInfo = Schema.decodeUnknownPromise(UserInfoSchema);
 
+export const normalizeScopes = (value: string): string =>
+  [...new Set(value.split(/[\s,]+/).filter(Boolean))].join(" ");
+
 const requestToken = async (
   provider: OAuthProviderRow,
   clientId: string,
@@ -123,7 +126,7 @@ const requestToken = async (
     refreshToken: token.refresh_token ?? null,
     tokenType: token.token_type ?? "Bearer",
     expiresAt: token.expires_in === undefined ? null : Date.now() + token.expires_in * 1000,
-    grantedScopes: token.scope ?? "",
+    grantedScopes: normalizeScopes(token.scope ?? ""),
   };
 };
 
@@ -142,7 +145,7 @@ export const exchangeAuthorizationCode = async (
   }));
   return {
     ...token,
-    grantedScopes: token.grantedScopes || session.requestedScopes,
+    grantedScopes: token.grantedScopes || normalizeScopes(session.requestedScopes),
   };
 };
 
@@ -162,7 +165,7 @@ export const refreshProviderToken = async (
     // Rotation: providers that rotate return a new refresh token; those that
     // don't keep the presented one.
     refreshToken: token.refreshToken ?? refreshToken,
-    grantedScopes: token.grantedScopes || previousScopes,
+    grantedScopes: token.grantedScopes || normalizeScopes(previousScopes),
   };
 };
 

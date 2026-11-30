@@ -219,6 +219,7 @@ export const GrantView = Schema.Struct({
   provider: Schema.String,
   connection_id: Schema.NullOr(Schema.String),
   owner_sub: Schema.NullOr(Schema.String),
+  access: Schema.optional(Schema.Literals(["read-only", "full"])),
   scopes: Schema.Array(Schema.String),
   status: Schema.String,
   created_at: Schema.String,

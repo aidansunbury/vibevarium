@@ -138,20 +138,17 @@ it("derives the app from a signed token and checks the OAuth grant for the verif
     expect(oauth.status).toBe(200);
     expect(await oauth.json()).toEqual({ authorization: "Bearer alice-upstream", delegatedTokenForwarded: false });
 
-    const vend = (user?: string) => fetch(`${base}/vend`, {
+    // Raw token vending (/vend) is intentionally removed — credentials stay inside the proxy.
+    const vend = await fetch(`${base}/vend`, {
       method: "POST",
       headers: {
         authorization: bearer,
         "content-type": "application/json",
-        ...(user === undefined ? {} : { "x-vibevarium-user-authorization": user }),
+        "x-vibevarium-user-authorization": alice,
       },
       body: JSON.stringify({ provider: "oauth" }),
     });
-    expect((await vend()).status).toBe(401);
-    expect((await vend(bob)).status).toBe(403);
-    const vended = await vend(alice);
-    expect(vended.status).toBe(200);
-    expect(await vended.json()).toMatchObject({ access_token: "alice-upstream" });
+    expect(vend.status).toBe(404);
 
     await registryEffect((registry) => registry.remove("tickets"));
     expect((await request("/proxy/shared/status", bearer)).status).toBe(401);

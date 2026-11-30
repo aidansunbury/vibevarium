@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { and, desc, eq, lt, type SQL } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -10,13 +10,17 @@ import { Database } from "../store/database.ts";
 import {
   connectionGrants,
   connections,
+  grantRequests,
   oauthProviders,
   oauthSessions,
   proxyAudit,
   type ConnectionGrantRow,
   type ConnectionRow,
+  type GrantAccessMode,
+  type GrantRequestRow,
   type OAuthProviderRow,
   type OAuthSessionRow,
+  type RequestedProviderAccess,
 } from "../store/schema.ts";
 import { SecretsProvider } from "../integrations/secrets.ts";
 import { ConnectionsConfigService } from "../config/connections-schema.ts";
@@ -34,6 +38,7 @@ import {
   refreshProviderToken,
   shouldRefreshToken,
 } from "./oauth.ts";
+import { checkReadOnlyProxyRequest } from "./read-only.ts";
 
 export class ConnectionError extends Schema.TaggedError<ConnectionError>()("ConnectionError", {
   status: Schema.Number,
@@ -92,7 +97,16 @@ export interface ProxyOutcome {
   readonly body: Uint8Array;
 }
 
-const scopeList = (value: string) => value.split(/\s+/).filter(Boolean);
+const scopeList = (value: string) => [...new Set(value.split(/[\s,]+/).filter(Boolean))];
+
+const safeReturnTo = (value: string | undefined): string | null =>
+  value !== undefined && value.startsWith("/") && !value.startsWith("//") ? value : null;
+
+const safeEquals = (a: string, b: string): boolean => {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+};
 
 export const publicConnection = (connection: ConnectionRow) => ({
   connection_id: connection.id,
@@ -113,10 +127,32 @@ export const publicGrant = (grant: ConnectionGrantRow) => ({
   provider: grant.provider,
   connection_id: grant.connectionId,
   owner_sub: grant.ownerSub,
+  access: grant.access,
   scopes: scopeList(grant.scopes),
   status: grant.status,
   created_at: grant.createdAt,
 });
+
+export interface RequestGrantInput {
+  readonly appId: string;
+  readonly providers: ReadonlyArray<RequestedProviderAccess>;
+  readonly redirectUri?: string | undefined;
+  readonly state?: string | undefined;
+}
+
+export interface ConsentProviderItem {
+  readonly provider: OAuthProviderRow;
+  readonly logoUrl?: string | undefined;
+  readonly configured: boolean;
+  readonly access: GrantAccessMode;
+  readonly connection: ConnectionRow | undefined;
+}
+
+export interface ConsentView {
+  readonly request: GrantRequestRow;
+  readonly items: ReadonlyArray<ConsentProviderItem>;
+  readonly allConnected: boolean;
+}
 
 const missingScopes = (requested: string, granted: string) => {
   const available = new Set(scopeList(granted));
@@ -193,27 +229,49 @@ export class Connections extends Context.Service<Connections, {
     userSub: string,
     provider: string,
     scopes: ReadonlyArray<string> | undefined,
+    returnTo?: string,
   ) => Effect.Effect<{
     readonly provider: string;
     readonly authorization_url: string;
     readonly state: string;
     readonly expires_at: string;
   }, ConnectionError>;
-  readonly completeConnection: (params: URLSearchParams) => Effect.Effect<ReturnType<typeof publicConnection>, ConnectionError>;
+  readonly completeConnection: (params: URLSearchParams) => Effect.Effect<{
+    readonly connection: ReturnType<typeof publicConnection>;
+    readonly returnTo: string | undefined;
+  }, ConnectionError>;
   readonly listConnections: (userSub: string) => Effect.Effect<ReadonlyArray<ReturnType<typeof publicConnection>>>;
   readonly requestGrant: (
-    appId: string,
-    provider: string,
-    scopes: ReadonlyArray<string>,
-  ) => Effect.Effect<ReturnType<typeof publicGrant> & { readonly consent_url: string; readonly expires_at: string }, ConnectionError>;
-  readonly consentView: (userSub: string, grantId: string) => Effect.Effect<{
-    readonly grant: ConnectionGrantRow;
-    readonly provider: OAuthProviderRow;
-    readonly connection: ConnectionRow;
+    input: RequestGrantInput,
+  ) => Effect.Effect<{
+    readonly request_id: string;
+    readonly app_id: string;
+    readonly providers: ReadonlyArray<RequestedProviderAccess>;
+    readonly redirect_uri: string | null;
+    readonly state: string | null;
+    readonly consent_url: string;
+    readonly expires_at: string;
   }, ConnectionError>;
-  readonly decideGrant: (userSub: string, grantId: string, decision: "approve" | "deny") => Effect.Effect<
-    | { readonly status: "approved"; readonly grant: ReturnType<typeof publicGrant> }
-    | { readonly status: "denied"; readonly grant_id: string },
+  readonly consentView: (userSub: string, requestId: string) => Effect.Effect<ConsentView, ConnectionError>;
+  readonly decideGrant: (
+    userSub: string,
+    requestId: string,
+    decision: "approve" | "deny",
+    csrfToken: string,
+  ) => Effect.Effect<
+    | {
+      readonly status: "approved";
+      readonly request_id: string;
+      readonly grants: ReadonlyArray<ReturnType<typeof publicGrant>>;
+      readonly redirect_uri: string | null;
+      readonly state: string | null;
+    }
+    | {
+      readonly status: "denied";
+      readonly request_id: string;
+      readonly redirect_uri: string | null;
+      readonly state: string | null;
+    },
     ConnectionError
   >;
   readonly listGrants: (filter: {
@@ -222,16 +280,6 @@ export class Connections extends Context.Service<Connections, {
   }) => Effect.Effect<ReadonlyArray<ReturnType<typeof publicGrant>>>;
   readonly revokeGrant: (userSub: string, grantId: string) => Effect.Effect<ReturnType<typeof publicGrant>, ConnectionError>;
   readonly revokeConnection: (userSub: string, connectionId: string) => Effect.Effect<ReturnType<typeof publicConnection>, ConnectionError>;
-  readonly vend: (appId: string, provider: string, ownerSub?: string) => Effect.Effect<{
-    readonly access_token: string;
-    readonly token_type: "Bearer";
-    readonly expires_at: string | null;
-    readonly expires_in: number | null;
-    readonly scope: string;
-    readonly grant_id: string;
-    readonly provider: string;
-    readonly refreshed: boolean;
-  }, ConnectionError>;
   readonly proxy: (call: ProxyCallInput) => Effect.Effect<ProxyOutcome>;
   /** True when the name is a registered provider (used by the unified /proxy to dispatch). */
   readonly isProvider: (name: string) => Effect.Effect<boolean>;
@@ -364,6 +412,7 @@ export class Connections extends Context.Service<Connections, {
         userSub: string,
         provider: string,
         scopes: ReadonlyArray<string> | undefined,
+        returnTo?: string,
       ) {
         const row = yield* providerRow(provider);
         if (cipherKey === undefined) {
@@ -393,6 +442,7 @@ export class Connections extends Context.Service<Connections, {
             pkceVerifier: verifier,
             redirectUri,
             requestedScopes: requestedScopes.join(" "),
+            returnTo: safeReturnTo(returnTo),
             expiresAt,
           })
         );
@@ -469,7 +519,10 @@ export class Connections extends Context.Service<Connections, {
         );
         const connection = saved[0];
         if (connection === undefined) return yield* fail(500, "internal_error", "Failed to save the connection");
-        return publicConnection(connection);
+        return {
+          connection: publicConnection(connection),
+          returnTo: safeReturnTo(session.returnTo ?? undefined) ?? undefined,
+        };
       });
 
       const listConnections = Effect.fnUntraced(function*(userSub: string) {
@@ -479,99 +532,197 @@ export class Connections extends Context.Service<Connections, {
         return rows.map(publicConnection);
       });
 
-      const requestGrant = Effect.fnUntraced(function*(appId: string, provider: string, scopes: ReadonlyArray<string>) {
-        const row = yield* providerRow(provider);
-        if (Option.isNone(row)) return yield* fail(404, "unknown_provider", `Unknown provider: ${provider}`);
-        const deduped = [...new Set(scopes)];
-        if (deduped.length === 0) return yield* fail(400, "invalid_scope", "At least one scope is required");
+      const requestGrant = Effect.fnUntraced(function*(input: RequestGrantInput) {
+        if (input.providers.length === 0) {
+          return yield* fail(400, "invalid_request", "At least one provider is required");
+        }
+        const seen = new Set<string>();
+        for (const item of input.providers) {
+          if (seen.has(item.provider)) {
+            return yield* fail(400, "duplicate_provider", `Duplicate provider in grant request: ${item.provider}`);
+          }
+          seen.add(item.provider);
+          if (item.access !== "read-only" && item.access !== "full") {
+            return yield* fail(400, "invalid_access", `Invalid access mode for ${item.provider}: expected "read-only" or "full"`);
+          }
+          const row = yield* providerRow(item.provider);
+          if (Option.isNone(row)) {
+            return yield* fail(404, "unknown_provider", `Unknown provider: ${item.provider}`);
+          }
+        }
+        if (input.redirectUri !== undefined) {
+          let parsed: URL;
+          try {
+            parsed = new URL(input.redirectUri);
+          } catch {
+            return yield* fail(400, "invalid_redirect_uri", "redirect_uri must be a valid absolute http(s) URL");
+          }
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            return yield* fail(400, "invalid_redirect_uri", "redirect_uri must use http or https");
+          }
+        }
+        const id = randomUUID();
+        const csrfToken = randomBytes(24).toString("base64url");
+        const expiresAt = Date.now() + OAUTH_SESSION_TTL_MS;
         const inserted = yield* Effect.promise(() =>
-          db.insert(connectionGrants).values({ id: randomUUID(), appId, provider, scopes: deduped.join(" ") }).returning()
+          db.insert(grantRequests).values({
+            id,
+            appId: input.appId,
+            requests: [...input.providers],
+            redirectUri: input.redirectUri ?? null,
+            state: input.state ?? null,
+            csrfToken,
+            expiresAt,
+          }).returning()
         );
-        const grant = inserted[0];
-        if (grant === undefined) return yield* fail(500, "internal_error", "Failed to create the grant request");
+        const created = inserted[0];
+        if (created === undefined) return yield* fail(500, "internal_error", "Failed to create the grant request");
         return {
-          ...publicGrant(grant),
-          consent_url: `${baseUrl}/grants/consent?grant=${encodeURIComponent(grant.id)}`,
-          expires_at: new Date(new Date(grant.createdAt).getTime() + OAUTH_SESSION_TTL_MS).toISOString(),
+          request_id: created.id,
+          app_id: created.appId,
+          providers: created.requests,
+          redirect_uri: created.redirectUri,
+          state: created.state,
+          consent_url: `${baseUrl}/grants/consent?request=${encodeURIComponent(created.id)}`,
+          expires_at: new Date(created.expiresAt).toISOString(),
         };
       });
 
-      const consentView = Effect.fnUntraced(function*(userSub: string, grantId: string) {
-        const rows = yield* Effect.promise(() =>
-          db.select().from(connectionGrants).where(eq(connectionGrants.id, grantId)).limit(1)
-        );
-        const grant = rows[0];
-        if (grant === undefined || grant.status !== "pending") {
+      const consentView = Effect.fnUntraced(function*(userSub: string, requestId: string) {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)) {
           return yield* fail(404, "grant_request_not_found", "Grant request is invalid or already decided");
         }
-        if (new Date(grant.createdAt).getTime() + OAUTH_SESSION_TTL_MS <= Date.now()) {
+        const rows = yield* Effect.promise(() =>
+          db.select().from(grantRequests).where(eq(grantRequests.id, requestId)).limit(1)
+        );
+        const request = rows[0];
+        if (request === undefined || request.status !== "pending") {
+          return yield* fail(404, "grant_request_not_found", "Grant request is invalid or already decided");
+        }
+        if (request.expiresAt <= Date.now()) {
           yield* Effect.promise(() =>
-            db.delete(connectionGrants).where(and(eq(connectionGrants.id, grantId), eq(connectionGrants.status, "pending")))
+            db.delete(grantRequests).where(and(eq(grantRequests.id, requestId), eq(grantRequests.status, "pending")))
           );
           return yield* fail(410, "grant_request_expired", "Grant request expired");
         }
-        const provider = yield* providerRow(grant.provider);
-        if (Option.isNone(provider)) return yield* fail(404, "unknown_provider", "Provider registration disappeared");
-        const userConnections = yield* Effect.promise(() =>
-          db.select().from(connections).where(and(
-            eq(connections.userSub, userSub),
-            eq(connections.provider, grant.provider),
-          )).limit(1)
-        );
-        const connection = userConnections[0];
-        if (connection === undefined || connection.status !== "active") {
-          return yield* fail(409, "connection_required",
-            `Connect ${provider.value.displayName} before approving this grant`, {
-              connect_url: `${baseUrl}/connections/start`,
-              provider: grant.provider,
-            });
+        const items: Array<ConsentProviderItem> = [];
+        for (const requested of request.requests) {
+          const provider = yield* providerRow(requested.provider);
+          if (Option.isNone(provider)) {
+            return yield* fail(404, "unknown_provider", `Provider ${requested.provider} is no longer registered`);
+          }
+          const [clientId, clientSecret] = yield* Effect.all([
+            secrets.resolve(provider.value.clientIdRef),
+            secrets.resolve(provider.value.clientSecretRef),
+          ]);
+          const userConnections = yield* Effect.promise(() =>
+            db.select().from(connections).where(and(
+              eq(connections.userSub, userSub),
+              eq(connections.provider, requested.provider),
+            )).limit(1)
+          );
+          const connection = userConnections[0];
+          const active = connection !== undefined && connection.status === "active" ? connection : undefined;
+          const hooks = manifestHooks.get(requested.provider);
+          items.push({
+            provider: provider.value,
+            ...(hooks?.logoUrl === undefined ? {} : { logoUrl: hooks.logoUrl }),
+            configured: Option.isSome(clientId) && Option.isSome(clientSecret),
+            access: requested.access,
+            connection: active,
+          });
         }
-        const missing = missingScopes(grant.scopes, connection.grantedScopes);
-        if (missing.length > 0) {
-          return yield* fail(409, "missing_scopes", "The connection needs provider re-consent", { missing_scopes: missing });
-        }
-        return { grant, provider: provider.value, connection };
+        return {
+          request,
+          items,
+          allConnected: items.every((item) => item.connection !== undefined),
+        } satisfies ConsentView;
       });
 
-      const decideGrant = Effect.fnUntraced(function*(userSub: string, grantId: string, decision: "approve" | "deny") {
-        if (decision === "deny") {
-          const deleted = yield* Effect.promise(() =>
-            db.delete(connectionGrants).where(and(eq(connectionGrants.id, grantId), eq(connectionGrants.status, "pending"))).returning()
-          );
-          if (deleted[0] === undefined) {
-            return yield* fail(404, "grant_request_not_found", "Grant request is invalid or already decided");
-          }
-          return { status: "denied" as const, grant_id: grantId };
+      const decideGrant = Effect.fnUntraced(function*(
+        userSub: string,
+        requestId: string,
+        decision: "approve" | "deny",
+        csrfToken: string,
+      ) {
+        const view = yield* consentView(userSub, requestId);
+        if (!safeEquals(csrfToken, view.request.csrfToken)) {
+          return yield* fail(403, "invalid_csrf", "Invalid or missing CSRF token");
         }
-        const view = yield* consentView(userSub, grantId);
-        // Bind the request to the approver's connection. Exactly one usable
-        // grant per (app, provider): earlier approved rows are superseded.
-        const approved = yield* Effect.promise(() =>
+        const now = new Date().toISOString();
+        if (decision === "deny") {
+          const updated = yield* Effect.promise(() =>
+            db.update(grantRequests)
+              .set({ status: "denied", decidedBy: userSub, updatedAt: now })
+              .where(and(eq(grantRequests.id, requestId), eq(grantRequests.status, "pending")))
+              .returning()
+          );
+          if (updated[0] === undefined) {
+            return yield* fail(409, "grant_already_decided", "Grant request was already decided");
+          }
+          return {
+            status: "denied" as const,
+            request_id: requestId,
+            redirect_uri: view.request.redirectUri,
+            state: view.request.state,
+          };
+        }
+        const missingProviders = view.items.filter((item) => item.connection === undefined).map((item) => item.provider.name);
+        if (missingProviders.length > 0) {
+          return yield* fail(409, "connection_required", `Connect ${missingProviders.join(", ")} before approving`, {
+            missing_providers: missingProviders,
+          });
+        }
+        // Atomically mark the request approved and bind one approved grant per
+        // requested provider to THIS user's connection (only superseding THIS
+        // user's earlier grants for the same app+provider).
+        const created = yield* Effect.promise(() =>
           db.transaction(async (tx) => {
-            const pending = await tx.select().from(connectionGrants)
-              .where(and(eq(connectionGrants.id, grantId), eq(connectionGrants.status, "pending"))).limit(1);
-            if (pending[0] === undefined) return undefined;
-            const now = new Date().toISOString();
-            await tx.update(connectionGrants).set({ status: "revoked", updatedAt: now })
-              .where(and(
-                eq(connectionGrants.appId, pending[0].appId),
-                eq(connectionGrants.provider, pending[0].provider),
-                eq(connectionGrants.status, "approved"),
-              ));
-            const rows = await tx.update(connectionGrants).set({
-              ownerSub: userSub,
-              connectionId: view.connection.id,
-              status: "approved",
-              approvedAt: now,
-              updatedAt: now,
-            }).where(and(eq(connectionGrants.id, grantId), eq(connectionGrants.status, "pending"))).returning();
-            return rows[0];
+            const updatedRequest = await tx.update(grantRequests)
+              .set({ status: "approved", decidedBy: userSub, updatedAt: now })
+              .where(and(eq(grantRequests.id, requestId), eq(grantRequests.status, "pending")))
+              .returning();
+            if (updatedRequest[0] === undefined) return undefined;
+
+            const approvedRows: Array<ConnectionGrantRow> = [];
+            for (const item of view.items) {
+              const connection = item.connection!;
+              await tx.update(connectionGrants)
+                .set({ status: "revoked", updatedAt: now })
+                .where(and(
+                  eq(connectionGrants.appId, view.request.appId),
+                  eq(connectionGrants.provider, item.provider.name),
+                  eq(connectionGrants.ownerSub, userSub),
+                  eq(connectionGrants.status, "approved"),
+                ));
+              const inserted = await tx.insert(connectionGrants).values({
+                id: randomUUID(),
+                appId: view.request.appId,
+                provider: item.provider.name,
+                connectionId: connection.id,
+                grantRequestId: view.request.id,
+                ownerSub: userSub,
+                access: item.access,
+                scopes: connection.grantedScopes,
+                status: "approved",
+                approvedAt: now,
+                updatedAt: now,
+              }).returning();
+              if (inserted[0] !== undefined) approvedRows.push(inserted[0]);
+            }
+            return approvedRows;
           })
         );
-        if (approved === undefined) {
+        if (created === undefined) {
           return yield* fail(409, "grant_already_decided", "Grant request was already decided");
         }
-        return { status: "approved" as const, grant: publicGrant(approved) };
+        return {
+          status: "approved" as const,
+          request_id: requestId,
+          grants: created.map(publicGrant),
+          redirect_uri: view.request.redirectUri,
+          state: view.request.state,
+        };
       });
 
       const listGrants = Effect.fnUntraced(function*(filter: {
@@ -754,20 +905,6 @@ export class Connections extends Context.Service<Connections, {
           }));
         });
 
-      const vend = Effect.fnUntraced(function*(appId: string, provider: string, ownerSub?: string) {
-        const usable = yield* usableToken(appId, provider, ownerSub);
-        return {
-          access_token: usable.accessToken,
-          token_type: "Bearer" as const,
-          expires_at: usable.expiresAt === null ? null : new Date(usable.expiresAt).toISOString(),
-          expires_in: usable.expiresAt === null ? null : Math.max(0, Math.floor((usable.expiresAt - Date.now()) / 1000)),
-          scope: usable.approved.connection.grantedScopes,
-          grant_id: usable.approved.grant.id,
-          provider,
-          refreshed: usable.refreshed,
-        };
-      });
-
       const recordAudit = (call: ProxyCallInput, status: string, durationMs: number) =>
         Effect.promise(() =>
           db.insert(proxyAudit).values({
@@ -850,6 +987,7 @@ export class Connections extends Context.Service<Connections, {
         }
         responseHeaders.set("cache-control", "no-store");
         responseHeaders.set("x-vibevarium-grant-id", usable.approved.grant.id);
+        responseHeaders.set("x-vibevarium-grant-access", usable.approved.grant.access);
         responseHeaders.set("x-vibevarium-token-refreshed", String(usable.refreshed));
         const body = new Uint8Array(yield* Effect.promise(() => upstream.arrayBuffer()));
         const outHeaders: Record<string, string> = {};
@@ -883,7 +1021,28 @@ export class Connections extends Context.Service<Connections, {
                   })),
                 } satisfies ProxyOutcome),
               ),
-            onSuccess: (usable) => forwardToProvider(call, usable, started),
+            onSuccess: (usable) => {
+              if (usable.approved.grant.access === "read-only") {
+                const check = checkReadOnlyProxyRequest(call.method, call.path, call.body);
+                if (!check.allowed) {
+                  return Effect.andThen(
+                    recordAudit(call, "403 read_only_violation", Date.now() - started),
+                    Effect.succeed({
+                      status: 403,
+                      headers: { "content-type": "application/json; charset=utf-8" },
+                      body: new TextEncoder().encode(JSON.stringify({
+                        error: "insufficient_scope",
+                        error_description: check.reason ?? "Grant only allows read-only access",
+                        access: "read-only",
+                        app: call.appId,
+                        provider: call.provider,
+                      })),
+                    } satisfies ProxyOutcome),
+                  );
+                }
+              }
+              return forwardToProvider(call, usable, started);
+            },
           }),
           Effect.flatten,
         );
@@ -901,7 +1060,6 @@ export class Connections extends Context.Service<Connections, {
         listGrants,
         revokeGrant,
         revokeConnection,
-        vend,
         proxy,
         isProvider,
         audit: auditRows,

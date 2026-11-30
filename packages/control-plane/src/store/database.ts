@@ -134,18 +134,38 @@ const BOOT_DDL = `
   CREATE UNIQUE INDEX IF NOT EXISTS connections_user_provider_unique ON connections(user_sub, provider);
   CREATE INDEX IF NOT EXISTS connections_provider_status_idx ON connections(provider, status);
 
+  CREATE TABLE IF NOT EXISTS grant_requests (
+    id uuid PRIMARY KEY,
+    app_id text NOT NULL,
+    requests jsonb NOT NULL,
+    redirect_uri text,
+    state text,
+    csrf_token text NOT NULL,
+    status text NOT NULL DEFAULT 'pending',
+    decided_by text,
+    expires_at bigint NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS grant_requests_app_status_idx ON grant_requests(app_id, status);
+  CREATE INDEX IF NOT EXISTS grant_requests_expiry_idx ON grant_requests(expires_at);
+
   CREATE TABLE IF NOT EXISTS connection_grants (
     id uuid PRIMARY KEY,
     app_id text NOT NULL,
     provider text NOT NULL REFERENCES oauth_providers(name) ON DELETE CASCADE,
     connection_id uuid REFERENCES connections(id) ON DELETE CASCADE,
+    grant_request_id uuid REFERENCES grant_requests(id) ON DELETE SET NULL,
     owner_sub text,
-    scopes text NOT NULL,
+    access text NOT NULL DEFAULT 'full',
+    scopes text NOT NULL DEFAULT '',
     status text NOT NULL DEFAULT 'pending',
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     approved_at timestamptz
   );
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS grant_request_id uuid REFERENCES grant_requests(id) ON DELETE SET NULL;
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS access text NOT NULL DEFAULT 'full';
   CREATE INDEX IF NOT EXISTS connection_grants_app_provider_status_idx ON connection_grants(app_id, provider, status);
   CREATE INDEX IF NOT EXISTS connection_grants_connection_status_idx ON connection_grants(connection_id, status);
 
@@ -156,9 +176,11 @@ const BOOT_DDL = `
     pkce_verifier text NOT NULL,
     redirect_uri text NOT NULL,
     requested_scopes text NOT NULL,
+    return_to text,
     expires_at bigint NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
   );
+  ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS return_to text;
   CREATE INDEX IF NOT EXISTS oauth_sessions_expiry_idx ON oauth_sessions(expires_at);
 
   -- Durable control-plane GUI sessions and one-time OIDC/PKCE transactions.

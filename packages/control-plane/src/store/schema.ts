@@ -118,6 +118,34 @@ export const connections = pgTable(
   ],
 );
 
+export type GrantAccessMode = "read-only" | "full";
+
+export interface RequestedProviderAccess {
+  readonly provider: string;
+  readonly access: GrantAccessMode;
+}
+
+export const grantRequests = pgTable(
+  "grant_requests",
+  {
+    id: uuid("id").primaryKey(),
+    appId: text("app_id").notNull(),
+    requests: jsonb("requests").$type<ReadonlyArray<RequestedProviderAccess>>().notNull(),
+    redirectUri: text("redirect_uri"),
+    state: text("state"),
+    csrfToken: text("csrf_token").notNull(),
+    status: text("status").notNull().default("pending"), // pending | approved | denied
+    decidedBy: text("decided_by"),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("grant_requests_app_status_idx").on(table.appId, table.status),
+    index("grant_requests_expiry_idx").on(table.expiresAt),
+  ],
+);
+
 export const connectionGrants = pgTable(
   "connection_grants",
   {
@@ -125,8 +153,10 @@ export const connectionGrants = pgTable(
     appId: text("app_id").notNull(),
     provider: text("provider").notNull().references(() => oauthProviders.name, { onDelete: "cascade" }),
     connectionId: uuid("connection_id").references(() => connections.id, { onDelete: "cascade" }),
+    grantRequestId: uuid("grant_request_id").references(() => grantRequests.id, { onDelete: "set null" }),
     ownerSub: text("owner_sub"),
-    scopes: text("scopes").notNull(),
+    access: text("access").$type<GrantAccessMode>().notNull().default("full"),
+    scopes: text("scopes").notNull().default(""),
     status: text("status").notNull().default("pending"), // pending | approved | revoked
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
@@ -147,6 +177,7 @@ export const oauthSessions = pgTable(
     pkceVerifier: text("pkce_verifier").notNull(),
     redirectUri: text("redirect_uri").notNull(),
     requestedScopes: text("requested_scopes").notNull(),
+    returnTo: text("return_to"),
     expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
   },
@@ -155,6 +186,7 @@ export const oauthSessions = pgTable(
 
 export type OAuthProviderRow = typeof oauthProviders.$inferSelect;
 export type ConnectionRow = typeof connections.$inferSelect;
+export type GrantRequestRow = typeof grantRequests.$inferSelect;
 export type ConnectionGrantRow = typeof connectionGrants.$inferSelect;
 export type OAuthSessionRow = typeof oauthSessions.$inferSelect;
 
