@@ -41,8 +41,8 @@ export class Discovery extends Context.Service<Discovery, {
     readonly timeoutMs: number;
     readonly headers?: Readonly<Record<string, string>> | undefined;
     /** Mint a fresh bearer token per app-discovery run (M2M client credentials). Wins over `headers`. */
-    readonly token?: Effect.Effect<string, never, never> | undefined;
-  readonly protocol?: McpProtocol.ProtocolAdapter<"2025-11-25" | "2026-07-28"> | undefined;
+    readonly token?: Effect.Effect<string, Error> | undefined;
+    readonly protocol?: McpProtocol.ProtocolAdapter<"2025-11-25" | "2026-07-28"> | undefined;
   }) =>
     Layer.effect(Discovery)(Effect.gen(function*() {
       const registry = yield* Registry;
@@ -50,10 +50,7 @@ export class Discovery extends Context.Service<Discovery, {
       const httpClient = yield* HttpClient.HttpClient;
 
       const discoverApp = Effect.fnUntraced(function*(app: AppRegistration) {
-        const tokenHeaders = options.token === undefined
-          ? undefined
-          : { authorization: `Bearer ${yield* options.token.pipe(Effect.orElseSucceed(() => ""))}` };
-        const remote = yield* Effect.gen(function*() {
+        const listTools = (headers: Readonly<Record<string, string>> | undefined) => Effect.gen(function*() {
           const client = yield* McpClient.McpClient;
           const tools = yield* client.listTools({ timeout: options.timeoutMs });
           return { _tag: "ok", tools } as const;
@@ -63,8 +60,7 @@ export class Discovery extends Context.Service<Discovery, {
             version: "0.0.1",
             url: app.url,
             protocol: options.protocol ?? McpProtocol.v2025_11_25,
-            ...options.headers === undefined ? {} : { headers: options.headers },
-            ...tokenHeaders === undefined ? {} : { headers: tokenHeaders },
+            headers,
             timeout: options.timeoutMs,
           })),
           Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -81,6 +77,15 @@ export class Discovery extends Context.Service<Discovery, {
               }),
           }),
         );
+        const remote = yield* (options.token === undefined
+          ? listTools(options.headers)
+          : options.token.pipe(
+            Effect.flatMap((token) => listTools({ authorization: `Bearer ${token}` })),
+            Effect.catch((error): Effect.Effect<RemoteResult> => Effect.succeed({
+              _tag: "error",
+              error: { _tag: "DiscoveryTokenError", message: error.message },
+            })),
+          ));
 
         if (remote["_tag"] === "error") {
           yield* directory.markStale(app.name);

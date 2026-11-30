@@ -120,7 +120,7 @@ const flatConfig = Config.all({
   guiAppSecret: Config.option(Config.NonEmptyString("GUI_APP_SECRET")),
   discoveryClientId: Config.option(Config.NonEmptyString("DISCOVERY_CLIENT_ID")),
   discoveryClientSecret: Config.option(Config.NonEmptyString("DISCOVERY_CLIENT_SECRET")),
-  discoveryScope: Config.String("DISCOVERY_SCOPE").pipe(Config.withDefault("member")),
+  discoveryScope: Config.option(Config.String("DISCOVERY_SCOPE")),
 
   cloudflareAccountId: Config.option(Config.NonEmptyString("CLOUDFLARE_ACCOUNT_ID")),
   cloudflareZoneId: Config.option(Config.NonEmptyString("CLOUDFLARE_ZONE_ID")),
@@ -388,7 +388,7 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
           clientId: discoveryClientId,
           clientSecret: get(flat.discoveryClientSecret) ?? "",
           resource: platformAudience,
-          scope: flat.discoveryScope,
+          scope: get(flat.discoveryScope) ?? (authProvider === "casdoor" ? "" : "member"),
         };
 
   const cloudflareAccountId = get(flat.cloudflareAccountId);

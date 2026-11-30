@@ -89,7 +89,14 @@ if ! api GET "/api/get-application?id=admin/$PROVISIONER_NAME" | python3 -c "imp
     | python3 -c "import sys,json;d=json.load(sys.stdin);assert d.get('status')=='ok',d.get('msg');print('  created app provisioner')"
 fi
 
-# 6. Write the control-plane credentials to AWS Secrets Manager (never printed).
+# 6. Give gateway discovery its own OAuth-only service identity.
+DISCOVERY_NAME="vibevarium-discovery"
+if ! api GET "/api/get-application?id=admin/$DISCOVERY_NAME" | python3 -c "import sys,json;exit(0 if json.load(sys.stdin).get('data') else 1)"; then
+  api POST "/api/add-application" "{\"owner\":\"admin\",\"name\":\"$DISCOVERY_NAME\",\"organization\":\"$ORG\",\"displayName\":\"Vibevarium gateway discovery\",\"grantTypes\":[\"client_credentials\"],\"tags\":[\"dcr\"],\"tokenFormat\":\"JWT\",\"expireInHours\":1,\"disableSignin\":true}" \
+    | python3 -c "import sys,json;d=json.load(sys.stdin);assert d.get('status')=='ok',d.get('msg');print('  created gateway discovery client')"
+fi
+
+# 7. Write the control-plane credentials to AWS Secrets Manager (never printed).
 if command -v aws >/dev/null 2>&1 && { [ -n "${AWS_PROFILE:-}" ] || [ -n "${AWS_ACCESS_KEY_ID:-}" ]; }; then
   CREDS=$(api GET "/api/get-organization-applications?organization=$ORG" | python3 -c "
 import sys,json
@@ -114,9 +121,34 @@ print(app['clientId']); print(app['clientSecret'])
   upsert "/vibevarium/prod/CASDOOR_PROVISIONER_CLIENT_ID" "$(echo "$PROVISIONER_CREDS" | sed -n '1p')"
   upsert "/vibevarium/prod/CASDOOR_PROVISIONER_CLIENT_SECRET" "$(echo "$PROVISIONER_CREDS" | sed -n '2p')"
   echo "  stored Casdoor app provisioner credentials"
+  DISCOVERY_CREDS=$(api GET "/api/get-application?id=admin/$DISCOVERY_NAME" | python3 -c "
+import sys,json
+app=json.load(sys.stdin)['data']
+assert app.get('clientId') and app.get('clientSecret') not in (None, '', '***'), 'Discovery credentials unavailable'
+print(app['clientId']); print(app['clientSecret'])
+")
+  discovery_changed=false
+  for name in DISCOVERY_CLIENT_ID DISCOVERY_CLIENT_SECRET; do
+    secret_path="/vibevarium/prod/$name"
+    if [ "$name" = DISCOVERY_CLIENT_ID ]; then
+      desired=$(echo "$DISCOVERY_CREDS" | sed -n '1p')
+    else
+      desired=$(echo "$DISCOVERY_CREDS" | sed -n '2p')
+    fi
+    current=$(aws secretsmanager get-secret-value --secret-id "$secret_path" --query SecretString --output text 2>/dev/null || true)
+    if [ "$current" != "$desired" ]; then
+      upsert "$secret_path" "$desired"
+      discovery_changed=true
+    fi
+  done
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "discovery_changed=$discovery_changed" >> "$GITHUB_OUTPUT"
+  fi
+  echo "  reconciled gateway discovery credentials"
 else
   echo "  (AWS CLI credentials not set — configure GUI_APP_ID and GUI_APP_SECRET"
   echo "   from $ORG, and CASDOOR_PROVISIONER_CLIENT_ID and"
-  echo "   CASDOOR_PROVISIONER_CLIENT_SECRET from $PROVISIONER_NAME.)"
+  echo "   CASDOOR_PROVISIONER_CLIENT_SECRET from $PROVISIONER_NAME,"
+  echo "   and DISCOVERY_CLIENT_ID and DISCOVERY_CLIENT_SECRET from $DISCOVERY_NAME.)"
 fi
 echo "=== Bootstrap complete ==="
