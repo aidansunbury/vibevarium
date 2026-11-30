@@ -1,32 +1,28 @@
 /**
- * Real authorization-code + PKCE login for the app against the hosted OIDC
- * provider (Logto). The Worker is a traditional-web (confidential) client:
- * the client secret stays in worker env and the browser only ever holds an
- * opaque, signed, httpOnly session cookie. PKCE (S256) is used as
- * defense-in-depth. Mirrors packages/control-plane/src/auth-flow.ts with one
- * structural change: instead of a server-side session Map, BOTH the pending
- * login transaction and the established session live entirely inside signed
- * cookies (HMAC-SHA256 over the payload, keyed by the client secret).
+ * Authorization-code + PKCE login for the app against the hosted OIDC provider
+ * (Casdoor). The Worker is a confidential client: the client secret stays in
+ * worker env, tokens are encrypted at rest in the app's D1 database
+ * (`_vibevarium_sessions`), and the browser only ever holds a tiny (~80 byte)
+ * signed, httpOnly session ID cookie.
  *
- * Why stateless signed cookies: a Worker has no guaranteed isolate affinity —
- * an in-memory Map (or a Durable Object) would drop or misroute the login
- * transaction whenever Cloudflare routes /auth/callback to a different
- * isolate than the one that served /auth/login. Signed cookies survive any
- * isolate, need no storage, expire with the token, and are honest about
- * revocation: logout clears the cookie and rotating the secret invalidates
- * every session at once. The session carries an access token minted for a
- * first-party confidential client, so cookie storage is an acceptable risk
- * class for the spike (documented in SPIKE.md).
+ * Why D1-backed sessions instead of storing JWTs in cookies:
+ * - Casdoor JWTs embed the full user object (~2.5-3 KB each); sealing tokens
+ *   into a cookie blows past the 4,096-byte browser cookie limit and causes
+ *   browsers to silently drop the cookie (triggering an infinite login loop).
+ * - Keeping tokens server-side (AES-256-GCM encrypted in D1) matches the
+ *   control plane, gives real server-side logout/revocation, and leaves room
+ *   for refresh tokens without bloating cookies.
+ * - The short-lived PKCE handshake (`vibevarium_login`, 10 min) only holds
+ *   `{ verifier, state, expiresAt }` (~180 bytes), so it stays a signed cookie.
  *
  * Env (all optional — unset TERRARIUM_CLIENT_SECRET keeps auth off):
- *   TERRARIUM_ISSUER              e.g. https://auth.vibevarium.com/oidc
- *   TERRARIUM_CLIENT_ID           per-app Logto Traditional-web client id
- *   TERRARIUM_CLIENT_SECRET       its secret (worker secret, never in source;
- *                                 the scaffold's auto-registration writes it)
+ *   TERRARIUM_ISSUER              e.g. https://auth.vibevarium.com/orgs/vibevarium
+ *   TERRARIUM_CLIENT_ID           per-app OIDC client id
+ *   TERRARIUM_CLIENT_SECRET       its secret (worker secret, never in source)
  *   TERRARIUM_PLATFORM_AUDIENCE   RFC 8707 resource the session token targets
- *                                 (https://mcp.<domain> — Option B′)
  *   TERRARIUM_APP_ORIGIN          public origin (defaults to the request's)
  */
+import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
@@ -41,6 +37,17 @@ export interface AuthFlowConfig {
   readonly resource: string | undefined;
   /** Public origin of this app; overrides the request-derived origin. */
   readonly appOrigin: string | undefined;
+}
+
+/** Structural subset of Cloudflare D1 QueryDatabaseClient needed for sessions. */
+export interface SessionPreparedStatement<R = RuntimeContext> {
+  bind(...values: ReadonlyArray<unknown>): SessionPreparedStatement<R>;
+  first<T = unknown>(): Effect.Effect<T | null, unknown, R>;
+  run(): Effect.Effect<unknown, unknown, R>;
+}
+
+export interface SessionDatabase<R = RuntimeContext> {
+  prepare(query: string): SessionPreparedStatement<R>;
 }
 
 /** Read the flow config from the worker env; undefined keeps the flow off. */
@@ -71,7 +78,7 @@ export interface Session {
   readonly sub: string;
   readonly name: string;
   readonly accessToken: string;
-  readonly idToken: string;
+  readonly refreshToken?: string | undefined;
   readonly expiresAt: number;
 }
 
@@ -79,6 +86,17 @@ const SESSION_COOKIE = "vibevarium_session";
 const PENDING_COOKIE = "vibevarium_login";
 /** Pending-login transactions are good for 10 minutes. */
 const PENDING_TTL_MS = 10 * 60 * 1000;
+const SESSIONS_TABLE = "_vibevarium_sessions";
+
+const CREATE_SESSIONS_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS ${SESSIONS_TABLE} (
+  id TEXT PRIMARY KEY,
+  sub TEXT NOT NULL,
+  name TEXT NOT NULL,
+  ciphertext TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+)`;
 
 const cookieOptions = "Path=/; HttpOnly; SameSite=Lax; Secure";
 
@@ -89,6 +107,9 @@ const bytesToBase64url = (bytes: Uint8Array<ArrayBuffer>): string => {
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 };
+
+const base64urlToBytes = (s: string): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
 const randomBase64url = (length: number): string => {
   const bytes = new Uint8Array(new ArrayBuffer(length));
@@ -108,69 +129,198 @@ const decodeJwtPayload = (token: string): Record<string, unknown> => {
   return JSON.parse(atob(padded)) as Record<string, unknown>;
 };
 
-// --- signed-cookie payloads -------------------------------------------------
+const deriveKeyMaterial = async (secret: string, domain: string): Promise<ArrayBuffer> =>
+  crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${domain}:${secret}`));
+
+// --- session storage + cookie signing --------------------------------------
+
+const StoredTokens = Schema.Struct({
+  accessToken: Schema.String,
+  refreshToken: Schema.optional(Schema.String),
+});
+
+interface SessionRow {
+  readonly id: string;
+  readonly sub: string;
+  readonly name: string;
+  readonly ciphertext: string;
+  readonly expires_at: number;
+}
 
 export class AuthFlow extends Context.Service<AuthFlow, {
   readonly config: AuthFlowConfig;
-  /** base64url(JSON).base64url(hmac) — the open() inverse. */
+  /** base64url(JSON).base64url(hmac) — used for the tiny PKCE pending cookie. */
   readonly seal: (payload: unknown) => Promise<string>;
   /** undefined when the payload is malformed, forged, or undecodable. */
   readonly open: (value: string) => Promise<unknown>;
+  /** Persist encrypted tokens in D1 and return a compact signed session ID cookie. */
+  readonly createSession: (session: Session) => Effect.Effect<string, Error, RuntimeContext>;
+  /** Verify the signed session cookie, load & decrypt the D1 row, or return undefined. */
+  readonly getSession: (cookieValue: string | undefined) => Effect.Effect<Session | undefined, never, RuntimeContext>;
+  /** Delete the D1 session row (if the cookie signature is valid). */
+  readonly destroySession: (cookieValue: string | undefined) => Effect.Effect<void, never, RuntimeContext>;
 }>()("app/auth/AuthFlow") {
-  static make = (config: AuthFlowConfig): typeof AuthFlow.Service => {
-    let keyPromise: Promise<CryptoKey> | undefined;
-    const key = () => {
-      keyPromise ??= crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(config.clientSecret),
-        { name: "HMAC", hash: "SHA-256" },
-        false,
-        ["sign", "verify"],
+  static make = (config: AuthFlowConfig, database: SessionDatabase<RuntimeContext>): typeof AuthFlow.Service => {
+    let signingKeyPromise: Promise<CryptoKey> | undefined;
+    let encryptionKeyPromise: Promise<CryptoKey> | undefined;
+    let tableReady = false;
+
+    const signingKey = () => {
+      signingKeyPromise ??= deriveKeyMaterial(config.clientSecret, "vibevarium-app-cookie-signing").then((raw) =>
+        crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
       );
-      return keyPromise;
+      return signingKeyPromise;
     };
-    const seal = async (payload: unknown): Promise<string> => {
-      const data = new TextEncoder().encode(JSON.stringify(payload));
-      const signature = await crypto.subtle.sign("HMAC", await key(), data);
-      return `${bytesToBase64url(data)}.${bytesToBase64url(new Uint8Array(signature))}`;
+
+    const encryptionKey = () => {
+      encryptionKeyPromise ??= deriveKeyMaterial(config.clientSecret, "vibevarium-app-session-encryption").then((raw) =>
+        crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"])
+      );
+      return encryptionKeyPromise;
     };
-    const open = async (value: string): Promise<unknown> => {
-      const dot = value.lastIndexOf(".");
-      if (dot === -1) return undefined;
-      let data: Uint8Array<ArrayBuffer>;
+
+    const signString = async (value: string): Promise<string> => {
+      const data = new TextEncoder().encode(value);
+      const signature = await crypto.subtle.sign("HMAC", await signingKey(), data);
+      return `${value}.${bytesToBase64url(new Uint8Array(signature))}`;
+    };
+
+    const verifySignedString = async (signed: string): Promise<string | undefined> => {
+      const dot = signed.lastIndexOf(".");
+      if (dot <= 0) return undefined;
+      const value = signed.slice(0, dot);
       let signature: Uint8Array<ArrayBuffer>;
       try {
-        data = base64urlToBytes(value.slice(0, dot));
-        signature = base64urlToBytes(value.slice(dot + 1));
+        signature = base64urlToBytes(signed.slice(dot + 1));
       } catch {
         return undefined;
       }
-      const valid = await crypto.subtle.verify("HMAC", await key(), signature, data);
-      if (!valid) return undefined;
+      const valid = await crypto.subtle.verify(
+        "HMAC",
+        await signingKey(),
+        signature,
+        new TextEncoder().encode(value),
+      );
+      return valid ? value : undefined;
+    };
+
+    const seal = async (payload: unknown): Promise<string> => {
+      const encoded = bytesToBase64url(new TextEncoder().encode(JSON.stringify(payload)));
+      return signString(encoded);
+    };
+
+    const open = async (value: string): Promise<unknown> => {
+      const encoded = await verifySignedString(value);
+      if (encoded === undefined) return undefined;
       try {
-        return JSON.parse(new TextDecoder().decode(data)) as unknown;
+        return JSON.parse(new TextDecoder().decode(base64urlToBytes(encoded))) as unknown;
       } catch {
         return undefined;
       }
     };
-    return AuthFlow.of({ config, seal, open });
+
+    const encryptTokens = async (tokens: { readonly accessToken: string; readonly refreshToken?: string | undefined }): Promise<string> => {
+      const iv = new Uint8Array(new ArrayBuffer(12));
+      crypto.getRandomValues(iv);
+      const plaintext = new TextEncoder().encode(JSON.stringify(tokens));
+      const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await encryptionKey(), plaintext);
+      return `v1.${bytesToBase64url(iv)}.${bytesToBase64url(new Uint8Array(encrypted))}`;
+    };
+
+    const decryptTokens = async (ciphertext: string): Promise<{ readonly accessToken: string; readonly refreshToken?: string | undefined } | undefined> => {
+      const parts = ciphertext.split(".");
+      if (parts.length !== 3 || parts[0] !== "v1") return undefined;
+      try {
+        const iv = base64urlToBytes(parts[1]!);
+        const data = base64urlToBytes(parts[2]!);
+        const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await encryptionKey(), data);
+        const parsed = JSON.parse(new TextDecoder().decode(decrypted)) as unknown;
+        const decoded = Schema.decodeUnknownOption(StoredTokens)(parsed);
+        return decoded._tag === "Some" ? decoded.value : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+
+    const ensureTable = Effect.gen(function*() {
+      if (tableReady) return;
+      yield* database.prepare(CREATE_SESSIONS_TABLE_SQL).run();
+      tableReady = true;
+    });
+
+    const createSession = (session: Session): Effect.Effect<string, Error, RuntimeContext> =>
+      Effect.gen(function*() {
+        yield* ensureTable;
+        const sessionId = randomBase64url(24);
+        const now = Date.now();
+        const ciphertext = yield* Effect.tryPromise({
+          try: () =>
+            encryptTokens({
+              accessToken: session.accessToken,
+              ...(session.refreshToken === undefined ? {} : { refreshToken: session.refreshToken }),
+            }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        yield* database.prepare(
+          `INSERT INTO ${SESSIONS_TABLE} (id, sub, name, ciphertext, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        ).bind(sessionId, session.sub, session.name, ciphertext, session.expiresAt, now).run();
+        // Opportunistically sweep expired sessions.
+        yield* database.prepare(`DELETE FROM ${SESSIONS_TABLE} WHERE expires_at <= ?`).bind(now).run().pipe(
+          Effect.ignore,
+        );
+        return yield* Effect.tryPromise({
+          try: () => signString(sessionId),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+      }).pipe(
+        Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause)))),
+      );
+
+    const getSession = (cookieValue: string | undefined): Effect.Effect<Session | undefined, never, RuntimeContext> =>
+      Effect.gen(function*() {
+        if (cookieValue === undefined || cookieValue.length === 0) return undefined;
+        const sessionId = yield* Effect.promise(() => verifySignedString(cookieValue));
+        if (sessionId === undefined) return undefined;
+        yield* ensureTable;
+        const row = yield* database.prepare(
+          `SELECT id, sub, name, ciphertext, expires_at FROM ${SESSIONS_TABLE} WHERE id = ? LIMIT 1`,
+        ).bind(sessionId).first<SessionRow>();
+        if (row === null) return undefined;
+        if (row.expires_at <= Date.now()) {
+          yield* database.prepare(`DELETE FROM ${SESSIONS_TABLE} WHERE id = ?`).bind(sessionId).run().pipe(
+            Effect.ignore,
+          );
+          return undefined;
+        }
+        const tokens = yield* Effect.promise(() => decryptTokens(row.ciphertext));
+        if (tokens === undefined) return undefined;
+        return {
+          sub: row.sub,
+          name: row.name,
+          accessToken: tokens.accessToken,
+          ...(tokens.refreshToken === undefined ? {} : { refreshToken: tokens.refreshToken }),
+          expiresAt: row.expires_at,
+        } satisfies Session;
+      }).pipe(
+        Effect.catch(() => Effect.succeed(undefined)),
+      );
+
+    const destroySession = (cookieValue: string | undefined): Effect.Effect<void, never, RuntimeContext> =>
+      Effect.gen(function*() {
+        if (cookieValue === undefined || cookieValue.length === 0) return;
+        const sessionId = yield* Effect.promise(() => verifySignedString(cookieValue));
+        if (sessionId === undefined) return;
+        yield* ensureTable;
+        yield* database.prepare(`DELETE FROM ${SESSIONS_TABLE} WHERE id = ?`).bind(sessionId).run();
+      }).pipe(Effect.ignore);
+
+    return AuthFlow.of({ config, seal, open, createSession, getSession, destroySession });
   };
 }
-
-const base64urlToBytes = (s: string): Uint8Array<ArrayBuffer> =>
-  Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
 const PendingLogin = Schema.Struct({
   verifier: Schema.String,
   state: Schema.String,
-  expiresAt: Schema.Number,
-});
-
-const SessionPayload = Schema.Struct({
-  sub: Schema.String,
-  name: Schema.String,
-  accessToken: Schema.String,
-  idToken: Schema.String,
   expiresAt: Schema.Number,
 });
 
@@ -184,6 +334,8 @@ const fetchDiscovery = async (issuer: string) => {
   if (!response.ok) throw new Error(`OIDC discovery failed: HTTP ${response.status}`);
   return Schema.decodeUnknownSync(Discovery)(await response.json());
 };
+
+const issuerOrigin = (issuer: string) => issuer.replace(/\/+$/, "").replace(/\/orgs\/[^/]+$/, "");
 
 const requestOrigin = (request: HttpServerRequest, flow: AuthFlowConfig): string => {
   if (flow.appOrigin !== undefined) return flow.appOrigin;
@@ -245,8 +397,6 @@ export const loginRoute = Effect.gen(function*() {
   authorize.searchParams.set("code_challenge", challenge);
   authorize.searchParams.set("code_challenge_method", "S256");
   authorize.searchParams.set("state", state);
-  // First-party apps auto-consent; prompt=consent makes Logto also grant
-  // offline_access (a refresh token) alongside the API resource.
   authorize.searchParams.set("prompt", "consent");
 
   return HttpServerResponse.redirect(authorize.toString(), {
@@ -261,7 +411,7 @@ export const loginRoute = Effect.gen(function*() {
   Effect.orDie,
 );
 
-/** GET /auth/callback — exchange the code, verify the transaction, set the session. */
+/** GET /auth/callback — exchange the code, persist the D1 session, set a compact cookie. */
 export const callbackRoute = Effect.gen(function*() {
   const flow = yield* AuthFlow;
   const request = yield* HttpServerRequest;
@@ -289,9 +439,6 @@ export const callbackRoute = Effect.gen(function*() {
   const tokenResponse = yield* Effect.tryPromise({
     try: async () => {
       const discovery = await fetchDiscovery(flow.config.issuer);
-      // RFC 8707: repeat the resource indicator so the access token is a JWT
-      // audience-restricted to the platform resource (Option B′ — the same
-      // token shape the meta-MCP + CLI use).
       const body = new URLSearchParams({
         grant_type: "authorization_code",
         client_id: flow.config.clientId,
@@ -317,7 +464,7 @@ export const callbackRoute = Effect.gen(function*() {
       if (!response.ok || json.access_token === undefined || json.id_token === undefined) {
         throw new Error(json.error_description ?? json.error ?? `HTTP ${response.status}`);
       }
-      return json as { access_token: string; id_token: string; expires_in?: number };
+      return json as { access_token: string; id_token: string; refresh_token?: string; expires_in?: number };
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   }).pipe(Effect.catch((cause) => Effect.succeed({ __error: cause } as const)));
@@ -333,23 +480,19 @@ export const callbackRoute = Effect.gen(function*() {
     sub;
 
   const expiresAt = Date.now() + (tokenResponse.expires_in ?? 3600) * 1000;
-  const session = yield* Effect.tryPromise({
-    try: (): Promise<string> =>
-      flow.seal({
-        sub,
-        name,
-        accessToken: tokenResponse.access_token,
-        idToken: tokenResponse.id_token,
-        expiresAt,
-      } satisfies Session),
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  const sessionCookie = yield* flow.createSession({
+    sub,
+    name,
+    accessToken: tokenResponse.access_token,
+    ...(tokenResponse.refresh_token === undefined ? {} : { refreshToken: tokenResponse.refresh_token }),
+    expiresAt,
   }).pipe(Effect.catch((cause) => Effect.succeed({ __error: cause } as const)));
-  if (typeof session !== "string") return internalError("callback/seal", session.__error);
+  if (typeof sessionCookie !== "string") return internalError("callback/create-session", sessionCookie.__error);
 
   return HttpServerResponse.redirect("/", {
     headers: {
       "set-cookie":
-        `${SESSION_COOKIE}=${session}; ${cookieOptions}; Max-Age=${Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))}`,
+        `${SESSION_COOKIE}=${sessionCookie}; ${cookieOptions}; Max-Age=${Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))}`,
       "cache-control": "no-store",
     },
   });
@@ -359,12 +502,13 @@ export const callbackRoute = Effect.gen(function*() {
   Effect.orDie,
 );
 
-/** GET /auth/logout — clear the session and redirect to the provider end-session. */
+/** GET /auth/logout — delete the D1 session, clear the cookie, and end the provider session. */
 export const logoutRoute = Effect.gen(function*() {
   const flow = yield* AuthFlow;
   const request = yield* HttpServerRequest;
   const origin = requestOrigin(request, flow.config);
-  const endSession = new URL(`${flow.config.issuer}/session/end`);
+  yield* flow.destroySession(request.cookies[SESSION_COOKIE]);
+  const endSession = new URL(`${issuerOrigin(flow.config.issuer)}/api/logout`);
   endSession.searchParams.set("post_logout_redirect_uri", `${origin}/`);
   return HttpServerResponse.redirect(endSession.toString(), {
     headers: {
@@ -374,11 +518,11 @@ export const logoutRoute = Effect.gen(function*() {
   });
 }).pipe(Effect.orDie);
 
-/** GET /auth/me — the actor for the SPA header; 401 without a session. */
+/** GET /auth/me — the actor for the SPA header; 401 without a valid session. */
 export const meRoute = Effect.gen(function*() {
   const flow = yield* AuthFlow;
   const request = yield* HttpServerRequest;
-  const session = yield* Effect.promise(() => sessionFromCookie(flow, request.cookies[SESSION_COOKIE]));
+  const session = yield* flow.getSession(request.cookies[SESSION_COOKIE]);
   if (session === undefined) {
     return HttpServerResponse.jsonUnsafe(
       { actor: null, auth: "on" },
@@ -392,17 +536,11 @@ export const meRoute = Effect.gen(function*() {
 }).pipe(Effect.orDie);
 
 /**
- * Open and validate the session cookie value. Returns undefined when the
- * cookie is missing, forged, malformed, or expired.
+ * Look up and validate the session from the cookie value. Returns undefined
+ * when the cookie is missing, forged, expired, or its D1 row was deleted.
  */
-export const sessionFromCookie = async (
+export const sessionFromCookie = (
   flow: typeof AuthFlow.Service,
   cookieValue: string | undefined,
-): Promise<Session | undefined> => {
-  if (cookieValue === undefined) return undefined;
-  const payload = await flow.open(cookieValue);
-  const session = Schema.decodeUnknownOption(SessionPayload)(payload);
-  if (session._tag === "None") return undefined;
-  if (session.value.expiresAt <= Date.now()) return undefined;
-  return session.value;
-};
+): Effect.Effect<Session | undefined, never, RuntimeContext> =>
+  flow.getSession(cookieValue);
