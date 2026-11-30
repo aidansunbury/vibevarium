@@ -211,6 +211,12 @@ export class Scaffold extends Context.Service<Scaffold, {
     readonly prNumber: number;
     readonly headSha: string;
   }) => Effect.Effect<ScaffoldResult, ScaffoldError>;
+  /** Redeploy an existing registered app from a specific git commit SHA (push auto-deploy). */
+  readonly deployApp: (input: {
+    readonly appName: string;
+    readonly headSha: string;
+    readonly onPhase?: (phase: "checkout" | "deploy" | "discover", detail?: string) => Effect.Effect<void>;
+  }) => Effect.Effect<ScaffoldResult, ScaffoldError>;
   readonly remove: (
     name: string,
   ) => Effect.Effect<{
@@ -694,6 +700,58 @@ export class Scaffold extends Context.Service<Scaffold, {
         } satisfies ScaffoldResult;
       }, Effect.scoped);
 
+      const deployApp = Effect.fnUntraced(function*(input: {
+        readonly appName: string;
+        readonly headSha: string;
+        readonly onPhase?: (phase: "checkout" | "deploy" | "discover", detail?: string) => Effect.Effect<void>;
+      }) {
+        if (mode !== "cloudflare" || deployer === undefined || options.cloudflare === undefined) {
+          return yield* Effect.fail(new ScaffoldError(503, "Cloudflare deployment is not configured"));
+        }
+        if (git.checkoutRef === undefined) {
+          return yield* Effect.fail(new ScaffoldError(503, "GitHub checkout is not configured for push deploys"));
+        }
+        if (!dnsLabel.test(input.appName)) {
+          return yield* Effect.fail(new ScaffoldError(400, "Invalid DNS-label-safe app name"));
+        }
+        const existing = yield* registry.get(input.appName);
+        if (Option.isNone(existing) || existing.value.previewOf !== null) {
+          return yield* Effect.fail(new ScaffoldError(404, `App ${input.appName} is not registered`));
+        }
+
+        const repo = yield* git.checkoutRef(input.appName, input.appName, input.headSha);
+        if (input.onPhase !== undefined) {
+          yield* input.onPhase("checkout", `Checked out ${input.headSha.slice(0, 7)}`);
+        }
+        const appUrl = `https://${input.appName}.${options.cloudflare.domain}`;
+        const deployment = yield* attempt(() => deployer.deploy(input.appName, repo.directory));
+        if (input.onPhase !== undefined) {
+          yield* input.onPhase("deploy", `Deployed ${deployment.hostname}`);
+        }
+        const directoryEntry = yield* register(
+          input.appName,
+          `${appUrl}/mcp`,
+          existing.value.oidcClientId ?? undefined,
+          undefined,
+          undefined,
+          undefined,
+          repo.repoUrl,
+        );
+        if (input.onPhase !== undefined) {
+          yield* input.onPhase("discover", `Discovered ${directoryEntry.tools.length} tool(s)`);
+        }
+        return {
+          name: input.appName,
+          url: appUrl,
+          audience: "unauthenticated-real-spike",
+          repoUrl: repo.repoUrl,
+          processId: 0,
+          hostname: deployment.hostname,
+          deployment,
+          directoryEntry,
+        } satisfies ScaffoldResult;
+      });
+
       const remove = Effect.fnUntraced(function*(name: string) {
         const existing = yield* registry.get(name);
         if (Option.isNone(existing)) {
@@ -703,7 +761,7 @@ export class Scaffold extends Context.Service<Scaffold, {
       });
 
       yield* syncCloudflareDirectory();
-      return Scaffold.of({ requirements, create, createTracked, deployPreview, remove });
+      return Scaffold.of({ requirements, create, createTracked, deployPreview, deployApp, remove });
     })).pipe(
       Layer.provide(options.github === undefined
         ? LocalGitProvider.layer(options.appsRoot ?? join(options.workspaceRoot ?? defaultWorkspaceRoot, "apps"))

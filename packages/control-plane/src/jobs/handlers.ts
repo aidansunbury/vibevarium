@@ -23,7 +23,7 @@ import { SecretsProvider } from "../integrations/secrets.ts";
 import { ConnectionsConfigService } from "../config/connections-schema.ts";
 import { Scaffold } from "../scaffold/index.ts";
 import { asScaffoldError } from "../scaffold/errors.ts";
-import type { DeployPreviewPayload, TeardownPreviewPayload } from "../previews/webhook.ts";
+import type { DeployAppPayload, DeployPreviewPayload, TeardownPreviewPayload } from "../previews/webhook.ts";
 import type { JobHandler, Outcome } from "./index.ts";
 
 // ---------------------------------------------------------------------------
@@ -291,6 +291,60 @@ export const deployPreviewHandler = Effect.gen(function*() {
             kind: e.status >= 500 ? "retry" : "dead",
             error: e.message,
           } satisfies Outcome);
+        }),
+      );
+    });
+
+  return handler;
+});
+
+export const deployAppHandler = Effect.gen(function*() {
+  const scaffold = yield* Scaffold;
+
+  const handler: JobHandler = ({ job, steps, markStep }) =>
+    Effect.gen(function*() {
+      const payload = job.payload as unknown as DeployAppPayload;
+      let activeStepId = steps.find((step) => step.state !== "done")?.stepId;
+      if (activeStepId !== undefined) {
+        yield* markStep(activeStepId, "running");
+      }
+      const markPhase = (phase: "checkout" | "deploy" | "discover", detail?: string) =>
+        Effect.gen(function*() {
+          yield* markStep(phase, "done", detail);
+          const idx = steps.findIndex((step) => step.stepId === phase);
+          const next = idx >= 0 ? steps[idx + 1] : undefined;
+          if (next !== undefined) {
+            yield* markStep(next.stepId, "running");
+            activeStepId = next.stepId;
+          } else {
+            activeStepId = undefined;
+          }
+        });
+
+      return yield* scaffold.deployApp({
+        appName: payload.appName,
+        headSha: payload.headSha,
+        onPhase: markPhase,
+      }).pipe(
+        Effect.map((value) =>
+          ({
+            kind: "done",
+            result: {
+              name: value.name,
+              url: value.url,
+              repoUrl: value.repoUrl,
+              headSha: payload.headSha,
+            },
+          }) satisfies Outcome
+        ),
+        Effect.catch((error) => {
+          const e = asScaffoldError(error);
+          return (activeStepId === undefined ? Effect.void : markStep(activeStepId, "failed", e.message)).pipe(
+            Effect.as({
+              kind: e.status >= 500 ? "retry" : "dead",
+              error: e.message,
+            } satisfies Outcome),
+          );
         }),
       );
     });

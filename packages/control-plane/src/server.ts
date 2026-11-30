@@ -41,6 +41,7 @@ import { Provisioning } from "./provisioning/index.ts";
 import { Handlers, JobRunner } from "./jobs/index.ts";
 import {
   deliverWebhookHandler,
+  deployAppHandler,
   deployPreviewHandler,
   provisionHandler,
   teardownPreviewHandler,
@@ -368,6 +369,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const handlersLayer = Layer.unwrap(Effect.gen(function*() {
     const provision = yield* provisionHandler;
     const deliverWebhook = yield* deliverWebhookHandler;
+    const deployApp = yield* deployAppHandler;
     const deployPreview = yield* deployPreviewHandler;
     const teardownPreview = yield* teardownPreviewHandler;
     return Layer.succeed(
@@ -376,6 +378,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         resolve: {
           provision,
           deliver_webhook: deliverWebhook,
+          deploy_app: deployApp,
           deploy_preview: deployPreview,
           teardown_preview: teardownPreview,
         },

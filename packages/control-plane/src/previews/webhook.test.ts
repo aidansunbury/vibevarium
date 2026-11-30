@@ -206,4 +206,143 @@ describe("opt-in automatic PR preview deploys", () => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
     }
   });
+
+  it("auto-deploys on push to default branch by default, shows in-progress job in deploy history, and respects opt-out", async () => {
+    process.env.GITHUB_PREVIEW_WEBHOOK_SECRET = SECRET;
+    const scope = await Effect.runPromise(Scope.make());
+    try {
+      const cp = await Effect.runPromise(
+        startControlPlane({
+          port: 0,
+          databasePath: tempDb(),
+          events: { maxAttempts: 3, retryScheduleMs: [10], pollMs: 60_000 },
+        }).pipe(
+          Effect.provideService(Scope.Scope, scope),
+        ),
+      );
+
+      // Register an app with default settings (autoPushDeploys is ON by default).
+      const reg = await fetch(`${cp.url}/apps`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "prod-app", url: "https://prod-app.vibevarium.test/mcp" }),
+      });
+      expect(reg.status).toBe(201);
+
+      // Push to non-default branch is ignored.
+      const featurePushBody = JSON.stringify({
+        ref: "refs/heads/feat/branch",
+        after: "1111111111111111111111111111111111111111",
+        repository: { name: "prod-app", full_name: "terrarium-sandbox/prod-app", default_branch: "main" },
+      });
+      const featureRes = await fetch(`${cp.url}/webhooks/github`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-github-event": "push",
+          "x-hub-signature-256": signGitHub(SECRET, featurePushBody),
+        },
+        body: featurePushBody,
+      });
+      expect(featureRes.status).toBe(200);
+      expect(await featureRes.json()).toEqual({ ok: true, ignored: "non_default_branch" });
+
+      // Branch deletion is ignored.
+      const deletePushBody = JSON.stringify({
+        ref: "refs/heads/main",
+        deleted: true,
+        after: "0000000000000000000000000000000000000000",
+        repository: { name: "prod-app", full_name: "terrarium-sandbox/prod-app", default_branch: "main" },
+      });
+      const deleteRes = await fetch(`${cp.url}/webhooks/github`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-github-event": "push",
+          "x-hub-signature-256": signGitHub(SECRET, deletePushBody),
+        },
+        body: deletePushBody,
+      });
+      expect(deleteRes.status).toBe(200);
+      expect(await deleteRes.json()).toEqual({ ok: true, ignored: "branch_deleted" });
+
+      // Push to default branch (main) enqueues deploy_app BY DEFAULT.
+      const mainPushBody = JSON.stringify({
+        ref: "refs/heads/main",
+        after: "abcdef1234567890abcdef1234567890abcdef12",
+        head_commit: { id: "abcdef1234567890abcdef1234567890abcdef12", message: "feat: ship meta oauth\n\ndetails" },
+        pusher: { name: "aidansunbury" },
+        repository: { name: "prod-app", full_name: "terrarium-sandbox/prod-app", default_branch: "main" },
+      });
+      const pushRes = await fetch(`${cp.url}/webhooks/github`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-github-event": "push",
+          "x-hub-signature-256": signGitHub(SECRET, mainPushBody),
+        },
+        body: mainPushBody,
+      });
+      expect(pushRes.status).toBe(202);
+      const pushJson = await pushRes.json() as { ok: boolean; action: string; appName: string; headSha: string; jobId: string };
+      expect(pushJson).toMatchObject({
+        ok: true,
+        action: "deploy_app",
+        appName: "prod-app",
+        headSha: "abcdef1234567890abcdef1234567890abcdef12",
+      });
+      expect(pushJson.jobId.length).toBeGreaterThan(0);
+
+      // GET /apps/:name/history immediately surfaces the in-progress deploy job with steps.
+      const historyRes = await fetch(`${cp.url}/apps/prod-app/history`);
+      expect(historyRes.status).toBe(200);
+      const historyJson = await historyRes.json() as {
+        history: Array<{
+          jobId: string;
+          kind: string;
+          status: string;
+          spec: Record<string, unknown>;
+          steps: Array<{ id: string; label: string; state: string }>;
+        }>;
+      };
+      expect(historyJson.history).toHaveLength(1);
+      expect(historyJson.history[0]).toMatchObject({
+        jobId: pushJson.jobId,
+        kind: "deploy_app",
+        status: "pending",
+        spec: {
+          appName: "prod-app",
+          headSha: "abcdef1234567890abcdef1234567890abcdef12",
+          ref: "refs/heads/main",
+          commitMessage: "feat: ship meta oauth",
+          pusher: "aidansunbury",
+        },
+      });
+      expect(historyJson.history[0]?.steps.map((s) => s.id)).toEqual(["checkout", "deploy", "discover"]);
+
+      // Opt out via PATCH /apps/:name/settings { autoPushDeploys: false }.
+      const optOut = await fetch(`${cp.url}/apps/prod-app/settings`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ autoPushDeploys: false }),
+      });
+      expect(optOut.status).toBe(200);
+      expect(await optOut.json()).toEqual({ name: "prod-app", settings: { autoPushDeploys: false } });
+
+      // Subsequent push to main is ignored.
+      const ignoredPush = await fetch(`${cp.url}/webhooks/github`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-github-event": "push",
+          "x-hub-signature-256": signGitHub(SECRET, mainPushBody),
+        },
+        body: mainPushBody,
+      });
+      expect(ignoredPush.status).toBe(200);
+      expect(await ignoredPush.json()).toEqual({ ok: true, ignored: "auto_push_deploys_disabled" });
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  });
 });

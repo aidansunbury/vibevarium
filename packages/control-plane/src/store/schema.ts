@@ -6,6 +6,8 @@ export type AppStatus = "unknown" | "up" | "down";
 export interface AppSettings {
   /** Opt-in automatic PR preview deploys via GitHub webhook (default false). */
   readonly autoPreviewDeploys?: boolean;
+  /** Automatic production deploys on push to the default branch via GitHub webhook (default true). */
+  readonly autoPushDeploys?: boolean;
 }
 
 export const apps = pgTable("registry_apps", {

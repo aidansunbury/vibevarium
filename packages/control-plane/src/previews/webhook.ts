@@ -40,6 +40,7 @@ const WEBHOOK_SECRET_REF = "GITHUB_PREVIEW_WEBHOOK_SECRET";
 
 const AppSettingsPatch = Schema.Struct({
   autoPreviewDeploys: Schema.optional(Schema.Boolean),
+  autoPushDeploys: Schema.optional(Schema.Boolean),
 });
 
 export interface DeployPreviewPayload {
@@ -56,6 +57,21 @@ export interface TeardownPreviewPayload {
   readonly previewName: string;
   readonly prNumber: number;
 }
+
+export interface DeployAppPayload {
+  readonly appName: string;
+  readonly headSha: string;
+  readonly ref: string;
+  readonly repoFullName: string;
+  readonly commitMessage?: string;
+  readonly pusher?: string;
+}
+
+export const deployAppStepPlan = (): ReadonlyArray<{ readonly stepId: string; readonly label: string }> => [
+  { stepId: "checkout", label: "Checkout commit" },
+  { stepId: "deploy", label: "Deploy (cloudflare)" },
+  { stepId: "discover", label: "Discover MCP tools" },
+];
 
 /** Deterministic DNS-label-safe preview app name (`<app>-pr-<n>`, <= 63 chars). */
 export const previewNameForPr = (parentApp: string, prNumber: number): string => {
@@ -98,6 +114,26 @@ interface PullRequestWebhook {
     readonly full_name?: string;
   };
 }
+
+interface PushWebhook {
+  readonly ref?: string;
+  readonly after?: string;
+  readonly deleted?: boolean;
+  readonly head_commit?: {
+    readonly id?: string;
+    readonly message?: string;
+  };
+  readonly pusher?: {
+    readonly name?: string;
+  };
+  readonly repository?: {
+    readonly name?: string;
+    readonly full_name?: string;
+    readonly default_branch?: string;
+  };
+}
+
+const ZERO_SHA = "0000000000000000000000000000000000000000";
 
 const DEPLOY_ACTIONS = new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
 
@@ -166,6 +202,9 @@ export const previewWebhookRoutes = (gated: Gated) =>
             ...(decoded.success.autoPreviewDeploys === undefined
               ? {}
               : { autoPreviewDeploys: decoded.success.autoPreviewDeploys }),
+            ...(decoded.success.autoPushDeploys === undefined
+              ? {}
+              : { autoPushDeploys: decoded.success.autoPushDeploys }),
           };
           const updated = yield* registry.updateSettings(name, patch);
           if (Option.isNone(updated)) {
@@ -203,6 +242,58 @@ export const previewWebhookRoutes = (gated: Gated) =>
           if (event === "ping") {
             return yield* HttpServerResponse.json({ ok: true, action: "pong" });
           }
+
+          if (event === "push") {
+            let push: PushWebhook;
+            try {
+              push = JSON.parse(rawBody) as PushWebhook;
+            } catch {
+              return yield* HttpServerResponse.json({ error: "invalid_json" }, { status: 400 });
+            }
+            if (push.deleted === true || push.after === ZERO_SHA) {
+              return yield* HttpServerResponse.json({ ok: true, ignored: "branch_deleted" });
+            }
+            const repoName = push.repository?.name;
+            const repoFullName = push.repository?.full_name;
+            const headSha = push.after ?? push.head_commit?.id;
+            const defaultBranch = push.repository?.default_branch ?? "main";
+            const expectedRef = `refs/heads/${defaultBranch}`;
+            if (!repoName || !repoFullName || !headSha || !push.ref) {
+              return yield* HttpServerResponse.json({ ok: true, ignored: "incomplete_payload" });
+            }
+            if (push.ref !== expectedRef) {
+              return yield* HttpServerResponse.json({ ok: true, ignored: "non_default_branch" });
+            }
+            const found = yield* registry.get(repoName);
+            if (Option.isNone(found) || found.value.previewOf !== null) {
+              return yield* HttpServerResponse.json({ ok: true, ignored: "unknown_app" });
+            }
+            const app = found.value;
+            // Push auto-deploys are ON by default; only skip when explicitly disabled.
+            if (app.settings?.autoPushDeploys === false) {
+              return yield* HttpServerResponse.json({ ok: true, ignored: "auto_push_deploys_disabled" });
+            }
+            const commitMessage = push.head_commit?.message?.split(/\r?\n/, 1)[0]?.trim();
+            const jobPayload: DeployAppPayload = {
+              appName: app.name,
+              headSha,
+              ref: push.ref,
+              repoFullName,
+              ...(commitMessage ? { commitMessage } : {}),
+              ...(push.pusher?.name ? { pusher: push.pusher.name } : {}),
+            };
+            const { jobId } = yield* runner.enqueue({
+              kind: "deploy_app",
+              name: app.name,
+              payload: jobPayload as unknown as Record<string, unknown>,
+              steps: deployAppStepPlan(),
+            });
+            return yield* HttpServerResponse.json(
+              { ok: true, action: "deploy_app", appName: app.name, headSha, jobId },
+              { status: 202 },
+            );
+          }
+
           if (event !== "pull_request") {
             return yield* HttpServerResponse.json({ ok: true, ignored: "unsupported_event" });
           }

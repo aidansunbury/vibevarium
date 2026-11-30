@@ -76,17 +76,20 @@ export interface ProvisionStep {
 
 export interface ProvisionStatus {
   readonly jobId: string;
+  readonly kind: string;
   readonly name: string;
   readonly status: "pending" | "running" | "succeeded" | "failed" | "dead";
   readonly steps: ReadonlyArray<ProvisionStep>;
   readonly result?: Record<string, unknown> | undefined;
   readonly error?: string | undefined;
   readonly spec: Record<string, unknown>;
+  readonly createdAt: string;
 }
 
 /** Map the jobs/job_steps engine rows to the wizard's ProvisionStatus view. */
 const toStatus = (job: JobRow, steps: ReadonlyArray<JobStepRow>): ProvisionStatus => ({
   jobId: job.id,
+  kind: job.kind,
   name: job.name,
   status: job.status,
   steps: steps.map((step) => ({
@@ -98,6 +101,7 @@ const toStatus = (job: JobRow, steps: ReadonlyArray<JobStepRow>): ProvisionStatu
   ...(job.result !== null ? { result: job.result } : {}),
   ...(job.error !== null ? { error: job.error } : {}),
   spec: job.payload,
+  createdAt: job.createdAt,
 });
 
 export class Provisioning extends Context.Service<Provisioning, {
@@ -213,8 +217,13 @@ export class Provisioning extends Context.Service<Provisioning, {
       const options = () => validateCapabilities(config, secrets);
 
       const history = Effect.fnUntraced(function*(appName: string) {
-        const rows = yield* runner.history(appName, "provision");
-        return rows.map(({ job, steps }) => toStatus(job, steps));
+        const [provisions, deploys] = yield* Effect.all([
+          runner.history(appName, "provision"),
+          runner.history(appName, "deploy_app"),
+        ]);
+        return [...provisions, ...deploys]
+          .sort((a, b) => b.job.createdAt.localeCompare(a.job.createdAt))
+          .map(({ job, steps }) => toStatus(job, steps));
       });
 
       const previews = Effect.fnUntraced(function*(parentApp?: string) {
