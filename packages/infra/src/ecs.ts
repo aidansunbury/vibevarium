@@ -218,6 +218,10 @@ export const EcsInfra = (options: EcsInfraOptions) =>
       context: options.controlPlaneContext,
       dockerfile: options.controlPlaneDockerfile,
       port: 4100,
+      // App provisioning bundles Workers in a child process in this task.
+      // The Alchemy/Rolldown build alone exceeds the 512 MiB default.
+      cpu: 512,
+      memory: 2048,
       desiredCount: 1,
       deploymentConfiguration: {
         deploymentCircuitBreaker: { enable: true, rollback: true },
