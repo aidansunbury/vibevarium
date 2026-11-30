@@ -34,8 +34,18 @@ export const RegisterAppInput = Schema.Struct({
   previewOf: Schema.optional(Schema.String),
   previewPr: Schema.optional(Schema.String),
   repoUrl: Schema.optional(Schema.String),
+  d1DatabaseId: Schema.optional(Schema.String),
+  r2BucketName: Schema.optional(Schema.String),
 });
 export type RegisterAppInput = typeof RegisterAppInput.Type;
+
+export interface CloudflareResourcesPatch {
+  readonly d1DatabaseId?: string | null | undefined;
+  readonly r2BucketName?: string | null | undefined;
+  readonly cfWorkerTag?: string | null | undefined;
+  readonly cfResourceGroupId?: string | null | undefined;
+  readonly cfUserGroupId?: string | null | undefined;
+}
 
 type ProvisionedIdentity = {
   readonly m2mClientId: string;
@@ -54,6 +64,10 @@ export class Registry extends Context.Service<Registry, {
   readonly markDown: (name: string, error: string) => Effect.Effect<void>;
   readonly setStatus: (name: string, status: AppStatus) => Effect.Effect<void>;
   readonly updateSettings: (name: string, patch: Partial<AppSettings>) => Effect.Effect<Option.Option<AppRegistration>>;
+  readonly updateCloudflareResources: (
+    name: string,
+    patch: CloudflareResourcesPatch,
+  ) => Effect.Effect<Option.Option<AppRegistration>>;
 }>()("@vibevarium/control-plane/registry/Registry") {
   static readonly layer = Layer.effect(Registry)(Effect.gen(function*() {
     const { db } = yield* Database;
@@ -76,6 +90,8 @@ export class Registry extends Context.Service<Registry, {
             previewOf: input.previewOf ?? null,
             previewPr: input.previewPr ?? null,
             ...(input.repoUrl === undefined ? {} : { repoUrl: input.repoUrl }),
+            ...(input.d1DatabaseId === undefined ? {} : { d1DatabaseId: input.d1DatabaseId }),
+            ...(input.r2BucketName === undefined ? {} : { r2BucketName: input.r2BucketName }),
           },
         }).returning();
         return app;
@@ -150,6 +166,20 @@ export class Registry extends Context.Service<Registry, {
       return Option.fromUndefinedOr(updated);
     });
 
+    const updateCloudflareResources = Effect.fnUntraced(function*(name: string, patch: CloudflareResourcesPatch) {
+      const updates: Partial<typeof apps.$inferInsert> = {};
+      if (patch.d1DatabaseId !== undefined) updates.d1DatabaseId = patch.d1DatabaseId;
+      if (patch.r2BucketName !== undefined) updates.r2BucketName = patch.r2BucketName;
+      if (patch.cfWorkerTag !== undefined) updates.cfWorkerTag = patch.cfWorkerTag;
+      if (patch.cfResourceGroupId !== undefined) updates.cfResourceGroupId = patch.cfResourceGroupId;
+      if (patch.cfUserGroupId !== undefined) updates.cfUserGroupId = patch.cfUserGroupId;
+      if (Object.keys(updates).length === 0) return yield* get(name);
+      const [updated] = yield* Effect.promise(() =>
+        db.update(apps).set(updates).where(eq(apps.name, name)).returning()
+      );
+      return Option.fromUndefinedOr(updated);
+    });
+
     return Registry.of({
       register,
       appForM2mClient,
@@ -162,6 +192,7 @@ export class Registry extends Context.Service<Registry, {
       markDown,
       setStatus,
       updateSettings,
+      updateCloudflareResources,
     });
   }));
 }

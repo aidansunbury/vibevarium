@@ -253,6 +253,8 @@ export const AclMember = Schema.Struct({
   userSub: Schema.String,
   userName: Schema.optional(Schema.NullOr(Schema.String)),
   userEmail: Schema.optional(Schema.NullOr(Schema.String)),
+  githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+  cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
   role: Schema.Literals(["admin", "member"]),
   source: Schema.Literals(["local", "external"]),
   createdAt: Schema.String,
@@ -278,12 +280,24 @@ export const PlatformUser = Schema.Struct({
   sub: Schema.String,
   name: Schema.NullOr(Schema.String),
   email: Schema.NullOr(Schema.String),
+  githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+  cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
   isSuperadmin: Schema.Boolean,
   superadminSource: Schema.NullOr(Schema.Literals(["env", "db"])),
   firstSeenAt: Schema.NullOr(Schema.String),
   lastSeenAt: Schema.NullOr(Schema.String),
 });
 export type PlatformUser = typeof PlatformUser.Type;
+
+export const UserAccounts = Schema.Struct({
+  sub: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  email: Schema.NullOr(Schema.String),
+  githubUsername: Schema.NullOr(Schema.String),
+  cloudflareEmail: Schema.NullOr(Schema.String),
+  connectedGithubUsername: Schema.NullOr(Schema.String),
+});
+export type UserAccounts = typeof UserAccounts.Type;
 
 // The scaffold result has optional/loose fields; keep it typed but permissive.
 export const ScaffoldResult = Schema.Struct({
@@ -456,9 +470,35 @@ const OpsApi = HttpApi.make("ControlPlane")
         success: Schema.Unknown,
         error: Unauthorized,
       }))
+      .add(HttpApiEndpoint.post("syncAppAccess", "/apps/:name/acl/sync", {
+        params: { name: Schema.String },
+        success: Schema.Struct({ app: Schema.String, queued: Schema.Boolean }).pipe(HttpApiSchema.status(202)),
+        error: [Unauthorized, Forbidden, BadRequest],
+      }))
+      .add(HttpApiEndpoint.get("myAccounts", "/me/accounts", {
+        success: UserAccounts,
+        error: Unauthorized,
+      }))
+      .add(HttpApiEndpoint.put("updateMyAccounts", "/me/accounts", {
+        payload: Schema.Struct({
+          githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+          cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+        success: UserAccounts,
+        error: [Unauthorized, BadRequest],
+      }))
       .add(HttpApiEndpoint.get("platformUsers", "/platform/users", {
         success: Schema.Struct({ users: Schema.Array(PlatformUser) }),
         error: [Unauthorized, Forbidden],
+      }))
+      .add(HttpApiEndpoint.put("updateUserAccounts", "/platform/users/:sub/accounts", {
+        params: { sub: Schema.String },
+        payload: Schema.Struct({
+          githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+          cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+        success: UserAccounts,
+        error: [Unauthorized, Forbidden, BadRequest],
       }))
       .add(HttpApiEndpoint.post("grantSuperadmin", "/platform/superadmins", {
         payload: Schema.Struct({ sub: Schema.String }),
@@ -669,7 +709,14 @@ export const api = {
     clientPromise.then((client) => run(client.addAclMember({ params: { name }, payload: { sub, role } }))),
   removeAclMember: (name: string, sub: string) =>
     clientPromise.then((client) => run(client.removeAclMember({ params: { name, sub } }))),
+  syncAppAccess: (name: string) =>
+    clientPromise.then((client) => run(client.syncAppAccess({ params: { name } }))),
+  myAccounts: () => clientPromise.then((client) => run(client.myAccounts())),
+  updateMyAccounts: (payload: { githubUsername?: string | null; cloudflareEmail?: string | null }) =>
+    clientPromise.then((client) => run(client.updateMyAccounts({ payload }))),
   platformUsers: () => clientPromise.then((client) => run(client.platformUsers())),
+  updateUserAccounts: (sub: string, payload: { githubUsername?: string | null; cloudflareEmail?: string | null }) =>
+    clientPromise.then((client) => run(client.updateUserAccounts({ params: { sub }, payload }))),
   grantSuperadmin: (sub: string) =>
     clientPromise.then((client) => run(client.grantSuperadmin({ payload: { sub } }))),
 

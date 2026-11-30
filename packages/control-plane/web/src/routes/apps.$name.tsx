@@ -22,6 +22,7 @@ import { Input } from "@vibevarium/ui/components/input";
 import { Label } from "@vibevarium/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@vibevarium/ui/components/select";
 import { Separator } from "@vibevarium/ui/components/separator";
+import { RefreshCwIcon } from "@vibevarium/ui/lib/icons";
 import { toast } from "@vibevarium/ui/lib/toast";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
 import { deployedSiteUrl, httpRepoUrl } from "./index";
@@ -145,6 +146,12 @@ function AppDetailPage() {
       void invalidateAcl();
       toast.success(`Removed ${sub}`);
     },
+    onError: (error) => toast.error(message(error)),
+  });
+
+  const syncAccess = useMutation({
+    mutationFn: () => api.syncAppAccess(name),
+    onSuccess: () => toast.success("Queued GitHub & Cloudflare access sync"),
     onError: (error) => toast.error(message(error)),
   });
 
@@ -438,6 +445,8 @@ function AppDetailPage() {
                         addMemberPending={addMember.isPending}
                         onRemoveMember={(sub) => removeMember.mutate(sub)}
                         removeMemberPending={removeMember.isPending}
+                        onSyncAccess={() => syncAccess.mutate()}
+                        syncAccessPending={syncAccess.isPending}
                       />
                       {acl.data.caller.isAdmin && (
                         <>
@@ -473,6 +482,8 @@ function AccessPanel({
   addMemberPending,
   onRemoveMember,
   removeMemberPending,
+  onSyncAccess,
+  syncAccessPending,
 }: {
   acl: AppAcl;
   isAdmin: boolean;
@@ -482,6 +493,8 @@ function AccessPanel({
   addMemberPending: boolean;
   onRemoveMember: (sub: string) => void;
   removeMemberPending: boolean;
+  onSyncAccess: () => void;
+  syncAccessPending: boolean;
 }) {
   const creatorLabel = creatorDisplayName(acl);
   const creatorIsSubOnly = !acl.createdByName && !acl.createdByEmail;
@@ -525,7 +538,20 @@ function AccessPanel({
       <Separator />
 
       <div className="flex flex-col gap-3">
-        <Label>Members</Label>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-col gap-0.5">
+            <Label>Members</Label>
+            <p className="text-xs text-muted-foreground">
+              Members get GitHub repo access; admins also get Cloudflare Worker Editor access.
+            </p>
+          </div>
+          {isAdmin && (
+            <Button variant="outline" size="sm" disabled={syncAccessPending} onClick={onSyncAccess}>
+              <RefreshCwIcon data-icon="inline-start" />
+              {syncAccessPending ? "Syncing…" : "Sync access"}
+            </Button>
+          )}
+        </div>
         {acl.members.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No members yet. Admins can manage members and visibility; members can access a restricted app.
@@ -554,6 +580,11 @@ function AccessPanel({
                       <span className="text-xs text-muted-foreground">{secondaryEmail}</span>
                     )}
                     <Badge variant={member.role === "admin" ? "default" : "secondary"}>{member.role}</Badge>
+                    {member.githubUsername ? (
+                      <Badge variant="outline">@{member.githubUsername}</Badge>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">no GitHub handle</span>
+                    )}
                     {member.source === "external" && <Badge variant="secondary">synced</Badge>}
                   </span>
                   {isAdmin && (

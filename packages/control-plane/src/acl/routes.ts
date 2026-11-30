@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Acl, AclError } from "./index.ts";
+import { JobRunner } from "../jobs/index.ts";
 
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -38,6 +39,11 @@ const AddMemberInput = Schema.Struct({
 
 const GrantSuperadminInput = Schema.Struct({
   sub: Schema.String.check(Schema.isNonEmpty()),
+});
+
+const UpdateAccountsInput = Schema.Struct({
+  githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
+  cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const respond = <A>(effect: Effect.Effect<A, AclError>, successStatus = 200) =>
@@ -61,6 +67,25 @@ export const aclRoutes = (gated: Gated) =>
   HttpRouter.use((router) =>
     Effect.gen(function*() {
       const acl = yield* Acl;
+      const jobRunnerOption = yield* Effect.serviceOption(JobRunner);
+
+      const enqueueAccessSync = (app: string, revokeGithubUsernames?: ReadonlyArray<string>) => {
+        if (Option.isNone(jobRunnerOption)) return Effect.void;
+        return jobRunnerOption.value.enqueue({
+          kind: "sync_app_access",
+          name: app,
+          payload: {
+            app,
+            ...(revokeGithubUsernames !== undefined && revokeGithubUsernames.length > 0
+              ? { revokeGithubUsernames }
+              : {}),
+          },
+          steps: [{ stepId: "sync", label: `Sync external access for ${app}` }],
+        }).pipe(
+          Effect.tapError((cause) => Effect.logWarning(`Failed to enqueue access sync for ${app}: ${String(cause)}`)),
+          Effect.ignore,
+        );
+      };
 
       yield* router.add("GET", "/apps/:name/acl", gated(Effect.gen(function*() {
         const params = yield* HttpRouter.params;
@@ -154,7 +179,12 @@ export const aclRoutes = (gated: Gated) =>
             { status: 400 },
           );
         }
-        return yield* respond(acl.addMember(name, decoded.success.sub, decoded.success.role), 201);
+        return yield* respond(
+          acl.addMember(name, decoded.success.sub, decoded.success.role).pipe(
+            Effect.tap(() => enqueueAccessSync(name)),
+          ),
+          201,
+        );
       })));
 
       yield* router.add("DELETE", "/apps/:name/acl/members/:sub", gated(Effect.gen(function*() {
@@ -177,7 +207,115 @@ export const aclRoutes = (gated: Gated) =>
             );
           }
         }
-        return yield* respond(Effect.as(acl.removeMember(name, target), { removed: target }));
+        const accounts = yield* acl.getUserAccounts(target);
+        const revokeHandle = accounts.githubUsername ?? accounts.connectedGithubUsername;
+        return yield* respond(
+          acl.removeMember(name, target).pipe(
+            Effect.tap(() => enqueueAccessSync(name, revokeHandle ? [revokeHandle] : undefined)),
+            Effect.as({ removed: target }),
+          ),
+        );
+      })));
+
+      // Admin-triggered manual re-sync of GitHub repo + Cloudflare Worker access.
+      yield* router.add("POST", "/apps/:name/acl/sync", gated(Effect.gen(function*() {
+        const params = yield* HttpRouter.params;
+        const name = params.name;
+        if (name === undefined || !dnsLabel.test(name)) {
+          return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor)) {
+          const admin = yield* acl.isAdmin(name, actor.value.sub);
+          if (!admin) {
+            return yield* HttpServerResponse.json(
+              { error: `Only admins of ${name} can sync access` },
+              { status: 403 },
+            );
+          }
+        }
+        yield* enqueueAccessSync(name);
+        return yield* HttpServerResponse.json({ app: name, queued: true }, { status: 202 });
+      })));
+
+      // Signed-in user's own developer account links (GitHub handle + optional CF email).
+      yield* router.add("GET", "/me/accounts", gated(Effect.gen(function*() {
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isNone(actor)) {
+          return yield* HttpServerResponse.json({ error: "Authentication required" }, { status: 401 });
+        }
+        const accounts = yield* acl.getUserAccounts(actor.value.sub);
+        return yield* HttpServerResponse.json(accounts);
+      })));
+
+      yield* router.add("PUT", "/me/accounts", gated(Effect.gen(function*() {
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isNone(actor)) {
+          return yield* HttpServerResponse.json({ error: "Authentication required" }, { status: 401 });
+        }
+        const request = yield* HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
+        const decoded = yield* Schema.decodeUnknownEffect(UpdateAccountsInput)(body).pipe(Effect.result);
+        if (Result.isFailure(decoded)) {
+          return yield* HttpServerResponse.json(
+            { error: "Expected { githubUsername?: string | null, cloudflareEmail?: string | null }", details: decoded.failure.message },
+            { status: 400 },
+          );
+        }
+        return yield* respond(
+          acl.updateUserAccounts(actor.value.sub, decoded.success).pipe(
+            Effect.tap(({ user, previousGithubUsername, memberApps }) => {
+              const revoked =
+                previousGithubUsername !== null &&
+                previousGithubUsername.toLowerCase() !== (user.githubUsername ?? "").toLowerCase()
+                  ? [previousGithubUsername]
+                  : undefined;
+              return Effect.forEach(memberApps, (app) => enqueueAccessSync(app, revoked), { discard: true });
+            }),
+            Effect.map(({ user }) => user),
+          ),
+        );
+      })));
+
+      // Superadmin: update any user's linked developer accounts and re-sync their apps.
+      yield* router.add("PUT", "/platform/users/:sub/accounts", gated(Effect.gen(function*() {
+        const params = yield* HttpRouter.params;
+        const target = params.sub;
+        if (target === undefined || target === "") {
+          return yield* HttpServerResponse.json({ error: "Missing user sub" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor)) {
+          const superadmin = yield* acl.isSuperadmin(actor.value.sub);
+          if (!superadmin) {
+            return yield* HttpServerResponse.json(
+              { error: "Only superadmins can update another user's linked accounts" },
+              { status: 403 },
+            );
+          }
+        }
+        const request = yield* HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
+        const decoded = yield* Schema.decodeUnknownEffect(UpdateAccountsInput)(body).pipe(Effect.result);
+        if (Result.isFailure(decoded)) {
+          return yield* HttpServerResponse.json(
+            { error: "Expected { githubUsername?: string | null, cloudflareEmail?: string | null }", details: decoded.failure.message },
+            { status: 400 },
+          );
+        }
+        return yield* respond(
+          acl.updateUserAccounts(target, decoded.success).pipe(
+            Effect.tap(({ user, previousGithubUsername, memberApps }) => {
+              const revoked =
+                previousGithubUsername !== null &&
+                previousGithubUsername.toLowerCase() !== (user.githubUsername ?? "").toLowerCase()
+                  ? [previousGithubUsername]
+                  : undefined;
+              return Effect.forEach(memberApps, (app) => enqueueAccessSync(app, revoked), { discard: true });
+            }),
+            Effect.map(({ user }) => user),
+          ),
+        );
       })));
 
       // Platform admin: list known users and their superadmin status (superadmin-only).

@@ -35,6 +35,9 @@ function AdminPage() {
   const queryClient = useQueryClient();
   const [manualSub, setManualSub] = useState("");
   const [promotingSub, setPromotingSub] = useState<string | null>(null);
+  const [editingSub, setEditingSub] = useState<string | null>(null);
+  const [editGh, setEditGh] = useState("");
+  const [editCfEmail, setEditCfEmail] = useState("");
 
   const users = useQuery({
     queryKey: usersQueryKey,
@@ -54,6 +57,20 @@ function AdminPage() {
     onSuccess: (_result, sub) => {
       void queryClient.invalidateQueries({ queryKey: usersQueryKey });
       toast.success(`Promoted ${sub} to super admin`);
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const saveAccounts = useMutation({
+    mutationFn: async (input: { sub: string; githubUsername: string | null; cloudflareEmail: string | null }) =>
+      api.updateUserAccounts(input.sub, {
+        githubUsername: input.githubUsername,
+        cloudflareEmail: input.cloudflareEmail,
+      }),
+    onSuccess: () => {
+      setEditingSub(null);
+      void queryClient.invalidateQueries({ queryKey: usersQueryKey });
+      toast.success("Updated developer accounts — syncing app access");
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -120,6 +137,7 @@ function AdminPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>User</TableHead>
+                    <TableHead>Developer accounts</TableHead>
                     <TableHead>Role</TableHead>
                     <TableHead>Last seen</TableHead>
                     <TableHead className="w-0 text-right">Actions</TableHead>
@@ -129,6 +147,7 @@ function AdminPage() {
                   {users.data.users.map((user) => {
                     const isCurrent = session.actor?.sub === user.sub;
                     const isPromoting = promote.isPending && promotingSub === user.sub;
+                    const isEditing = editingSub === user.sub;
                     return (
                       <TableRow key={user.sub}>
                         <TableCell>
@@ -144,6 +163,63 @@ function AdminPage() {
                           </div>
                         </TableCell>
                         <TableCell>
+                          {isEditing ? (
+                            <div className="flex flex-col gap-1.5">
+                              <Input
+                                className="h-8 text-xs"
+                                placeholder="GitHub handle"
+                                value={editGh}
+                                onChange={(e) => setEditGh(e.target.value)}
+                                disabled={saveAccounts.isPending}
+                              />
+                              <Input
+                                className="h-8 text-xs"
+                                placeholder={user.email ?? "Cloudflare email override"}
+                                value={editCfEmail}
+                                onChange={(e) => setEditCfEmail(e.target.value)}
+                                disabled={saveAccounts.isPending}
+                              />
+                              <div className="flex gap-1.5">
+                                <Button
+                                  size="sm"
+                                  disabled={saveAccounts.isPending}
+                                  onClick={() =>
+                                    saveAccounts.mutate({
+                                      sub: user.sub,
+                                      githubUsername: editGh.trim() === "" ? null : editGh.trim(),
+                                      cloudflareEmail: editCfEmail.trim() === "" ? null : editCfEmail.trim(),
+                                    })
+                                  }
+                                >
+                                  Save
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={saveAccounts.isPending}
+                                  onClick={() => setEditingSub(null)}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-0.5 text-xs">
+                              <span>
+                                GH:{" "}
+                                {user.githubUsername ? (
+                                  <code className="rounded bg-muted px-1 py-0.5">@{user.githubUsername}</code>
+                                ) : (
+                                  <span className="text-muted-foreground">unset</span>
+                                )}
+                              </span>
+                              {user.cloudflareEmail && (
+                                <span className="text-muted-foreground">CF: {user.cloudflareEmail}</span>
+                              )}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>
                           <div className="flex items-center gap-1.5">
                             <Badge variant={user.isSuperadmin ? "default" : "secondary"}>
                               {user.isSuperadmin ? "Super admin" : "Member"}
@@ -157,17 +233,32 @@ function AdminPage() {
                           {formatTimestamp(user.lastSeenAt)}
                         </TableCell>
                         <TableCell className="text-right">
-                          {!user.isSuperadmin && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => handlePromoteRow(user)}
-                              disabled={promote.isPending}
-                            >
-                              <UserPlusIcon data-icon="inline-start" />
-                              {isPromoting ? "Promoting…" : "Promote to super admin"}
-                            </Button>
-                          )}
+                          <div className="flex justify-end gap-1.5">
+                            {!isEditing && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  setEditingSub(user.sub);
+                                  setEditGh(user.githubUsername ?? "");
+                                  setEditCfEmail(user.cloudflareEmail ?? "");
+                                }}
+                              >
+                                Edit handles
+                              </Button>
+                            )}
+                            {!user.isSuperadmin && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handlePromoteRow(user)}
+                                disabled={promote.isPending}
+                              >
+                                <UserPlusIcon data-icon="inline-start" />
+                                {isPromoting ? "Promoting…" : "Promote to super admin"}
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     );

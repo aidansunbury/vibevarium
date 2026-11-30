@@ -62,6 +62,11 @@ const BOOT_DDL = `
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS preview_of text;
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS preview_pr text;
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS repo_url text;
+  ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS d1_database_id text;
+  ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS r2_bucket_name text;
+  ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS cf_worker_tag text;
+  ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS cf_resource_group_id text;
+  ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS cf_user_group_id text;
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS settings jsonb NOT NULL DEFAULT '{}'::jsonb;
 
   CREATE TABLE IF NOT EXISTS directory_tools (
@@ -281,9 +286,13 @@ const BOOT_DDL = `
     sub text PRIMARY KEY,
     name text,
     email text,
+    github_username text,
+    cloudflare_email text,
     first_seen_at timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz NOT NULL DEFAULT now()
   );
+  ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS github_username text;
+  ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS cloudflare_email text;
 
   -- Events (docs/internal/events.md): central webhook ingress sources + per-app
   -- subscriptions + the delivery outbox. Source secrets are references

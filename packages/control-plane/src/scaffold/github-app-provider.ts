@@ -164,6 +164,33 @@ export const GitHubAppProvider = {
             },
           );
         }, 502),
+        isOrgMember: (username) => attempt(async () => {
+          try {
+            await octokit.rest.orgs.checkMembershipForUser({ org: options.org, username });
+            return true;
+          } catch (cause) {
+            const status = (cause as { status?: number }).status;
+            if (status === 404 || status === 302) return false;
+            throw asError(cause);
+          }
+        }, 502),
+        addCollaborator: (repo, username, permission) => attempt(async () => {
+          await octokit.rest.repos.addCollaborator({
+            owner: options.org,
+            repo,
+            username,
+            permission,
+          });
+        }, 502),
+        removeCollaborator: (repo, username) => attempt(async () => {
+          await octokit.rest.repos.removeCollaborator({
+            owner: options.org,
+            repo,
+            username,
+          }).catch((cause: { status?: number }) => {
+            if (cause.status !== 404) throw cause;
+          });
+        }, 502),
       };
       return Layer.succeed(GitProvider, GitProvider.of(shape));
     })),

@@ -13,6 +13,7 @@ import { mkdir, symlink } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Acl } from "../acl/index.ts";
+import { AccessSync } from "../access-sync/index.ts";
 import { Directory, Discovery, type DirectoryTool } from "../discovery/index.ts";
 import { AppProxy } from "../gateway/proxy.ts";
 import { syncGatewayTools } from "../gateway/tools.ts";
@@ -321,6 +322,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         actorSub?: string,
         identity?: { readonly m2mClientId: string; readonly oidcRegistrationToken: string },
         repoUrl?: string,
+        cloudflareResources?: { readonly d1DatabaseId?: string | undefined; readonly r2BucketName?: string | undefined },
       ) {
         const app = yield* registry.register({
           name,
@@ -330,6 +332,8 @@ export class Scaffold extends Context.Service<Scaffold, {
             ? {}
             : { previewOf: preview.previewOf, previewPr: preview.previewPr }),
           ...(repoUrl === undefined ? {} : { repoUrl }),
+          ...(cloudflareResources?.d1DatabaseId === undefined ? {} : { d1DatabaseId: cloudflareResources.d1DatabaseId }),
+          ...(cloudflareResources?.r2BucketName === undefined ? {} : { r2BucketName: cloudflareResources.r2BucketName }),
         }, identity);
         // Seed the creator as the app's ACL admin (docs/previews-and-acl.md
         // Part 2). Previews inherit the parent's ACL instead (no new rows).
@@ -467,6 +471,7 @@ export class Scaffold extends Context.Service<Scaffold, {
             oidcRegistrationToken: identity.oidc.registrationAccessToken,
           },
           repo.repoUrl,
+          { r2BucketName: deployment.r2BucketName },
         );
         if (phase !== undefined) yield* phase("directory");
         return {
@@ -578,6 +583,10 @@ export class Scaffold extends Context.Service<Scaffold, {
         if (router !== undefined) yield* attempt(() => router.directory.delete(name));
         const isPreview = Option.isSome(existing) && existing.value.previewOf !== null;
         if (!isPreview && git.deleteRepo !== undefined) yield* git.deleteRepo(name);
+        const accessSyncOption = yield* Effect.serviceOption(AccessSync);
+        if (Option.isSome(accessSyncOption)) {
+          yield* accessSyncOption.value.cleanupApp(name);
+        }
         yield* registry.remove(name);
         return { name, deleted: true, workerDeleted: true, d1Deleted: true, repoDeleted: !isPreview } as const;
       });

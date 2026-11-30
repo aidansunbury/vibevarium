@@ -24,6 +24,12 @@ export const apps = pgTable("registry_apps", {
   previewPr: text("preview_pr"),
   /** Source repository URL (set at scaffold time). */
   repoUrl: text("repo_url"),
+  /** Provisioned Cloudflare resource identifiers (for granular IAM sync & cleanup). */
+  d1DatabaseId: text("d1_database_id"),
+  r2BucketName: text("r2_bucket_name"),
+  cfWorkerTag: text("cf_worker_tag"),
+  cfResourceGroupId: text("cf_resource_group_id"),
+  cfUserGroupId: text("cf_user_group_id"),
   /** Per-app configurable settings (e.g. opt-in auto preview deploys). */
   settings: jsonb("settings").$type<AppSettings>().notNull().default({}),
 });
@@ -346,6 +352,10 @@ export const platformUsers = pgTable("platform_users", {
   sub: text("sub").primaryKey(),
   name: text("name"),
   email: text("email"),
+  /** User- or admin-provided GitHub handle for per-app repository access sync. */
+  githubUsername: text("github_username"),
+  /** Optional Cloudflare account email override (defaults to OIDC `email` when null). */
+  cloudflareEmail: text("cloudflare_email"),
   firstSeenAt: timestamp("first_seen_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
 });
