@@ -12,6 +12,7 @@ import { Acl } from "./index.ts";
 import { startControlPlane } from "../server.ts";
 import { Database } from "../store/database.ts";
 import { platformUsers } from "../store/schema.ts";
+import { Registry } from "../registry/index.ts";
 
 const tempDb = () => mkdtempSync(join(tmpdir(), `vv-admin-${randomUUID()}-`));
 
@@ -160,4 +161,52 @@ describe("admin user listing and superadmin promotion", () => {
       await issuer.close();
     }
   }, 30_000);
+
+  it("resolves member and creator display names on app ACLs", async () => {
+    const databaseLayer = Database.pgliteLayer(tempDb());
+    const aclLayer = Acl.layer().pipe(Layer.provide(databaseLayer));
+    const registryLayer = Registry.layer.pipe(Layer.provide(databaseLayer));
+
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Layer.build(Layer.mergeAll(databaseLayer, aclLayer, registryLayer));
+      const { db } = Context.get(ctx, Database);
+      const acl = Context.get(ctx, Acl);
+      const registry = Context.get(ctx, Registry);
+
+      yield* registry.register({
+        name: "demo-app",
+        url: "https://demo-app.vibevarium.com/mcp",
+        repoUrl: "https://github.com/terrarium-sandbox/demo-app",
+      });
+      yield* Effect.promise(() =>
+        db.insert(platformUsers).values({
+          sub: "user-ada",
+          name: "Ada Lovelace",
+          email: "ada@example.com",
+          firstSeenAt: "2026-01-01T00:00:00.000Z",
+          lastSeenAt: "2026-01-02T00:00:00.000Z",
+        })
+      );
+      yield* acl.seedCreator("demo-app", "user-ada");
+      const view = yield* acl.getAcl("demo-app");
+      const members = yield* acl.listMembers("demo-app");
+      return { view, members };
+    })));
+
+    expect(result.view._tag).toBe("Some");
+    if (result.view._tag === "Some") {
+      expect(result.view.value).toMatchObject({
+        createdBy: "user-ada",
+        createdByName: "Ada Lovelace",
+        createdByEmail: "ada@example.com",
+      });
+    }
+    expect(result.members).toHaveLength(1);
+    expect(result.members[0]).toMatchObject({
+      userSub: "user-ada",
+      userName: "Ada Lovelace",
+      userEmail: "ada@example.com",
+      role: "admin",
+    });
+  });
 });

@@ -131,4 +131,43 @@ describe("control-plane API", () => {
     await expect(api.platformUsers()).resolves.toEqual({ users });
     await expect(api.grantSuperadmin("user-1")).resolves.toEqual({ granted: "user-1" });
   });
+
+  it("decodes app siteUrl/repoUrl and ACL member display names", async () => {
+    const apps = [{
+      name: "test10",
+      url: "https://test10.vibevarium.com/mcp",
+      siteUrl: "https://test10.vibevarium.com",
+      repoUrl: "https://github.com/terrarium-sandbox/test10",
+      status: "up",
+      lastSeenAt: "2026-11-30T15:22:59.306Z",
+      lastCheckedAt: "2026-11-30T15:22:59.306Z",
+      lastError: null,
+      previewOf: null,
+      previewPr: null,
+    }];
+    const acl = {
+      app: "test10",
+      visibility: "restricted",
+      createdBy: "user-1",
+      createdByName: "Ada Lovelace",
+      createdByEmail: "ada@example.com",
+      members: [{
+        app: "test10",
+        userSub: "user-1",
+        userName: "Ada Lovelace",
+        userEmail: "ada@example.com",
+        role: "admin",
+        source: "local",
+        createdAt: "2026-11-30T15:00:00.000Z",
+      }],
+      caller: { sub: "user-1", isAdmin: true, isSuperadmin: false },
+    };
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ apps }))
+      .mockResolvedValueOnce(Response.json(acl));
+    const { api } = await import("./api");
+
+    await expect(api.apps()).resolves.toEqual({ apps });
+    await expect(api.appAcl("test10")).resolves.toEqual(acl);
+  });
 });

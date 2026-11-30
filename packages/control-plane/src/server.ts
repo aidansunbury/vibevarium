@@ -153,7 +153,22 @@ const makeGated = (options: { readonly authEnabled: boolean; readonly guiAuthEna
         })
     : <E, R>(handler: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) => handler;
 
-const operationalRoutes = (options: { readonly authEnabled: boolean; readonly guiAuthEnabled: boolean }) =>
+const appSiteUrl = (url: string): string => url.replace(/\/mcp\/?$/, "");
+
+const enrichApp = <T extends { readonly name: string; readonly url: string; readonly repoUrl: string | null; readonly previewOf: string | null }>(
+  app: T,
+  githubOrg?: string,
+) => ({
+  ...app,
+  siteUrl: appSiteUrl(app.url),
+  repoUrl: app.repoUrl ?? (githubOrg === undefined ? null : `https://github.com/${githubOrg}/${app.previewOf ?? app.name}`),
+});
+
+const operationalRoutes = (options: {
+  readonly authEnabled: boolean;
+  readonly guiAuthEnabled: boolean;
+  readonly githubOrg?: string | undefined;
+}) =>
   HttpRouter.use((router) =>
     Effect.gen(function*() {
       const registry = yield* Registry;
@@ -193,12 +208,13 @@ const operationalRoutes = (options: { readonly authEnabled: boolean; readonly gu
       })));
 
       yield* router.add("GET", "/apps", gated(Effect.gen(function*() {
-        const apps = yield* registry.list();
+        const apps = (yield* registry.list()).map((app) => enrichApp(app, options.githubOrg));
         return yield* HttpServerResponse.json({ apps });
       })));
 
       yield* router.add("GET", "/directory", gated(Effect.gen(function*() {
-        const [apps, tools] = yield* Effect.all([registry.list(), directory.list()]);
+        const [rawApps, tools] = yield* Effect.all([registry.list(), directory.list()]);
+        const apps = rawApps.map((app) => enrichApp(app, options.githubOrg));
         return yield* HttpServerResponse.json({ apps, tools });
       })));
 
@@ -371,7 +387,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(configLayer),
       Layer.provide(aclLayer),
     ),
-    operationalRoutes({ authEnabled, guiAuthEnabled }),
+    operationalRoutes({ authEnabled, guiAuthEnabled, githubOrg: options.scaffold?.github?.org }),
     eventsRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
       Layer.provide(eventsLayer),
       Layer.provide(aclLayer),

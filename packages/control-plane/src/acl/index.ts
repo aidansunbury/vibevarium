@@ -20,7 +20,7 @@
  * - the `TERRARIUM_SUPERADMINS` env var (comma-separated subs), and
  * - the `platform_roles` table (runtime grants).
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -53,11 +53,15 @@ export interface AclView {
   readonly app: string;
   readonly visibility: AppVisibility;
   readonly createdBy: string | null;
+  readonly createdByName: string | null;
+  readonly createdByEmail: string | null;
 }
 
 export interface MemberView {
   readonly app: string;
   readonly userSub: string;
+  readonly userName: string | null;
+  readonly userEmail: string | null;
   readonly role: AclRole;
   readonly source: AclSource;
   readonly createdAt: string;
@@ -105,6 +109,40 @@ export class Acl extends Context.Service<Acl, {
 
       const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
+      const resolveUserProfiles = Effect.fnUntraced(function*(subs: ReadonlyArray<string>) {
+        const uniqueSubs = Array.from(new Set(subs.filter((sub) => sub.length > 0)));
+        const profiles = new Map<string, { name: string | null; email: string | null }>();
+        if (uniqueSubs.length === 0) return profiles;
+
+        const [userRows, sessionRows] = yield* Effect.promise(() =>
+          Promise.all([
+            db.select({
+              sub: platformUsers.sub,
+              name: platformUsers.name,
+              email: platformUsers.email,
+            }).from(platformUsers).where(inArray(platformUsers.sub, uniqueSubs)),
+            db.select({
+              userSub: sessions.userSub,
+              userName: sessions.userName,
+            }).from(sessions).where(inArray(sessions.userSub, uniqueSubs)),
+          ])
+        );
+
+        for (const row of userRows) {
+          profiles.set(row.sub, { name: row.name, email: row.email });
+        }
+        for (const row of sessionRows) {
+          if (row.userName === null) continue;
+          const existing = profiles.get(row.userSub);
+          if (existing === undefined) {
+            profiles.set(row.userSub, { name: row.userName, email: null });
+          } else if (existing.name === null) {
+            existing.name = row.userName;
+          }
+        }
+        return profiles;
+      });
+
       const isSuperadmin = Effect.fnUntraced(function*(userSub: string) {
         if (envSuperadmins.has(userSub)) return true;
         const rows = yield* Effect.promise(() =>
@@ -118,11 +156,18 @@ export class Acl extends Context.Service<Acl, {
           db.select().from(appAcl).where(eq(appAcl.app, app)).limit(1)
         );
         const row = rows[0];
-        return Option.fromUndefinedOr(
-          row === undefined
-            ? undefined
-            : { app: row.app, visibility: row.visibility, createdBy: row.createdBy },
-        );
+        if (row === undefined) return Option.none<AclView>();
+        const profiles = row.createdBy === null
+          ? new Map<string, { name: string | null; email: string | null }>()
+          : yield* resolveUserProfiles([row.createdBy]);
+        const creator = row.createdBy === null ? undefined : profiles.get(row.createdBy);
+        return Option.some<AclView>({
+          app: row.app,
+          visibility: row.visibility,
+          createdBy: row.createdBy,
+          createdByName: creator?.name ?? null,
+          createdByEmail: creator?.email ?? null,
+        });
       });
 
       /** Upsert the ACL row (legacy apps get one on first mutation). */
@@ -143,20 +188,36 @@ export class Acl extends Context.Service<Acl, {
         if (row === undefined) {
           return yield* Effect.fail(new AclError(404, `App ${app} has no ACL row`));
         }
-        return { app: row.app, visibility: row.visibility, createdBy: row.createdBy };
+        const profiles = row.createdBy === null
+          ? new Map<string, { name: string | null; email: string | null }>()
+          : yield* resolveUserProfiles([row.createdBy]);
+        const creator = row.createdBy === null ? undefined : profiles.get(row.createdBy);
+        return {
+          app: row.app,
+          visibility: row.visibility,
+          createdBy: row.createdBy,
+          createdByName: creator?.name ?? null,
+          createdByEmail: creator?.email ?? null,
+        };
       });
 
       const listMembers = Effect.fnUntraced(function*(app: string) {
         const rows = yield* Effect.promise(() =>
           db.select().from(appAclMembers).where(eq(appAclMembers.app, app))
         );
-        return rows.map((row) => ({
-          app: row.app,
-          userSub: row.userSub,
-          role: row.role,
-          source: row.source,
-          createdAt: row.createdAt,
-        }));
+        const profiles = yield* resolveUserProfiles(rows.map((row) => row.userSub));
+        return rows.map((row) => {
+          const profile = profiles.get(row.userSub);
+          return {
+            app: row.app,
+            userSub: row.userSub,
+            userName: profile?.name ?? null,
+            userEmail: profile?.email ?? null,
+            role: row.role,
+            source: row.source,
+            createdAt: row.createdAt,
+          };
+        });
       });
 
       const addMember = Effect.fnUntraced(function*(app: string, sub: string, role: AclRole) {
@@ -173,7 +234,17 @@ export class Acl extends Context.Service<Acl, {
         if (row === undefined) {
           return yield* Effect.fail(new AclError(500, `Failed to add member ${sub} to ${app}`));
         }
-        return { app: row.app, userSub: row.userSub, role: row.role, source: row.source, createdAt: row.createdAt };
+        const profiles = yield* resolveUserProfiles([row.userSub]);
+        const profile = profiles.get(row.userSub);
+        return {
+          app: row.app,
+          userSub: row.userSub,
+          userName: profile?.name ?? null,
+          userEmail: profile?.email ?? null,
+          role: row.role,
+          source: row.source,
+          createdAt: row.createdAt,
+        };
       });
 
       const removeMember = Effect.fnUntraced(function*(app: string, sub: string) {

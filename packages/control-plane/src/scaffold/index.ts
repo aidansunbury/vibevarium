@@ -313,6 +313,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         preview?: { readonly previewOf: string; readonly previewPr: string },
         actorSub?: string,
         identity?: { readonly m2mClientId: string; readonly oidcRegistrationToken: string },
+        repoUrl?: string,
       ) {
         const app = yield* registry.register({
           name,
@@ -321,6 +322,7 @@ export class Scaffold extends Context.Service<Scaffold, {
           ...(preview === undefined
             ? {}
             : { previewOf: preview.previewOf, previewPr: preview.previewPr }),
+          ...(repoUrl === undefined ? {} : { repoUrl }),
         }, identity);
         // Seed the creator as the app's ACL admin (docs/previews-and-acl.md
         // Part 2). Previews inherit the parent's ACL instead (no new rows).
@@ -370,7 +372,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         yield* attempt(() => waitForHealth(running, startupTimeoutMs)).pipe(
           Effect.tapError(() => attempt(() => processes.stop(name))),
         );
-        const directoryEntry = yield* register(name, `${running.url}/mcp`, undefined, undefined, actorSub);
+        const directoryEntry = yield* register(name, `${running.url}/mcp`, undefined, undefined, actorSub, undefined, repo.repoUrl);
         if (directoryEntry.discoveryWarning !== undefined) {
           return yield* Effect.fail(new ScaffoldError(
             502,
@@ -457,6 +459,7 @@ export class Scaffold extends Context.Service<Scaffold, {
             m2mClientId: identity.m2m.clientId,
             oidcRegistrationToken: identity.oidc.registrationAccessToken,
           },
+          repo.repoUrl,
         );
         if (phase !== undefined) yield* phase("directory");
         return {
