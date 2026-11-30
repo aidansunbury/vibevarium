@@ -48,6 +48,8 @@ export interface RunnerConfig {
   readonly pollMs: number;
   /** A running job untouched for this long is considered orphaned (its fiber died) and reaped. */
   readonly staleMs: number;
+  /** How often an actively running job refreshes `jobs.updatedAt` to prevent premature reaping. */
+  readonly heartbeatMs?: number;
 }
 
 /** What a handler reports after running a job (or one of its steps). */
@@ -92,6 +94,8 @@ export class JobRunner extends Context.Service<JobRunner, {
   readonly list: (opts: { kind?: string; status?: string; limit?: number }) => Effect.Effect<ReadonlyArray<JobRow>>;
   /** Drain due jobs once. Returns the number processed. */
   readonly drainOnce: () => Effect.Effect<number>;
+  /** Reap running jobs whose heartbeat/updatedAt is older than staleMs back to pending. */
+  readonly reapStale: () => Effect.Effect<number>;
 }>()("@vibevarium/control-plane/jobs/JobRunner") {
   static readonly layer = (config: RunnerConfig) =>
     Layer.effect(JobRunner)(Effect.gen(function*() {
@@ -169,6 +173,17 @@ export class JobRunner extends Context.Service<JobRunner, {
         return yield* Effect.promise(() => (conditions.length === 0 ? base : base.where(and(...conditions))));
       });
 
+      const touchJob = (jobId: string) =>
+        Effect.flatMap(nowIso, (updatedAt) =>
+          Effect.tryPromise({
+            try: () => db.update(jobs).set({ updatedAt }).where(and(eq(jobs.id, jobId), eq(jobs.status, "running"))),
+            catch: (error) => error,
+          })
+        );
+
+      const heartbeatIntervalMs = config.heartbeatMs ??
+        (config.staleMs > 0 ? Math.max(1_000, Math.floor(config.staleMs / 3)) : 0);
+
       /** Persist a step checkpoint, then let the handler do the side effect. */
       const makeMarkStep = (jobId: string) =>
         Effect.fnUntraced(function*(stepId: string, state: JobStepRow["state"], detail?: string) {
@@ -179,6 +194,10 @@ export class JobRunner extends Context.Service<JobRunner, {
               ...(detail === undefined ? {} : { detail }),
               updatedAt,
             }).where(and(eq(jobSteps.jobId, jobId), eq(jobSteps.stepId, stepId)))
+          );
+          // Refresh the parent job's liveness timestamp whenever a step advances.
+          yield* Effect.promise(() =>
+            db.update(jobs).set({ updatedAt }).where(and(eq(jobs.id, jobId), eq(jobs.status, "running")))
           );
         });
 
@@ -195,9 +214,21 @@ export class JobRunner extends Context.Service<JobRunner, {
         }
         const attempts = Number.parseInt(job.attempts, 10);
         const steps = yield* loadSteps(job.id);
-        const outcome = yield* handler({ job, steps, markStep: makeMarkStep(job.id) }).pipe(
-          Effect.catch((error) => Effect.succeed({ kind: "retry", error: `defect: ${String(error)}` } as Outcome)),
-        );
+        // Keep `jobs.updatedAt` fresh while the handler runs so a concurrent
+        // rolling-deploy replica never reaps a live long-running job (e.g. a
+        // multi-minute Cloudflare deploy) as orphaned.
+        const outcome = yield* Effect.scoped(Effect.gen(function*() {
+          if (heartbeatIntervalMs > 0) {
+            yield* touchJob(job.id).pipe(
+              Effect.catch((error) => Effect.logWarning(`[jobs] heartbeat failed for ${job.id}`, error)),
+              Effect.repeat(Schedule.spaced(heartbeatIntervalMs)),
+              Effect.forkScoped,
+            );
+          }
+          return yield* handler({ job, steps, markStep: makeMarkStep(job.id) }).pipe(
+            Effect.catch((error) => Effect.succeed({ kind: "retry", error: `defect: ${String(error)}` } as Outcome)),
+          );
+        }));
 
         if (outcome.kind === "done") {
           yield* updateJob(job.id, {
@@ -226,10 +257,25 @@ export class JobRunner extends Context.Service<JobRunner, {
         });
       });
 
+      const reapStale = Effect.fnUntraced(function*() {
+        const now = yield* DateTime.now;
+        const staleBefore = new Date(DateTime.toEpochMillis(now) - config.staleMs).toISOString();
+        const updatedAt = DateTime.formatIso(now);
+        const reaped = yield* Effect.promise(() =>
+          db.update(jobs).set({ status: "pending", updatedAt })
+            .where(and(eq(jobs.status, "running"), lt(jobs.updatedAt, staleBefore)))
+            .returning({ id: jobs.id })
+        );
+        if (reaped.length > 0) {
+          yield* Effect.logInfo(`[jobs] reaped ${reaped.length} orphaned running job(s) back to pending`);
+        }
+        return reaped.length;
+      });
+
       const drainOnce = Effect.fnUntraced(function*() {
-        const now = new Date().toISOString();
-        // Claim due jobs by flipping them pending → running (single-instance
-        // control plane; a status transition is the portable claim).
+        const now = yield* nowIso;
+        // Claim due jobs by flipping them pending → running and refreshing
+        // updatedAt so the stale-job reaper measures from claim time, not enqueue time.
         const due = yield* Effect.promise(() =>
           db.select().from(jobs)
             .where(and(eq(jobs.status, "pending"), lte(jobs.nextAttemptAt, now)))
@@ -237,8 +283,9 @@ export class JobRunner extends Context.Service<JobRunner, {
             .limit(50)
         );
         for (const job of due) {
+          const claimedAt = yield* nowIso;
           const claimed = yield* Effect.promise(() =>
-            db.update(jobs).set({ status: "running" })
+            db.update(jobs).set({ status: "running", updatedAt: claimedAt })
               .where(and(eq(jobs.id, job.id), eq(jobs.status, "pending")))
               .returning({ id: jobs.id })
           );
@@ -250,32 +297,26 @@ export class JobRunner extends Context.Service<JobRunner, {
         return due.length;
       });
 
-      return JobRunner.of({ enqueue, get, history, list, drainOnce });
+      return JobRunner.of({ enqueue, get, history, list, drainOnce, reapStale });
     }));
 
   /**
-   * Background fiber: reap orphaned `running` jobs once at boot, then drain on
-   * a fixed interval. The reaper is what makes execution survive a redeploy —
-   * a job whose fiber died with the last process is returned to `pending`.
+   * Background fiber: periodically reap orphaned `running` jobs (whose
+   * heartbeat went silent past `staleMs`) and drain due jobs. Running the
+   * reaper on every poll tick — not just at boot — handles both:
+   * - Rolling deploys where the old task is still actively heartbeating when
+   *   the new task boots (the live job is NOT reaped), and
+   * - Old tasks that die mid-job after the new task has already booted (the
+   *   abandoned job IS reaped once its heartbeat expires).
    */
   static readonly worker = (config: RunnerConfig) =>
     Layer.effectDiscard(Effect.gen(function*() {
       const runner = yield* JobRunner;
-      const { db } = yield* Database;
-
-      // Boot reaper: stale running jobs (fiber died with the previous process)
-      // go back to pending so drainOnce resumes them from their checkpoints.
-      const staleBefore = new Date(Date.now() - config.staleMs).toISOString();
-      const reaped = yield* Effect.promise(() =>
-        db.update(jobs).set({ status: "pending" })
-          .where(and(eq(jobs.status, "running"), lt(jobs.updatedAt, staleBefore)))
-          .returning({ id: jobs.id })
-      );
-      if (reaped.length > 0) {
-        yield* Effect.logInfo(`[jobs] reaped ${reaped.length} orphaned running job(s) back to pending`);
-      }
-
-      yield* runner.drainOnce().pipe(
+      const tick = Effect.gen(function*() {
+        yield* runner.reapStale();
+        yield* runner.drainOnce();
+      });
+      yield* tick.pipe(
         Effect.repeat(Schedule.spaced(config.pollMs)),
         Effect.forkScoped,
       );

@@ -14,24 +14,26 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { eq } from "drizzle-orm";
 import { Database } from "./store/database.ts";
 import { jobs } from "./store/schema.ts";
-import { Handlers, JobRunner, type JobHandler, type Outcome } from "./jobs/index.ts";
+import { Handlers, JobRunner, type JobHandler, type Outcome, type RunnerConfig } from "./jobs/index.ts";
 
 const tempDb = () => mkdtempSync(join(tmpdir(), `vv-jobs-${randomUUID()}-`));
 
-const config = { maxAttempts: 3, retryScheduleMs: [10], pollMs: 10_000, staleMs: 0 };
+const defaultConfig: RunnerConfig = { maxAttempts: 3, retryScheduleMs: [10], pollMs: 10_000, staleMs: 0 };
 
 /** Run `program` against a fresh Database + Handlers + JobRunner stack. */
 const run = <A, E>(
   handlers: Readonly<Record<string, JobHandler>>,
   program: Effect.Effect<A, E, JobRunner | Database>,
+  runnerConfig: RunnerConfig = defaultConfig,
 ) => {
   const dbLayer = Database.pgliteLayer(tempDb());
   const handlersLayer = Layer.succeed(Handlers, Handlers.of({ resolve: handlers }));
-  const runnerLayer = JobRunner.layer(config).pipe(Layer.provide(handlersLayer), Layer.provide(dbLayer));
+  const runnerLayer = JobRunner.layer(runnerConfig).pipe(Layer.provide(handlersLayer), Layer.provide(dbLayer));
   const env = Layer.mergeAll(runnerLayer, dbLayer);
   return Effect.runPromise(Effect.scoped(
     Effect.gen(function*() {
@@ -110,13 +112,55 @@ describe("JobRunner", () => {
       const r = yield* JobRunner;
       const { db } = yield* Database;
       const { jobId } = yield* r.enqueue({ kind: "noop", name: "orphan", payload: {} });
-      // Simulate a job orphaned mid-run, then the boot reaper resetting it to pending.
+      // Simulate a job orphaned mid-run (running with an expired updatedAt).
+      const expired = new Date(Date.now() - 10_000).toISOString();
       yield* Effect.promise(() =>
-        db.update(jobs).set({ status: "pending", nextAttemptAt: new Date(0).toISOString() }).where(eq(jobs.id, jobId))
+        db.update(jobs).set({ status: "running", updatedAt: expired, nextAttemptAt: new Date(0).toISOString() })
+          .where(eq(jobs.id, jobId))
       );
+      const reaped = yield* r.reapStale();
+      expect(reaped).toBe(1);
       yield* r.drainOnce();
       const after = yield* r.get(jobId);
       expect(after?.job.status).toBe("succeeded");
-    }));
+    }), { maxAttempts: 3, retryScheduleMs: [10], pollMs: 10_000, staleMs: 1_000 });
+  });
+
+  it("heartbeats an actively running job so a concurrent reaper never reaps it", async () => {
+    let executions = 0;
+    let reapedWhileRunning = 0;
+    await run({
+      slow_provision: () =>
+        Effect.gen(function*() {
+          executions += 1;
+          yield* Effect.sleep("260 millis");
+          return { kind: "done" } satisfies Outcome;
+        }),
+    }, Effect.gen(function*() {
+      const r = yield* JobRunner;
+      const { db } = yield* Database;
+      const { jobId } = yield* r.enqueue({ kind: "slow_provision", name: "test12", payload: {} });
+      // Age the pending row past staleMs to verify claim refreshes updatedAt too.
+      const old = new Date(Date.now() - 5_000).toISOString();
+      yield* Effect.promise(() =>
+        db.update(jobs).set({ updatedAt: old }).where(eq(jobs.id, jobId))
+      );
+
+      // Start draining in the background, and repeatedly run reapStale() + drainOnce()
+      // (simulating a second ECS task during a rolling deploy) while the job runs
+      // longer than staleMs (120ms).
+      const fiber = yield* Effect.forkChild(r.drainOnce());
+      for (let i = 0; i < 4; i++) {
+        yield* Effect.sleep("60 millis");
+        reapedWhileRunning += yield* r.reapStale();
+        yield* r.drainOnce();
+      }
+      yield* Fiber.await(fiber);
+
+      const after = yield* r.get(jobId);
+      expect(reapedWhileRunning).toBe(0);
+      expect(executions).toBe(1);
+      expect(after?.job.status).toBe("succeeded");
+    }), { maxAttempts: 3, retryScheduleMs: [10], pollMs: 10_000, staleMs: 120, heartbeatMs: 30 });
   });
 });
