@@ -1,3 +1,4 @@
+import { Auth, CurrentActor } from "@vibevarium/auth";
 import { McpSchema, McpServer } from "effect/ai";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -6,6 +7,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { Acl } from "../acl/index.ts";
 import { Directory, type DirectoryTool } from "../discovery/directory.ts";
 import { Registry } from "../registry/index.ts";
 import { toolFields } from "../tool-descriptor.ts";
@@ -52,6 +54,54 @@ const callerHeaders = Effect.map(
   }),
 );
 
+type CallerAccess =
+  | { readonly _tag: "unrestricted" }
+  | { readonly _tag: "denied" }
+  | { readonly _tag: "actor"; readonly sub: string };
+
+/**
+ * Resolve the caller's identity for MCP tool visibility / directory queries.
+ * Because `/mcp` forwards over HTTP to `/__mcp-internal`, `CurrentActor` is not
+ * propagated across the hop — we verify the forwarded Bearer token via `Auth`
+ * when auth is enabled (never trusting an unverified header).
+ */
+export const resolveCallerAccess = (
+  authOption: Option.Option<Context.Service.Shape<typeof Auth>>,
+): Effect.Effect<CallerAccess> =>
+  Effect.gen(function*() {
+    const actor = yield* Effect.serviceOption(CurrentActor);
+    if (Option.isSome(actor)) {
+      return { _tag: "actor", sub: actor.value.sub } as const;
+    }
+    if (Option.isNone(authOption) || authOption.value.issuer === "auth-disabled") {
+      return { _tag: "unrestricted" } as const;
+    }
+    const headers = yield* callerHeaders;
+    const match = headers.authorization?.match(/^Bearer\s+(\S+)$/i);
+    if (!match) {
+      return { _tag: "denied" } as const;
+    }
+    const verified = yield* authOption.value.verify(match[1]).pipe(Effect.option);
+    return Option.match(verified, {
+      onNone: () => ({ _tag: "denied" }) as const,
+      onSome: (verifiedActor) => ({ _tag: "actor", sub: verifiedActor.sub }) as const,
+    });
+  });
+
+export const canCallerAccessApp = (
+  aclOption: Option.Option<Context.Service.Shape<typeof Acl>>,
+  access: CallerAccess,
+  appName: string,
+): Effect.Effect<boolean> => {
+  if (Option.isNone(aclOption) || access._tag === "unrestricted") {
+    return Effect.succeed(true);
+  }
+  if (access._tag === "denied") {
+    return Effect.succeed(false);
+  }
+  return aclOption.value.canAccess(appName, access.sub);
+};
+
 export const syncGatewayTools = Effect.gen(function*() {
   const server = yield* McpServer.McpServer;
   const directory = yield* Directory;
@@ -76,6 +126,8 @@ export const registerDirectoryTools = Effect.gen(function*() {
   const server = yield* McpServer.McpServer;
   const registry = yield* Registry;
   const directory = yield* Directory;
+  const authOption = yield* Effect.serviceOption(Auth);
+  const aclOption = yield* Effect.serviceOption(Acl);
 
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -85,7 +137,13 @@ export const registerDirectoryTools = Effect.gen(function*() {
       outputSchema: { type: "object" },
     }),
     annotations: Context.empty(),
-    handle: () => Effect.map(registry.list(), (apps) => jsonResult({ apps })),
+    handle: () =>
+      Effect.gen(function*() {
+        const access = yield* resolveCallerAccess(authOption);
+        const allApps = yield* registry.list();
+        const apps = yield* Effect.filter(allApps, (app) => canCallerAccessApp(aclOption, access, app.name));
+        return jsonResult({ apps });
+      }),
   });
 
   yield* server.addTool({
@@ -106,7 +164,9 @@ export const registerDirectoryTools = Effect.gen(function*() {
         const { query } = yield* Schema.decodeUnknownEffect(Schema.Struct({ query: Schema.String }))(payload).pipe(
           Effect.mapError(invalidArguments),
         );
-        const tools = yield* directory.search(query);
+        const access = yield* resolveCallerAccess(authOption);
+        const allTools = yield* directory.search(query);
+        const tools = yield* Effect.filter(allTools, (tool) => canCallerAccessApp(aclOption, access, tool.appName));
         return jsonResult({
           tools: tools.map((tool) => ({
             app: tool.appName,
@@ -120,14 +180,21 @@ export const registerDirectoryTools = Effect.gen(function*() {
   });
 });
 
-/** addTool has no removal API: visibility makes the current directory rows authoritative on every list/call. */
+/** addTool has no removal API: visibility makes the current directory rows + per-user ACLs authoritative on every list/call. */
 export const directoryVisibility = McpServer.visibility(
   Effect.gen(function*() {
     const directory = yield* Directory;
+    const authOption = yield* Effect.serviceOption(Auth);
+    const aclOption = yield* Effect.serviceOption(Acl);
     return ({ target }: McpServer.MiddlewareOptions) =>
       directoryToolNames.has(target) || target.startsWith(CONTROL_TOOL_PREFIX)
         ? Effect.succeed(true)
-        : directory.contains(target);
+        : Effect.gen(function*() {
+            const found = yield* directory.find(target);
+            if (Option.isNone(found)) return false;
+            const access = yield* resolveCallerAccess(authOption);
+            return yield* canCallerAccessApp(aclOption, access, found.value.appName);
+          });
   }),
   { global: true },
 );

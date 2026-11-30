@@ -9,10 +9,11 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Schema from "effect/Schema";
-import { authFile, readJsonFile, writeJsonFile } from "./config.ts";
+import { authFile, directoryFile, readJsonFile, writeJsonFile } from "./config.ts";
 
 // ---------------------------------------------------------------------------
 // OIDC client configuration (Casdoor). The CLI is a native/public application:
@@ -40,7 +41,7 @@ const CachedSession = Schema.Struct({
   idToken: Schema.optional(Schema.String),
 });
 
-type CachedSession = typeof CachedSession.Type;
+export type CachedSession = typeof CachedSession.Type;
 
 const userError = (message: string, cause: unknown = message) =>
   new CliError.UserError({ cause, userMessage: message });
@@ -293,6 +294,9 @@ export const requireSession = Effect.tryPromise({
     userError(cause instanceof Error ? cause.message : "SSO session unavailable; run platform login.", cause),
 });
 
+/** Non-failing session lookup for startup discovery (returns None when logged out). */
+export const trySession: Effect.Effect<Option.Option<CachedSession>> = requireSession.pipe(Effect.option);
+
 /** Runs once per toCli invocation, so token cache updates need no CLI restart. */
 export const ssoHeaders = Effect.map(requireSession, (session) => ({
   Authorization: `${session.tokenType} ${session.accessToken}`,
@@ -412,7 +416,10 @@ export const logout = Command.make("logout", {}, () =>
       }).pipe(Effect.ignore);
     }
     yield* Effect.tryPromise({
-      try: () => rm(authFile, { force: true }),
+      try: async () => {
+        await rm(authFile, { force: true });
+        await rm(directoryFile, { force: true });
+      },
       catch: (cause) => userError(`Logout failed: ${String(cause)}`, cause),
     });
     yield* Console.log("Logged out; cached SSO token removed.");
