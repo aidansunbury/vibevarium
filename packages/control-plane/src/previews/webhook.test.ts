@@ -16,11 +16,11 @@ const signGitHub = (secret: string, body: string): string =>
   `sha256=${createHmac("sha256", secret).update(body, "utf8").digest("hex")}`;
 
 describe("opt-in automatic PR preview deploys", () => {
-  const originalSecret = process.env.GITHUB_WEBHOOK_SECRET;
+  const originalSecret = process.env.GITHUB_PREVIEW_WEBHOOK_SECRET;
 
   afterEach(() => {
-    if (originalSecret === undefined) delete process.env.GITHUB_WEBHOOK_SECRET;
-    else process.env.GITHUB_WEBHOOK_SECRET = originalSecret;
+    if (originalSecret === undefined) delete process.env.GITHUB_PREVIEW_WEBHOOK_SECRET;
+    else process.env.GITHUB_PREVIEW_WEBHOOK_SECRET = originalSecret;
   });
 
   it("builds DNS-label-safe preview names within 63 characters", () => {
@@ -31,8 +31,8 @@ describe("opt-in automatic PR preview deploys", () => {
     expect(preview).toMatch(/^[a-z0-9][a-z0-9-]*-pr-12345$/);
   });
 
-  it("returns 503 when GITHUB_WEBHOOK_SECRET is not configured (webhook is optional)", async () => {
-    delete process.env.GITHUB_WEBHOOK_SECRET;
+  it("returns 503 when GITHUB_PREVIEW_WEBHOOK_SECRET is not configured (webhook is optional)", async () => {
+    delete process.env.GITHUB_PREVIEW_WEBHOOK_SECRET;
     const scope = await Effect.runPromise(Scope.make());
     try {
       const cp = await Effect.runPromise(
@@ -58,7 +58,7 @@ describe("opt-in automatic PR preview deploys", () => {
   });
 
   it("respects per-app autoPreviewDeploys toggle and enqueues deploy/teardown jobs on PR webhooks", async () => {
-    process.env.GITHUB_WEBHOOK_SECRET = SECRET;
+    process.env.GITHUB_PREVIEW_WEBHOOK_SECRET = SECRET;
     const scope = await Effect.runPromise(Scope.make());
     try {
       const cp = await Effect.runPromise(

@@ -4,9 +4,10 @@
  * - `GET /apps/:name/settings` / `PATCH /apps/:name/settings`: per-app settings
  *   stored in `registry_apps.settings` JSONB (e.g. `autoPreviewDeploys: true`).
  *   Opt-in per app (defaults to `false`).
- * - `POST /webhooks/github`: optional GitHub App webhook ingress verified with
- *   `GITHUB_WEBHOOK_SECRET` (HMAC-SHA256 `x-hub-signature-256`). If the secret
- *   is unset, returns 503 `webhook_not_configured` — configuring the webhook is
+ * - `POST /webhooks/github`: optional GitHub webhook ingress verified with
+ *   `GITHUB_PREVIEW_WEBHOOK_SECRET` (HMAC-SHA256 `x-hub-signature-256`). Kept
+ *   separate from `/events/*` fan-out secrets (`GITHUB_WEBHOOK_SECRET`). If
+ *   unset, returns 503 `webhook_not_configured` — configuring the webhook is
  *   never required for the control plane to run.
  *
  * Security model: individual app repos never receive Cloudflare or Casdoor
@@ -35,7 +36,7 @@ type Gated = <E, R>(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, any>;
 
-const WEBHOOK_SECRET_REF = "GITHUB_WEBHOOK_SECRET";
+const WEBHOOK_SECRET_REF = "GITHUB_PREVIEW_WEBHOOK_SECRET";
 
 const AppSettingsPatch = Schema.Struct({
   autoPreviewDeploys: Schema.optional(Schema.Boolean),
@@ -177,8 +178,8 @@ export const previewWebhookRoutes = (gated: Gated) =>
         })),
       );
 
-      // Public webhook ingress — authenticated via GITHUB_WEBHOOK_SECRET HMAC.
-      // Optional: if GITHUB_WEBHOOK_SECRET is unset, returns 503 without affecting
+      // Public webhook ingress — authenticated via GITHUB_PREVIEW_WEBHOOK_SECRET HMAC.
+      // Optional: if GITHUB_PREVIEW_WEBHOOK_SECRET is unset, returns 503 without affecting
       // the rest of the control plane.
       yield* router.add(
         "POST",
