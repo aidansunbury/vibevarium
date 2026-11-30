@@ -164,6 +164,22 @@ describe("opt-in automatic PR preview deploys", () => {
       expect(deployJson.previewName).toBe("demo-app-pr-7");
       expect(deployJson.jobId.length).toBeGreaterThan(0);
 
+      // GET /previews immediately surfaces the in-flight preview job (status: "deploying").
+      const previewsWhileDeploying = await fetch(`${cp.url}/previews?app=demo-app`);
+      expect(previewsWhileDeploying.status).toBe(200);
+      const previewsDeployingJson = await previewsWhileDeploying.json() as {
+        previews: Array<{ name: string; previewOf: string; previewPr: string | null; status: string; jobId?: string }>;
+      };
+      expect(previewsDeployingJson.previews).toEqual([
+        expect.objectContaining({
+          name: "demo-app-pr-7",
+          previewOf: "demo-app",
+          previewPr: "7",
+          status: "deploying",
+          jobId: deployJson.jobId,
+        }),
+      ]);
+
       // PR closed → enqueues teardown_preview job.
       const closedBody = JSON.stringify({
         action: "closed",

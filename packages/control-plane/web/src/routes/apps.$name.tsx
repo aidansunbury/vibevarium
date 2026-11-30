@@ -66,6 +66,28 @@ function AppDetailPage() {
     queryKey: ["previews", name] as const,
     queryFn: () => api.previews(),
     select: (data) => data.previews.filter((preview) => preview.previewOf === name),
+    refetchInterval: (query) => {
+      const list = query.state.data?.previews.filter((preview) => preview.previewOf === name) ?? [];
+      return list.some((preview) => preview.status === "deploying" || preview.status === "tearing_down")
+        ? 3_000
+        : false;
+    },
+  });
+  const appSettings = useQuery({
+    queryKey: ["appSettings", name] as const,
+    queryFn: () => api.appSettings(name),
+  });
+  const updateAppSettings = useMutation({
+    mutationFn: (autoPreviewDeploys: boolean) => api.updateAppSettings(name, { autoPreviewDeploys }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["appSettings", name], updated);
+      toast.success(
+        updated.settings.autoPreviewDeploys
+          ? "Automatic PR preview deploys enabled"
+          : "Automatic PR preview deploys disabled",
+      );
+    },
+    onError: (error) => toast.error(message(error)),
   });
   const history = useQuery({
     queryKey: ["history", name] as const,
@@ -265,6 +287,24 @@ function AppDetailPage() {
 
               {section === "previews" && (
                 <>
+                  <div className="flex items-center justify-between gap-4 rounded-md border px-3 py-2.5 text-sm">
+                    <div>
+                      <div className="font-medium">Automatic PR preview deploys</div>
+                      <div className="text-xs text-muted-foreground">
+                        Automatically deploy a preview when a non-draft PR opens or updates, and tear it down on close.
+                      </div>
+                    </div>
+                    <Button
+                      variant={appSettings.data?.settings.autoPreviewDeploys ? "default" : "outline"}
+                      size="sm"
+                      disabled={appSettings.isPending || updateAppSettings.isPending}
+                      onClick={() =>
+                        updateAppSettings.mutate(!(appSettings.data?.settings.autoPreviewDeploys ?? false))
+                      }
+                    >
+                      {appSettings.data?.settings.autoPreviewDeploys ? "Enabled" : "Disabled"}
+                    </Button>
+                  </div>
                   <NewPreviewForm
                     isPending={createPreview.isPending}
                     onSubmit={(pr) => createPreview.mutate(pr)}
@@ -279,27 +319,48 @@ function AppDetailPage() {
                   ) : (
                     <ul className="flex flex-col gap-2">
                       {previews.data?.map((preview) => {
-                        const previewSiteUrl = preview.url.replace(/\/mcp\/?$/, "");
+                        const previewSiteUrl = preview.url?.replace(/\/mcp\/?$/, "") ?? null;
+                        const inFlight = preview.status === "deploying" || preview.status === "tearing_down";
                         return (
                           <li
                             key={preview.name}
-                            className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
+                            className="flex flex-col gap-1 rounded-md border px-3 py-2 text-sm"
                           >
-                            <span className="flex items-center gap-2">
-                              <Badge variant={statusVariant(preview.status)}>{preview.status}</Badge>
-                              <span className="font-medium">{preview.name}</span>
-                              {preview.previewPr !== null && (
-                                <span className="text-muted-foreground">PR #{preview.previewPr}</span>
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="flex items-center gap-2">
+                                {inFlight ? (
+                                  <Badge variant="secondary">
+                                    <Loader2Icon className="size-3 animate-spin" />{" "}
+                                    {preview.status === "tearing_down" ? "tearing down" : "deploying"}
+                                  </Badge>
+                                ) : preview.status === "failed" ? (
+                                  <Badge variant="destructive">failed</Badge>
+                                ) : (
+                                  <Badge variant={statusVariant(preview.status)}>{preview.status}</Badge>
+                                )}
+                                <span className="font-medium">{preview.name}</span>
+                                {preview.previewPr !== null && (
+                                  <span className="text-muted-foreground">PR #{preview.previewPr}</span>
+                                )}
+                              </span>
+                              {previewSiteUrl !== null ? (
+                                <a
+                                  className="text-xs text-muted-foreground underline-offset-4 hover:underline"
+                                  href={previewSiteUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  {previewSiteUrl}
+                                </a>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">
+                                  {inFlight ? "Provisioning…" : "Not deployed"}
+                                </span>
                               )}
-                            </span>
-                            <a
-                              className="text-xs text-muted-foreground underline-offset-4 hover:underline"
-                              href={previewSiteUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {previewSiteUrl}
-                            </a>
+                            </div>
+                            {preview.status === "failed" && preview.error && (
+                              <p className="text-xs text-destructive">{preview.error}</p>
+                            )}
                           </li>
                         );
                       })}
