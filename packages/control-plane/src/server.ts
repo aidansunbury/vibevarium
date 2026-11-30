@@ -39,7 +39,13 @@ import { Database } from "./store/database.ts";
 import { PlatformConfigService } from "./config/index.ts";
 import { Provisioning } from "./provisioning/index.ts";
 import { Handlers, JobRunner } from "./jobs/index.ts";
-import { deliverWebhookHandler, provisionHandler } from "./jobs/handlers.ts";
+import {
+  deliverWebhookHandler,
+  deployPreviewHandler,
+  provisionHandler,
+  teardownPreviewHandler,
+} from "./jobs/handlers.ts";
+import { previewWebhookRoutes } from "./previews/webhook.ts";
 import { Events } from "./events/service.ts";
 import { connectionsConfig as defaultConnectionsConfig } from "./config/connections.config.ts";
 import { ConnectionsConfigService, validateConnectionsConfig, type ConnectionsConfig } from "./config/connections-schema.ts";
@@ -362,7 +368,19 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const handlersLayer = Layer.unwrap(Effect.gen(function*() {
     const provision = yield* provisionHandler;
     const deliverWebhook = yield* deliverWebhookHandler;
-    return Layer.succeed(Handlers, Handlers.of({ resolve: { provision, deliver_webhook: deliverWebhook } }));
+    const deployPreview = yield* deployPreviewHandler;
+    const teardownPreview = yield* teardownPreviewHandler;
+    return Layer.succeed(
+      Handlers,
+      Handlers.of({
+        resolve: {
+          provision,
+          deliver_webhook: deliverWebhook,
+          deploy_preview: deployPreview,
+          teardown_preview: teardownPreview,
+        },
+      }),
+    );
   })).pipe(
     Layer.provide(scaffoldLayer),
     Layer.provide(databaseLayer),
@@ -410,6 +428,11 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     ),
     operationalRoutes({ authEnabled, guiAuthEnabled, githubOrg: options.scaffold?.github?.org }).pipe(
       Layer.provide(aclLayer),
+    ),
+    previewWebhookRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
+      Layer.provide(aclLayer),
+      Layer.provide(secretsLayer),
+      Layer.provide(jobRunnerLayer),
     ),
     eventsRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
       Layer.provide(eventsLayer),

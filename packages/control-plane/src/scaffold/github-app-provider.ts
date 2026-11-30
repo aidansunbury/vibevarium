@@ -1,10 +1,14 @@
 import { createAppAuth } from "@octokit/auth-app";
 import { Octokit } from "octokit";
 import * as Layer from "effect/Layer";
+import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { attempt, ScaffoldError } from "./errors.ts";
 import { GitProvider, type GitProviderShape } from "./git-provider.ts";
+
+const execFileAsync = promisify(execFile);
 
 export interface GitHubAppProviderOptions {
   readonly appId: string;
@@ -130,6 +134,29 @@ export const GitHubAppProvider = {
           }
           return { name, directory, repoUrl: created.data.html_url };
         }),
+        checkoutRef: (repoName, targetName, ref) => attempt(async () => {
+          const directory = join(options.appsRoot, targetName);
+          const tarballPath = join(options.appsRoot, `.${targetName}.tar.gz`);
+          const response = await octokit.rest.repos.downloadTarballArchive({
+            owner: options.org,
+            repo: repoName,
+            ref,
+          }).catch((cause) => {
+            throw asError(cause, 502);
+          });
+          await rm(directory, { recursive: true, force: true });
+          await mkdir(directory, { recursive: true });
+          try {
+            const bytes = response.data instanceof ArrayBuffer
+              ? Buffer.from(response.data)
+              : Buffer.from(response.data as Uint8Array);
+            await writeFile(tarballPath, bytes);
+            await execFileAsync("tar", ["-xzf", tarballPath, "-C", directory, "--strip-components=1"]);
+          } finally {
+            await rm(tarballPath, { force: true }).catch(() => {});
+          }
+          return { name: targetName, directory, repoUrl: `https://github.com/${options.org}/${repoName}` };
+        }, 502),
         deleteRepo: (name) => attempt(async () => {
           await octokit.rest.repos.delete({ owner: options.org, repo: name }).catch(
             (cause: { status?: number }) => {

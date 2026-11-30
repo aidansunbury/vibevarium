@@ -3,6 +3,11 @@ import type * as McpSchema from "effect/ai/McpSchema";
 
 export type AppStatus = "unknown" | "up" | "down";
 
+export interface AppSettings {
+  /** Opt-in automatic PR preview deploys via GitHub webhook (default false). */
+  readonly autoPreviewDeploys?: boolean;
+}
+
 export const apps = pgTable("registry_apps", {
   name: text("name").primaryKey(),
   url: text("url").notNull(),
@@ -19,6 +24,8 @@ export const apps = pgTable("registry_apps", {
   previewPr: text("preview_pr"),
   /** Source repository URL (set at scaffold time). */
   repoUrl: text("repo_url"),
+  /** Per-app configurable settings (e.g. opt-in auto preview deploys). */
+  settings: jsonb("settings").$type<AppSettings>().notNull().default({}),
 });
 
 export const appOidcRegistrations = pgTable("app_oidc_registrations", {

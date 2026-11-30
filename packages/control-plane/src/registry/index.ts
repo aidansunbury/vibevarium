@@ -6,7 +6,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Database } from "../store/database.ts";
-import { appOidcRegistrations, apps, connectionGrants, integrationGrants, type AppRow, type AppStatus } from "../store/schema.ts";
+import {
+  appOidcRegistrations,
+  apps,
+  connectionGrants,
+  integrationGrants,
+  type AppRow,
+  type AppSettings,
+  type AppStatus,
+} from "../store/schema.ts";
 import { isReservedAppName, RESERVED_APP_NAME } from "../reserved.ts";
 
 export type AppRegistration = AppRow;
@@ -45,6 +53,7 @@ export class Registry extends Context.Service<Registry, {
   readonly markUp: (name: string, seenAt: string) => Effect.Effect<void>;
   readonly markDown: (name: string, error: string) => Effect.Effect<void>;
   readonly setStatus: (name: string, status: AppStatus) => Effect.Effect<void>;
+  readonly updateSettings: (name: string, patch: Partial<AppSettings>) => Effect.Effect<Option.Option<AppRegistration>>;
 }>()("@vibevarium/control-plane/registry/Registry") {
   static readonly layer = Layer.effect(Registry)(Effect.gen(function*() {
     const { db } = yield* Database;
@@ -130,6 +139,29 @@ export class Registry extends Context.Service<Registry, {
       yield* Effect.promise(() => db.update(apps).set({ status }).where(eq(apps.name, name)));
     });
 
-    return Registry.of({ register, appForM2mClient, clearM2mClient, oidcRegistrationToken, list, get, remove, markUp, markDown, setStatus });
+    const updateSettings = Effect.fnUntraced(function*(name: string, patch: Partial<AppSettings>) {
+      const rows = yield* Effect.promise(() => db.select().from(apps).where(eq(apps.name, name)).limit(1));
+      const existing = rows[0];
+      if (existing === undefined) return Option.none<AppRegistration>();
+      const next: AppSettings = { ...(existing.settings ?? {}), ...patch };
+      const [updated] = yield* Effect.promise(() =>
+        db.update(apps).set({ settings: next }).where(eq(apps.name, name)).returning()
+      );
+      return Option.fromUndefinedOr(updated);
+    });
+
+    return Registry.of({
+      register,
+      appForM2mClient,
+      clearM2mClient,
+      oidcRegistrationToken,
+      list,
+      get,
+      remove,
+      markUp,
+      markDown,
+      setStatus,
+      updateSettings,
+    });
   }));
 }
