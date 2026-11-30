@@ -47,6 +47,8 @@ import {
   teardownPreviewHandler,
 } from "./jobs/handlers.ts";
 import { previewWebhookRoutes } from "./previews/webhook.ts";
+import { deployRoutes } from "./deploys/routes.ts";
+import { DEFAULT_ALLOWED_WORKFLOW_REF, type GitHubOidcConfig } from "./deploys/github-oidc.ts";
 import { Events } from "./events/service.ts";
 import { connectionsConfig as defaultConnectionsConfig } from "./config/connections.config.ts";
 import { ConnectionsConfigService, validateConnectionsConfig, type ConnectionsConfig } from "./config/connections-schema.ts";
@@ -73,6 +75,7 @@ export interface ControlPlaneOptions {
     readonly resource: string;
     readonly scope: string;
   } | undefined;
+  readonly githubOidc?: GitHubOidcConfig | undefined;
   readonly scaffold?: ScaffoldOptions | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   /**
@@ -334,7 +337,12 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       .map((part) => part.trim())
       .filter((part) => part.length > 0),
   }).pipe(Layer.provide(databaseLayer));
-  const scaffoldLayer = Scaffold.layer(options.scaffold).pipe(Layer.provide(Layer.merge(aclLayer, secretsLayer)));
+  const deployWorkflowRef = options.githubOidc?.allowedWorkflowRef ?? process.env.GITHUB_DEPLOY_WORKFLOW_REF ?? DEFAULT_ALLOWED_WORKFLOW_REF;
+  const deployAudience = (options.githubOidc?.audience || options.baseUrl || "https://api.vibevarium.com").replace(/\/+$/, "");
+  const scaffoldLayer = Scaffold.layer({
+    ...options.scaffold,
+    githubActions: { workflowRef: deployWorkflowRef, audience: deployAudience },
+  }).pipe(Layer.provide(Layer.mergeAll(aclLayer, secretsLayer, databaseLayer)));
   // Per-app secrets → the app's own Worker secrets (Cloudflare). Built only
   // when the Cloudflare target is configured; the CF API token resolves via
   // the SecretsProvider (CLOUDFLARE_API_TOKEN). Absent otherwise — the routes
@@ -433,9 +441,28 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(aclLayer),
     ),
     previewWebhookRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
+      Layer.provide(databaseLayer),
       Layer.provide(aclLayer),
       Layer.provide(secretsLayer),
       Layer.provide(jobRunnerLayer),
+    ),
+    deployRoutes({
+      oidc: options.githubOidc ?? {
+        audience: deployAudience,
+        repositoryOwner: options.scaffold?.github?.org ?? process.env.GITHUB_ORG ?? "terrarium-sandbox",
+        allowedWorkflowRef: deployWorkflowRef,
+      },
+      cloudflare: options.scaffold?.cloudflare === undefined
+        ? undefined
+        : {
+          accountId: options.scaffold.cloudflare.accountId,
+          domain: options.scaffold.cloudflare.domain,
+          zoneId: options.scaffold.cloudflare.zoneId,
+        },
+      casdoor: options.scaffold?.casdoor,
+    }).pipe(
+      Layer.provide(databaseLayer),
+      Layer.provide(secretsLayer),
     ),
     eventsRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
       Layer.provide(eventsLayer),

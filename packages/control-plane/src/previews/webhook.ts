@@ -15,6 +15,9 @@
  * HMAC signature, checks the app's opt-in `autoPreviewDeploys` setting, and
  * enforces that repo `<app>` can only deploy/teardown `<app>-pr-<n>`.
  */
+import { eq } from "drizzle-orm";
+import { Database } from "../store/database.ts";
+import { appDeployState } from "../store/schema.ts";
 import { CurrentActor } from "@vibevarium/auth";
 import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -144,6 +147,10 @@ export const previewWebhookRoutes = (gated: Gated) =>
       const acl = yield* Acl;
       const secrets = yield* SecretsProvider;
       const runner = yield* JobRunner;
+      const { db } = yield* Database;
+      const usesGitHubActions = (name: string) => Effect.promise(async () =>
+        (await db.select({ app: appDeployState.app }).from(appDeployState).where(eq(appDeployState.app, name))).length > 0
+      );
 
       yield* router.add(
         "GET",
@@ -269,6 +276,9 @@ export const previewWebhookRoutes = (gated: Gated) =>
               return yield* HttpServerResponse.json({ ok: true, ignored: "unknown_app" });
             }
             const app = found.value;
+            if (yield* usesGitHubActions(app.name)) {
+              return yield* HttpServerResponse.json({ ok: true, ignored: "github_actions_managed" });
+            }
             // Push auto-deploys are ON by default; only skip when explicitly disabled.
             if (app.settings?.autoPushDeploys === false) {
               return yield* HttpServerResponse.json({ ok: true, ignored: "auto_push_deploys_disabled" });
@@ -319,6 +329,9 @@ export const previewWebhookRoutes = (gated: Gated) =>
           }
 
           const app = found.value;
+          if (yield* usesGitHubActions(app.name)) {
+            return yield* HttpServerResponse.json({ ok: true, ignored: "github_actions_managed" });
+          }
           if (app.settings?.autoPreviewDeploys !== true) {
             return yield* HttpServerResponse.json({ ok: true, ignored: "auto_preview_deploys_disabled" });
           }

@@ -34,6 +34,52 @@ an account-scoped Cloudflare credential allowed to create API tokens. It uses
 the current `gh` login to write the repository variables and the
 `CLOUDFLARE_API_TOKEN` Actions secret.
 
+## GitHub Actions deploys for new app repositories
+
+The scaffold installs a small caller workflow in new GitHub-backed Cloudflare
+apps after the credential setup below. Initial provisioning creates the app's
+Casdoor clients and bootstraps its Worker and state. Subsequent pushes to
+`main` deploy in GitHub Actions. Enable automatic previews in the app settings
+to deploy non-draft, same-repository PRs against `main`. Closing a PR tears down
+its preview even if automatic previews were disabled after creation.
+
+GitHub issues the OIDC JWT automatically through the caller workflow's
+`id-token: write` permission. Enable Actions for the app organization, allow the
+reusable workflow and its setup actions if the organization restricts Actions,
+and grant the provisioning GitHub App **Workflows: write** on the installation
+so it can commit the caller. The control plane verifies GitHub's signature,
+the audience, the app organization and repository, and the exact reusable
+workflow ref. The default is
+`aidansunbury/vibevarium/.github/workflows/deploy-app.yml@refs/heads/main`.
+The app flow uses the control plane as its OIDC relying party and requires no
+AWS IAM or Casdoor identity-provider setup.
+
+Add these to the control plane's Secrets Manager prefix, or supply them as
+environment variables in a self-hosted installation:
+
+- `GITHUB_DEPLOY_CLOUDFLARE_MINTER_TOKEN` is a separate account token authorized
+  to create and revoke short-lived Cloudflare API tokens.
+- `GITHUB_DEPLOY_CLOUDFLARE_POLICIES` is the Cloudflare token API's JSON
+  `policies` array for the target account and zone. Use only the permission
+  groups Alchemy needs for Workers, D1, the app hostname, and R2 when enabled.
+  The runner policy should exclude token administration.
+- `SESSION_ENCRYPTION_KEY` encrypts per-app Casdoor secrets and Alchemy state
+  snapshots in Postgres. Each runner restores the target's snapshot, and the
+  control plane retains updated state after the run. App runners need no
+  direct access to the database or its encryption key.
+
+Cloudflare deployment permissions can cover multiple Workers in an account.
+Enable the token broker only for repositories whose code you trust with the
+configured policy. A reusable workflow and a short expiry do not isolate
+Cloudflare resources from the code that runs in that workflow. Casdoor
+provisioning credentials stay on the control plane. Each deploy gets the
+target's own OIDC and M2M credentials.
+
+The credential setup applies to newly provisioned apps. Existing apps keep
+their webhook deploy path. GitHub Actions logs are linked from Deploy History
+and Previews once a run starts its deploy. Builds that fail before then are
+visible in GitHub Actions.
+
 ## Durable GUI session rollout
 
 Provision the stable session key **before** deploying an auth layer that requires it.

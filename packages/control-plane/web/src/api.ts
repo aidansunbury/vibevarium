@@ -107,6 +107,7 @@ export const PreviewRow = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   status: Schema.Literals(["deploying", "tearing_down", "failed", "unknown", "up", "down"]),
   jobId: Schema.optional(Schema.String),
+  runUrl: Schema.optional(Schema.String),
   error: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type PreviewRow = typeof PreviewRow.Type;

@@ -35,6 +35,20 @@ export const appOidcRegistrations = pgTable("app_oidc_registrations", {
   accessToken: text("access_token").notNull(),
 });
 
+/**
+ * Per-app encrypted deploy state for stateless GitHub Actions runners:
+ * - OIDC/M2M client secrets (re-passed on redeploys so Worker bindings stay intact)
+ * - `.alchemy/state/` snapshot (so stateless runners update existing Workers/D1)
+ */
+export const appDeployState = pgTable("app_deploy_state", {
+  app: text("app").primaryKey().references(() => apps.name, { onDelete: "cascade" }),
+  oidcClientSecretEncrypted: text("oidc_client_secret_encrypted"),
+  m2mClientSecretEncrypted: text("m2m_client_secret_encrypted"),
+  alchemyStateEncrypted: text("alchemy_state_encrypted"),
+  r2Enabled: boolean("r2_enabled").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+});
+
 export const directoryTools = pgTable(
   "directory_tools",
   {

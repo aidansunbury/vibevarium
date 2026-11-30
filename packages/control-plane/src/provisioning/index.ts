@@ -119,6 +119,7 @@ export class Provisioning extends Context.Service<Provisioning, {
     readonly url: string | null;
     readonly status: "deploying" | "tearing_down" | "failed" | "unknown" | "up" | "down";
     readonly jobId?: string;
+    readonly runUrl?: string;
     readonly error?: string | null;
   }>>;
 }>()("@vibevarium/control-plane/provisioning/Provisioning") {
@@ -238,6 +239,7 @@ export class Provisioning extends Context.Service<Provisioning, {
           readonly url: string | null;
           readonly status: "deploying" | "tearing_down" | "failed" | "unknown" | "up" | "down";
           readonly jobId?: string;
+          readonly runUrl?: string;
           readonly error?: string | null;
         }>();
         for (const row of rows) {
@@ -280,6 +282,7 @@ export class Provisioning extends Context.Service<Provisioning, {
               : null;
 
           const existing = byName.get(previewName);
+          const runLink = typeof payload.runUrl === "string" ? { runUrl: payload.runUrl } : {};
           if (job.status === "pending" || job.status === "running") {
             byName.set(previewName, {
               name: previewName,
@@ -288,17 +291,21 @@ export class Provisioning extends Context.Service<Provisioning, {
               url: existing?.url ?? null,
               status: job.kind === "teardown_preview" ? "tearing_down" : "deploying",
               jobId: job.id,
+              ...runLink,
             });
-          } else if ((job.status === "failed" || job.status === "dead") && existing === undefined) {
+          } else if (job.status === "failed" || job.status === "dead") {
             byName.set(previewName, {
               name: previewName,
               previewOf,
               previewPr,
-              url: null,
+              url: existing?.url ?? null,
               status: "failed",
               jobId: job.id,
               error: job.error,
+              ...runLink,
             });
+          } else if (existing !== undefined) {
+            byName.set(previewName, { ...existing, ...runLink });
           }
         }
 

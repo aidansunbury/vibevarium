@@ -12,6 +12,9 @@ import { McpServer } from "effect/ai";
 import { mkdir, symlink } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readAlchemyState, restoreAlchemyState } from "../deploys/local-state.ts";
+import { makeDeployStateStore } from "../deploys/state-store.ts";
+import { Database } from "../store/database.ts";
 import { Acl } from "../acl/index.ts";
 import { Directory, Discovery, type DirectoryTool } from "../discovery/index.ts";
 import { AppProxy } from "../gateway/proxy.ts";
@@ -74,6 +77,7 @@ export interface ScaffoldOptions {
     /** The platform audience every app also accepts (Option B′). */
     readonly platformAudience: string;
   } | undefined;
+  readonly githubActions?: { readonly workflowRef: string; readonly audience: string };
   readonly github?: {
     readonly appId: string;
     /** Path to a PEM file on disk (env mode). */
@@ -238,6 +242,14 @@ export class Scaffold extends Context.Service<Scaffold, {
       const mcpServer = yield* McpServer.McpServer;
       const git = yield* GitProvider;
       const secrets = yield* SecretsProvider;
+      const databaseOpt = yield* Effect.serviceOption(Database);
+      const deployEncKey = yield* secrets.resolve("SESSION_ENCRYPTION_KEY").pipe(
+        Effect.flatMap((key) => Option.isSome(key) ? Effect.succeed(key) : secrets.resolve("CONNECTIONS_TOKEN_ENCRYPTION_KEY")),
+        Effect.map(Option.getOrUndefined),
+      );
+      const deployStateStore = Option.isSome(databaseOpt)
+        ? makeDeployStateStore(databaseOpt.value.db, deployEncKey)
+        : undefined;
       const getProvisioner = Effect.gen(function*() {
         const [id, secret] = yield* Effect.all([
           secrets.resolve("CASDOOR_PROVISIONER_CLIENT_ID"),
@@ -415,7 +427,37 @@ export class Scaffold extends Context.Service<Scaffold, {
         const appUrl = `https://${name}.${options.cloudflare!.domain}`;
         const casdoor = options.casdoor;
         const provisioner = casdoor === undefined ? undefined : yield* getProvisioner;
-        const files = yield* attempt(() => materializeCloudflareTemplate(templateRoot, name, features));
+        const [minter, policies] = yield* Effect.all([
+          secrets.resolve("GITHUB_DEPLOY_CLOUDFLARE_MINTER_TOKEN"),
+          secrets.resolve("GITHUB_DEPLOY_CLOUDFLARE_POLICIES"),
+        ], { concurrency: "unbounded" });
+        const actions = preview === undefined && options.github !== undefined &&
+          options.cloudflare?.routerNamespaceId === undefined && Option.isSome(minter) && Option.isSome(policies)
+          ? options.githubActions : undefined;
+        if (actions !== undefined && (!deployEncKey || !deployStateStore || !provisioner || !casdoor)) {
+          return yield* Effect.fail(new ScaffoldError(503, "GitHub deploys require encrypted state and Casdoor provisioning"));
+        }
+        const files = yield* attempt(() => materializeCloudflareTemplate(templateRoot, name, features, actions !== undefined));
+        if (actions !== undefined) {
+          const workflowRef = actions.workflowRef.replace("@refs/heads/", "@").replace("@refs/tags/", "@");
+          files[".github/workflows/deploy.yml"] = [
+            "name: Deploy app",
+            "on:",
+            "  push:",
+            "    branches: [main]",
+            "  pull_request:",
+            "    types: [opened, synchronize, reopened, ready_for_review, closed]",
+            "permissions:",
+            "  contents: read",
+            "  id-token: write",
+            "jobs:",
+            "  deploy:",
+            `    uses: ${JSON.stringify(workflowRef)}`,
+            "    with:",
+            `      control-plane-url: ${JSON.stringify(actions.audience)}`,
+            "",
+          ].join("\n");
+        }
         const repo = yield* git.createRepo(name, files).pipe(
           Effect.catch((error) =>
             error.status === 409 && git.resumeRepo !== undefined
@@ -460,13 +502,16 @@ export class Scaffold extends Context.Service<Scaffold, {
         const identity = oidc === undefined || m2m === undefined || casdoor === undefined
           ? undefined
           : { oidc, m2m, platformAudience: casdoor.platformAudience, issuer: casdoor.issuer };
-        const deployment = yield* attempt(() => deployer.deploy(name, repo.directory, identity, features));
+        const deployment = yield* attempt(() => deployer.deploy(name, repo.directory, identity, features, actions !== undefined));
         if (phase !== undefined) yield* phase("deploy", deployment.hostname);
         if (router !== undefined) {
           yield* attempt(() => router.bindings.add(name));
           yield* attempt(() => router.directory.put(name, name));
         }
         if (phase !== undefined) yield* phase("router", appUrl);
+        const alchemyState = actions === undefined
+          ? undefined
+          : yield* attempt(() => readAlchemyState(repo.directory, name));
         const directoryEntry = yield* register(name, `${appUrl}/mcp`, oidc?.clientId, preview, actorSub,
           identity === undefined ? undefined : {
             m2mClientId: identity.m2m.clientId,
@@ -474,6 +519,14 @@ export class Scaffold extends Context.Service<Scaffold, {
           },
           repo.repoUrl,
         );
+        if (actions !== undefined && deployStateStore !== undefined && identity !== undefined) {
+          yield* deployStateStore.upsert(name, {
+            oidcClientSecret: identity.oidc.clientSecret,
+            m2mClientSecret: identity.m2m.clientSecret,
+            alchemyState,
+            r2Enabled: features.includes("r2"),
+          });
+        }
         if (phase !== undefined) yield* phase("directory");
         return {
           name,
@@ -565,7 +618,14 @@ export class Scaffold extends Context.Service<Scaffold, {
           return yield* Effect.fail(new ScaffoldError(503, "Cloudflare deployment is not configured"));
         }
         const appDirectory = join(appsRoot, name);
+        const state = yield* (deployStateStore?.read(name) ?? Effect.succeed(undefined));
         const existing = yield* registry.get(name);
+        if (state !== undefined && Option.isSome(existing) && existing.value.previewOf !== null) {
+          return yield* Effect.fail(new ScaffoldError(409, "Close the pull request to delete this GitHub Actions preview"));
+        }
+        if (state?.alchemyState !== undefined) {
+          yield* attempt(() => restoreAlchemyState(appDirectory, name, state.alchemyState!));
+        }
         if (options.casdoor !== undefined && Option.isSome(existing)) {
           const { oidcClientId, m2mClientId } = existing.value;
           if (m2mClientId !== null) {
@@ -580,7 +640,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         }
         // Worker.lookup cannot resolve a deleted worker during the router redeploy.
         if (router !== undefined) yield* attempt(() => router.bindings.remove(name));
-        yield* attempt(() => deployer.destroy(name, appDirectory));
+        yield* attempt(() => deployer.destroy(name, appDirectory, state !== undefined));
         if (router !== undefined) yield* attempt(() => router.directory.delete(name));
         const isPreview = Option.isSome(existing) && existing.value.previewOf !== null;
         if (!isPreview && git.deleteRepo !== undefined) yield* git.deleteRepo(name);

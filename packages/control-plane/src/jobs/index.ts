@@ -19,13 +19,14 @@
  * It runs in-process, in the same control-plane server — a code
  * consolidation, not new infrastructure.
  */
-import { and, asc, eq, lt, lte } from "drizzle-orm";
+import { and, asc, eq, lt, lte, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import { randomBytes, randomUUID } from "node:crypto";
+import { deployTokenTtlMs } from "../deploys/cloudflare-token.ts";
 import { Database } from "../store/database.ts";
 import { jobs, jobSteps, type JobRow, type JobStepRow } from "../store/schema.ts";
 
@@ -261,9 +262,21 @@ export class JobRunner extends Context.Service<JobRunner, {
         const now = yield* DateTime.now;
         const staleBefore = new Date(DateTime.toEpochMillis(now) - config.staleMs).toISOString();
         const updatedAt = DateTime.formatIso(now);
+        const externalDeadline = new Date(DateTime.toEpochMillis(now) - deployTokenTtlMs).toISOString();
+        const isExternalDeploy = sql`${jobs.payload}->>'source' = 'github_actions_oidc'`;
+        yield* Effect.promise(() => db.transaction(async (tx) => {
+          const expired = await tx.update(jobs)
+            .set({ status: "failed", error: "GitHub Actions did not report a deploy result", updatedAt })
+            .where(and(eq(jobs.status, "running"), isExternalDeploy, lt(jobs.updatedAt, externalDeadline)))
+            .returning({ id: jobs.id });
+          for (const { id } of expired) {
+            await tx.update(jobSteps).set({ state: "failed", updatedAt })
+              .where(and(eq(jobSteps.jobId, id), eq(jobSteps.state, "running")));
+          }
+        }));
         const reaped = yield* Effect.promise(() =>
           db.update(jobs).set({ status: "pending", updatedAt })
-            .where(and(eq(jobs.status, "running"), lt(jobs.updatedAt, staleBefore)))
+            .where(and(eq(jobs.status, "running"), sql`(${isExternalDeploy}) IS NOT TRUE`, lt(jobs.updatedAt, staleBefore)))
             .returning({ id: jobs.id })
         );
         if (reaped.length > 0) {

@@ -382,6 +382,11 @@ function AppDetailPage() {
                                 </span>
                               )}
                             </div>
+                            {preview.runUrl && (
+                              <a className="text-xs text-muted-foreground hover:underline" href={preview.runUrl} target="_blank" rel="noreferrer">
+                                GitHub Actions logs
+                              </a>
+                            )}
                             {preview.status === "failed" && preview.error && (
                               <p className="text-xs text-destructive">{preview.error}</p>
                             )}
@@ -421,6 +426,7 @@ function AppDetailPage() {
                     <ul className="flex flex-col gap-3">
                       {history.data?.history.map((job) => {
                         const isPushDeploy = job.kind === "deploy_app";
+                        const runUrl = typeof job.spec.runUrl === "string" ? job.spec.runUrl : undefined;
                         const headSha = typeof job.spec.headSha === "string" ? job.spec.headSha : undefined;
                         const commitMessage = typeof job.spec.commitMessage === "string" ? job.spec.commitMessage : undefined;
                         const refName = typeof job.spec.ref === "string"
@@ -455,6 +461,11 @@ function AppDetailPage() {
                               </span>
                               <span className="text-xs text-muted-foreground">{job.jobId}</span>
                             </div>
+                            {runUrl && (
+                              <a className="text-xs text-muted-foreground hover:underline" href={runUrl} target="_blank" rel="noreferrer">
+                                GitHub Actions logs
+                              </a>
+                            )}
                             {commitMessage !== undefined && (
                               <p className="mt-1.5 truncate text-xs text-muted-foreground">{commitMessage}</p>
                             )}
