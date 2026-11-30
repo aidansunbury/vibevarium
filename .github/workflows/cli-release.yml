@@ -78,12 +78,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           TAG: cli-v${{ steps.version.outputs.version }}
-          TITLE: platform CLI v${{ steps.version.outputs.version }}
+          TITLE: Vibevarium CLI v${{ steps.version.outputs.version }}
         working-directory: packages/cli/dist
         shell: bash
         run: |
           cat > notes.md <<EOF
-          Standalone \`platform\` CLI (manifest-driven variant).
+          Standalone \`vibevarium\` CLI.
 
           ## Install
           \`\`\`sh
@@ -93,12 +93,12 @@ jobs:
           Binaries: linux-x64, darwin-arm64, darwin-x64 (with .sha256 checksums).
           EOF
 
-          FILES="platform-linux-x64 platform-darwin-arm64 platform-darwin-x64 \
-            platform-linux-x64.sha256 platform-darwin-arm64.sha256 platform-darwin-x64.sha256 install.sh"
+          files=(*-linux-x64 *-darwin-arm64 *-darwin-x64
+            *-linux-x64.sha256 *-darwin-arm64.sha256 *-darwin-x64.sha256 install.sh)
 
           if gh release view "${TAG}" > /dev/null 2>&1; then
-            gh release upload "${TAG}" ${FILES} --clobber
+            gh release upload "${TAG}" "${files[@]}" --clobber
             gh release edit "${TAG}" --title "${TITLE}" --notes-file notes.md
           else
-            gh release create "${TAG}" ${FILES} --title "${TITLE}" --notes-file notes.md
+            gh release create "${TAG}" "${files[@]}" --title "${TITLE}" --notes-file notes.md
           fi

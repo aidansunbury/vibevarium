@@ -1,10 +1,8 @@
 #!/usr/bin/env sh
-# Install the `platform` CLI from a GitHub Release.
+# Install the Vibevarium CLI from a GitHub Release.
 # @REPO@ and @VERSION@ are substituted by the release workflow.
 #
-# The repo is private, so release-asset downloads need GitHub auth. This script
-# uses the `gh` CLI (authenticated) to fetch assets — the reliable path for a
-# private repo. Install gh and run `gh auth login` first if needed.
+# The gh CLI fetches release assets and supports private forks.
 set -eu
 
 REPO="@REPO@"
@@ -28,7 +26,7 @@ cli_name="${TERRARIUM_CLI_NAME:-vibevarium}"
 artifact="${cli_name}-${target_os}-${target_arch}"
 
 if ! command -v gh > /dev/null 2>&1; then
-  echo "The gh CLI is required to install platform (private repo)." >&2
+  echo "The gh CLI is required to install ${cli_name}." >&2
   echo "Install it from https://cli.github.com and run 'gh auth login', then retry." >&2
   exit 1
 fi
@@ -44,7 +42,7 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 
-echo "Downloading ${artifact} (platform v${VERSION})…"
+echo "Downloading ${artifact} (v${VERSION})…"
 gh release download "${TAG}" --repo "${REPO}" \
   --pattern "${artifact}" --pattern "${artifact}.sha256" --dir "${tmp}" --clobber
 
@@ -56,9 +54,43 @@ fi
 install -m 0755 "${tmp}/${artifact}" "${bin_dir}/${cli_name}"
 echo "Installed ${cli_name} to ${bin_dir}/${cli_name}"
 
+setup_zsh_path() {
+  zshrc="${ZDOTDIR:-${HOME}}/.zshrc"
+  # Keep the home directory portable and defer PATH expansion to Zsh startup.
+  case "${bin_dir}" in
+    /usr/local/bin) path_entry=/usr/local/bin ;;
+    *) path_entry='$HOME/.local/bin' ;;
+  esac
+  export_line="    *) export PATH=\"${path_entry}:\$PATH\" ;;"
+
+  if [ -f "${zshrc}" ] && grep -Fqx -e "${export_line}" "${zshrc}"; then
+    return 0
+  fi
+  mkdir -p "$(dirname "${zshrc}")" || return 1
+  cat >> "${zshrc}" <<EOF
+
+# Vibevarium CLI
+case ":\$PATH:" in
+    *":${path_entry}:"*) ;;
+${export_line}
+esac
+EOF
+}
+
 case ":${PATH}:" in
   *":${bin_dir}:"*) ;;
-  *) echo "NOTE: ${bin_dir} is not on your PATH; add it to run '${cli_name}'." ;;
+  *)
+    case "${SHELL:-}" in
+      */zsh | zsh)
+        if setup_zsh_path; then
+          echo "PATH set up in ${zshrc}. Open a new Zsh terminal to run '${cli_name}'."
+        else
+          echo "Add ${bin_dir} to your PATH to run '${cli_name}'." >&2
+        fi
+        ;;
+      *) echo "Add ${bin_dir} to your PATH to run '${cli_name}'." ;;
+    esac
+    ;;
 esac
 
 "${bin_dir}/${cli_name}" --version || true
