@@ -6,16 +6,19 @@ import * as Scope from "effect/Scope";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startControlPlane } from "./server.ts";
 
+const MCP_PROTOCOL_VERSION = "2026-07-28";
+
 const AUDIENCE = "https://mcp.vibevarium.test";
 
-const mcpInitialize = {
+const mcpDiscover = {
   jsonrpc: "2.0",
   id: 1,
-  method: "initialize",
+  method: "server/discover",
   params: {
-    protocolVersion: "2025-11-25",
-    capabilities: {},
-    clientInfo: { name: "mcp-gate-test", version: "0.0.1" },
+    _meta: {
+      "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+      "io.modelcontextprotocol/clientCapabilities": {},
+    },
   },
 };
 
@@ -25,9 +28,11 @@ const postMcp = (url: string, token?: string) =>
     headers: {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
+      "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+      "mcp-method": "server/discover",
       ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
     },
-    body: JSON.stringify(mcpInitialize),
+    body: JSON.stringify(mcpDiscover),
   });
 
 describe("meta-MCP gate", () => {
@@ -100,7 +105,7 @@ describe("meta-MCP gate", () => {
     const response = await postMcp(controlPlane.url, token.access_token);
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body.result.serverInfo.name).toBe("vibevarium-meta-mcp");
-    expect(body.result.protocolVersion).toBe("2025-11-25");
+    expect(body.result._meta["io.modelcontextprotocol/serverInfo"].name).toBe("vibevarium-meta-mcp");
+    expect(body.result.supportedVersions).toContain(MCP_PROTOCOL_VERSION);
   });
 });

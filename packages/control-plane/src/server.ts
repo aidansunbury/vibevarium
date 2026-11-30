@@ -1,6 +1,7 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import { Auth, CurrentActor, InvalidTokenError, requireAuth } from "@vibevarium/auth";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
 import { McpProtocol, McpServer } from "effect/ai";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -277,7 +278,6 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const servicesLayer = Layer.mergeAll(
     Discovery.layer({
       timeoutMs: options.discoveryTimeoutMs ?? 3_000,
-      protocol: options.scaffold?.mode === "cloudflare" ? McpProtocol.v2026_07_28 : McpProtocol.v2025_11_25,
       ...options.discoveryM2M !== undefined
         ? { token: mintDiscoveryToken(options.discoveryM2M) }
         : options.discoveryToken === undefined
@@ -515,7 +515,8 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       name: "vibevarium-meta-mcp",
       version: "0.0.1",
       path: MCP_INTERNAL_PATH,
-      protocols: [McpProtocol.v2025_11_25],
+      // External MCP clients can still connect over the older transport.
+      protocols: [PlatformMcpProtocol, McpProtocol.v2025_11_25],
     })),
     Layer.provide(servicesLayer),
   );

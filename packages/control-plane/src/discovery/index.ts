@@ -1,4 +1,5 @@
-import { McpClient, McpProtocol } from "effect/ai";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
+import { McpClient } from "effect/ai";
 import type * as McpClientError from "effect/ai/McpClientError";
 import type * as McpSchema from "effect/ai/McpSchema";
 import * as Context from "effect/Context";
@@ -42,7 +43,6 @@ export class Discovery extends Context.Service<Discovery, {
     readonly headers?: Readonly<Record<string, string>> | undefined;
     /** Mint a fresh bearer token per app-discovery run (M2M client credentials). Wins over `headers`. */
     readonly token?: Effect.Effect<string, Error> | undefined;
-    readonly protocol?: McpProtocol.ProtocolAdapter<"2025-11-25" | "2026-07-28"> | undefined;
   }) =>
     Layer.effect(Discovery)(Effect.gen(function*() {
       const registry = yield* Registry;
@@ -59,7 +59,7 @@ export class Discovery extends Context.Service<Discovery, {
             name: "vibevarium-discovery",
             version: "0.0.1",
             url: app.url,
-            protocol: options.protocol ?? McpProtocol.v2025_11_25,
+            protocol: PlatformMcpProtocol,
             headers,
             timeout: options.timeoutMs,
           })),
