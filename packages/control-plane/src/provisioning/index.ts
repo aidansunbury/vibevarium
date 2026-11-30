@@ -23,8 +23,8 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Database } from "../store/database.ts";
-import { apps, type JobRow, type JobStepRow } from "../store/schema.ts";
-import { and, eq as dEq, isNotNull } from "drizzle-orm";
+import { apps, jobs, type JobRow, type JobStepRow } from "../store/schema.ts";
+import { and, desc, eq as dEq, inArray, isNotNull } from "drizzle-orm";
 import { PlatformConfigService, validateCapabilities, type CapabilityReport } from "../config/index.ts";
 import { Scaffold } from "../scaffold/index.ts";
 import { ScaffoldError } from "../scaffold/errors.ts";
@@ -107,13 +107,15 @@ export class Provisioning extends Context.Service<Provisioning, {
   readonly requirements: (name: string) => Effect.Effect<import("../scaffold/index.ts").ScaffoldRequirements, ScaffoldError>;
   /** Deploy history: all provision jobs for an app (previews included), newest first. */
   readonly history: (appName: string) => Effect.Effect<ReadonlyArray<ProvisionStatus>>;
-  /** Every preview app of a parent (or all previews when parent is undefined). */
+  /** Every preview app of a parent (or all previews when parent is undefined), including in-flight/failed preview jobs. */
   readonly previews: (parentApp?: string) => Effect.Effect<ReadonlyArray<{
     readonly name: string;
     readonly previewOf: string;
     readonly previewPr: string | null;
-    readonly url: string;
-    readonly status: "unknown" | "up" | "down";
+    readonly url: string | null;
+    readonly status: "deploying" | "tearing_down" | "failed" | "unknown" | "up" | "down";
+    readonly jobId?: string;
+    readonly error?: string | null;
   }>>;
 }>()("@vibevarium/control-plane/provisioning/Provisioning") {
   static readonly layer = Layer.effect(Provisioning)(
@@ -220,13 +222,78 @@ export class Provisioning extends Context.Service<Provisioning, {
           ? isNotNull(apps.previewOf)
           : and(isNotNull(apps.previewOf), dEq(apps.previewOf, parentApp));
         const rows = yield* Effect.promise(() => db.select().from(apps).where(where));
-        return rows.map((row) => ({
-          name: row.name,
-          previewOf: row.previewOf ?? "",
-          previewPr: row.previewPr,
-          url: row.url.replace(/\/mcp$/, ""),
-          status: row.status,
-        }));
+        const byName = new Map<string, {
+          readonly name: string;
+          readonly previewOf: string;
+          readonly previewPr: string | null;
+          readonly url: string | null;
+          readonly status: "deploying" | "tearing_down" | "failed" | "unknown" | "up" | "down";
+          readonly jobId?: string;
+          readonly error?: string | null;
+        }>();
+        for (const row of rows) {
+          byName.set(row.name, {
+            name: row.name,
+            previewOf: row.previewOf ?? "",
+            previewPr: row.previewPr,
+            url: row.url.replace(/\/mcp$/, ""),
+            status: row.status,
+          });
+        }
+
+        // Overlay in-flight (pending/running) and failed preview jobs so the UI
+        // shows previews immediately while Cloudflare/Casdoor provisioning runs.
+        const previewJobs = yield* Effect.promise(() =>
+          db.select().from(jobs)
+            .where(inArray(jobs.kind, ["provision", "deploy_preview", "teardown_preview"]))
+            .orderBy(desc(jobs.createdAt))
+            .limit(100)
+        );
+        const seenJobForName = new Set<string>();
+        for (const job of previewJobs) {
+          const payload = (job.payload ?? {}) as Record<string, unknown>;
+          const previewOf = typeof payload.previewOf === "string"
+            ? payload.previewOf
+            : typeof payload.parentApp === "string"
+              ? payload.parentApp
+              : undefined;
+          if (previewOf === undefined) continue;
+          if (parentApp !== undefined && previewOf !== parentApp) continue;
+
+          const previewName = typeof payload.previewName === "string" ? payload.previewName : job.name;
+          if (seenJobForName.has(previewName)) continue;
+          seenJobForName.add(previewName);
+
+          const previewPr = typeof payload.previewPr === "string"
+            ? payload.previewPr
+            : typeof payload.prNumber === "number" || typeof payload.prNumber === "string"
+              ? String(payload.prNumber)
+              : null;
+
+          const existing = byName.get(previewName);
+          if (job.status === "pending" || job.status === "running") {
+            byName.set(previewName, {
+              name: previewName,
+              previewOf,
+              previewPr: existing?.previewPr ?? previewPr,
+              url: existing?.url ?? null,
+              status: job.kind === "teardown_preview" ? "tearing_down" : "deploying",
+              jobId: job.id,
+            });
+          } else if ((job.status === "failed" || job.status === "dead") && existing === undefined) {
+            byName.set(previewName, {
+              name: previewName,
+              previewOf,
+              previewPr,
+              url: null,
+              status: "failed",
+              jobId: job.id,
+              error: job.error,
+            });
+          }
+        }
+
+        return [...byName.values()];
       });
 
       return Provisioning.of({ start, get, options, requirements: scaffold.requirements, history, previews });
