@@ -1,6 +1,6 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -21,12 +21,23 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@vibe
 import { Input } from "@vibevarium/ui/components/input";
 import { Label } from "@vibevarium/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@vibevarium/ui/components/select";
+import { UserPicker, type UserOption } from "@vibevarium/ui/components/user-picker";
 import { Separator } from "@vibevarium/ui/components/separator";
 import { toast } from "@vibevarium/ui/lib/toast";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
 import { deployedSiteUrl, httpRepoUrl } from "./index";
 
-export const Route = createFileRoute("/apps/$name")({ component: AppDetailPage });
+const APP_SECTIONS = ["tools", "previews", "history", "access"] as const;
+type AppSection = (typeof APP_SECTIONS)[number];
+
+const isAppSection = (value: unknown): value is AppSection =>
+  typeof value === "string" && (APP_SECTIONS as readonly string[]).includes(value);
+
+export const Route = createFileRoute("/apps/$name")({
+  validateSearch: (search: Record<string, unknown>): { tab?: AppSection } =>
+    isAppSection(search.tab) ? { tab: search.tab } : {},
+  component: AppDetailPage,
+});
 
 const directoryQuery = {
   queryKey: ["directory"] as const,
@@ -48,8 +59,6 @@ const displayUrl = (raw: string): string => {
   }
 };
 
-type AppSection = "tools" | "previews" | "history" | "access";
-
 const memberDisplayName = (member: AclMember): string =>
   member.userName?.trim() || member.userEmail?.trim() || member.userSub;
 
@@ -58,9 +67,18 @@ const creatorDisplayName = (acl: AppAcl): string | null =>
 
 function AppDetailPage() {
   const { name } = Route.useParams();
-  const navigate = useNavigate();
+  const { tab } = Route.useSearch();
+  const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
-  const [section, setSection] = useState<AppSection>("tools");
+  const section: AppSection = tab ?? "tools";
+  const setSection = (next: AppSection) => {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        tab: next === "tools" ? undefined : next,
+      }),
+    });
+  };
   const directory = useQuery(directoryQuery);
   const previews = useQuery({
     queryKey: ["previews", name] as const,
@@ -163,6 +181,9 @@ function AppDetailPage() {
   });
 
   const app = directory.data?.apps.find((candidate) => candidate.name === name) ?? null;
+  const policyApp = acl.data?.policyApp;
+  const inheritsAccess = policyApp != null && policyApp !== name;
+  const creator = acl.data === undefined ? null : creatorDisplayName(acl.data);
   const tools = directory.data?.tools.filter((tool) => tool.appName === name) ?? [];
   const siteUrl = app !== null ? deployedSiteUrl(app) : null;
   const repoUrl = app !== null ? httpRepoUrl(app) : null;
@@ -204,6 +225,11 @@ function AppDetailPage() {
             {name}
             {app?.previewOf != null && <Badge variant="secondary">preview of {app.previewOf}</Badge>}
           </CardTitle>
+          {acl.data !== undefined && (
+            <p className="text-sm text-muted-foreground" title={acl.data.createdBy ?? undefined}>
+              Created by {creator ?? "Unknown"}
+            </p>
+          )}
           {app !== null && (
             <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <Badge variant={statusVariant(app.status)}>{app.status}</Badge>
@@ -502,12 +528,25 @@ function AppDetailPage() {
                   {acl.isError && <p className="text-sm text-destructive">⚠ {message(acl.error)}</p>}
                   {acl.data !== undefined && (
                     <>
+                      {inheritsAccess && (
+                        <p className="text-sm text-muted-foreground">
+                          Access is managed on{" "}
+                          <Link
+                            to="/apps/$name"
+                            params={{ name: policyApp }}
+                            search={{ tab: "access" }}
+                            className="underline"
+                          >
+                            {policyApp}
+                          </Link>.
+                        </p>
+                      )}
                       <AccessPanel
                         acl={acl.data}
-                        isAdmin={acl.data.caller.isAdmin}
+                        isAdmin={acl.data.caller.isAdmin && !inheritsAccess && policyApp !== null}
                         onSetVisibility={(visibility) => setVisibility.mutate(visibility)}
                         visibilityPending={setVisibility.isPending}
-                        onAddMember={(sub, role) => addMember.mutate({ sub, role })}
+                        onAddMember={(sub, role) => addMember.mutateAsync({ sub, role })}
                         addMemberPending={addMember.isPending}
                         onRemoveMember={(sub) => removeMember.mutate(sub)}
                         removeMemberPending={removeMember.isPending}
@@ -551,13 +590,11 @@ function AccessPanel({
   isAdmin: boolean;
   onSetVisibility: (visibility: "internal" | "restricted") => void;
   visibilityPending: boolean;
-  onAddMember: (sub: string, role: "admin" | "member") => void;
+  onAddMember: (sub: string, role: "admin" | "member") => Promise<unknown>;
   addMemberPending: boolean;
   onRemoveMember: (sub: string) => void;
   removeMemberPending: boolean;
 }) {
-  const creatorLabel = creatorDisplayName(acl);
-  const creatorIsSubOnly = !acl.createdByName && !acl.createdByEmail;
 
   return (
     <>
@@ -580,19 +617,9 @@ function AccessPanel({
           <p className="text-sm text-muted-foreground">
             {acl.visibility === "internal"
               ? "Any authenticated platform user can access this app."
-              : "Only named members can access this app."}
+              : "App members and platform superadmins can access this app."}
           </p>
         </div>
-        {creatorLabel !== null && (
-          <p className="text-xs text-muted-foreground" title={acl.createdBy ?? undefined}>
-            Created by{" "}
-            {creatorIsSubOnly ? (
-              <code className="rounded bg-muted px-1 py-0.5">{creatorLabel}</code>
-            ) : (
-              <span className="font-medium text-foreground">{creatorLabel}</span>
-            )}
-          </p>
-        )}
       </div>
 
       <Separator />
@@ -649,40 +676,55 @@ function AccessPanel({
       {isAdmin && (
         <>
           <Separator />
-          <AddMemberForm isPending={addMemberPending} onSubmit={onAddMember} />
+          <AddMemberForm key={acl.app} app={acl.app} isPending={addMemberPending} onSubmit={onAddMember} />
         </>
       )}
     </>
   );
 }
 
-function AddMemberForm({
-  isPending,
-  onSubmit,
-}: {
+function AddMemberForm({ app, isPending, onSubmit }: {
+  app: string;
   isPending: boolean;
-  onSubmit: (sub: string, role: "admin" | "member") => void;
+  onSubmit: (sub: string, role: "admin" | "member") => Promise<unknown>;
 }) {
-  const [sub, setSub] = useState("");
+  const [user, setUser] = useState<UserOption | null>(null);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const [role, setRole] = useState<"admin" | "member">("member");
-  const trimmed = sub.trim();
-  const submit = () => {
-    if (trimmed === "" || isPending) return;
-    onSubmit(trimmed, role);
-    setSub("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 200);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const users = useQuery({
+    queryKey: ["app-user-search", app, query],
+    queryFn: () => api.searchAppUsers(app, query),
+  });
+  const searching = search.trim() !== query || users.isPending;
+  const submit = async () => {
+    if (user === null || isPending) return;
+    try {
+      await onSubmit(user.sub, role);
+      setUser(null);
+      setSearch("");
+    } catch {
+      // The mutation reports the error and the selection remains available to retry.
+    }
   };
+
   return (
-    <div className="flex items-end gap-2">
-      <div className="grid flex-1 gap-1.5">
-        <Label htmlFor="member-sub">Add member</Label>
-        <Input
-          id="member-sub"
-          placeholder="User sub (from the identity provider)"
-          value={sub}
-          onChange={(event) => setSub(event.target.value)}
-          onKeyDown={(event) => event.key === "Enter" && submit()}
-        />
-      </div>
+    <div className="flex flex-wrap items-end gap-2">
+      <UserPicker
+        label="Add or update member"
+        users={searching ? [] : users.data?.users ?? []}
+        value={user}
+        onChange={setUser}
+        onSearch={setSearch}
+        status={searching ? "Searching…" : users.isError ? message(users.error) : undefined}
+        disabled={isPending}
+      />
       <Select value={role} onValueChange={(value) => setRole(value as "admin" | "member")}>
         <SelectTrigger className="w-32">
           <SelectValue />
@@ -692,7 +734,7 @@ function AddMemberForm({
           <SelectItem value="admin">admin</SelectItem>
         </SelectContent>
       </Select>
-      <Button disabled={isPending || trimmed === ""} onClick={submit}>
+      <Button disabled={isPending || user === null} onClick={() => void submit()}>
         {isPending ? "Adding…" : "Add"}
       </Button>
     </div>

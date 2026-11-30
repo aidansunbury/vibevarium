@@ -20,7 +20,7 @@
  * - the `TERRARIUM_SUPERADMINS` env var (comma-separated subs), and
  * - the `platform_roles` table (runtime grants).
  */
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, ilike, inArray, or } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -30,6 +30,7 @@ import { Database } from "../store/database.ts";
 import {
   appAcl,
   appAclMembers,
+  apps,
   connections,
   platformRoles,
   platformUsers,
@@ -78,7 +79,10 @@ export interface PlatformUserView {
 }
 
 export class Acl extends Context.Service<Acl, {
-  /** The app's ACL row, if one exists (legacy apps may not have been seeded). */
+  /** Resolve a preview to the registered app that controls its ACL. */
+  readonly searchUsers: (query: string) => Effect.Effect<ReadonlyArray<{ sub: string; name: string | null; email: string | null }>>;
+  readonly policyApp: (app: string) => Effect.Effect<string | undefined>;
+  /** Effective visibility and the requested app's own creator attribution. */
   readonly getAcl: (app: string) => Effect.Effect<Option.Option<AclView>>;
   /** Create the ACL row if missing, then set visibility. */
   readonly setVisibility: (app: string, visibility: AppVisibility) => Effect.Effect<AclView, AclError>;
@@ -96,11 +100,6 @@ export class Acl extends Context.Service<Acl, {
   readonly grantSuperadmin: (sub: string) => Effect.Effect<void>;
   /** List all known platform users with their superadmin status (superadmin-gated at the route). */
   readonly listUsers: () => Effect.Effect<ReadonlyArray<PlatformUserView>>;
-  /**
-   * Seed the creator as admin at provision time. Idempotent: creates the ACL
-   * row when missing and upserts the creator's admin member row.
-   */
-  readonly seedCreator: (app: string, userSub: string) => Effect.Effect<void>;
 }>()("@vibevarium/control-plane/acl/Acl") {
   static readonly layer = (options: { readonly superadmins?: ReadonlyArray<string> | undefined } = {}) =>
     Layer.effect(Acl)(Effect.gen(function*() {
@@ -151,27 +150,58 @@ export class Acl extends Context.Service<Acl, {
         return rows[0]?.role === "superadmin";
       });
 
+      // Follow registered lineage so a preview never falls back to its own ACL.
+      const policyApp = Effect.fnUntraced(function*(app: string) {
+        const seen = new Set<string>();
+        let name = app;
+        while (!seen.has(name)) {
+          seen.add(name);
+          const [row] = yield* Effect.promise(() =>
+            db.select({ previewOf: apps.previewOf }).from(apps).where(eq(apps.name, name)).limit(1)
+          );
+          if (row === undefined) return undefined;
+          if (row.previewOf === null) return name;
+          name = row.previewOf;
+        }
+        return undefined;
+      });
+
+      const aclRow = (app: string) =>
+        Effect.promise(async () => {
+          const [row] = await db.select().from(appAcl).where(eq(appAcl.app, app)).limit(1);
+          return row;
+        });
+
       const getAcl = Effect.fnUntraced(function*(app: string) {
-        const rows = yield* Effect.promise(() =>
-          db.select().from(appAcl).where(eq(appAcl.app, app)).limit(1)
-        );
-        const row = rows[0];
-        if (row === undefined) return Option.none<AclView>();
-        const profiles = row.createdBy === null
-          ? new Map<string, { name: string | null; email: string | null }>()
-          : yield* resolveUserProfiles([row.createdBy]);
-        const creator = row.createdBy === null ? undefined : profiles.get(row.createdBy);
+        const policy = yield* policyApp(app);
+        const own = yield* aclRow(app);
+        const effective = policy === undefined ? undefined : policy === app ? own : yield* aclRow(policy);
+        if (effective === undefined && own === undefined && policy === app) return Option.none<AclView>();
+        const createdBy = own?.createdBy ?? null;
+        const profiles = yield* resolveUserProfiles(createdBy === null ? [] : [createdBy]);
+        const creator = createdBy === null ? undefined : profiles.get(createdBy);
         return Option.some<AclView>({
-          app: row.app,
-          visibility: row.visibility,
-          createdBy: row.createdBy,
+          app,
+          visibility: policy === undefined ? "restricted" : effective?.visibility ?? "internal",
+          createdBy,
           createdByName: creator?.name ?? null,
           createdByEmail: creator?.email ?? null,
         });
       });
 
+      const requireOwnPolicy = Effect.fnUntraced(function*(app: string) {
+        const policy = yield* policyApp(app);
+        if (policy === undefined) {
+          return yield* Effect.fail(new AclError(404, `No app ACL policy found for ${app}`));
+        }
+        if (policy !== app) {
+          return yield* Effect.fail(new AclError(409, `Preview access is managed on ${policy}`));
+        }
+      });
+
       /** Upsert the ACL row (legacy apps get one on first mutation). */
       const ensureAcl = Effect.fnUntraced(function*(app: string) {
+        yield* requireOwnPolicy(app);
         const updatedAt = yield* nowIso;
         yield* Effect.promise(() =>
           db.insert(appAcl).values({ app, updatedAt }).onConflictDoNothing({ target: appAcl.app })
@@ -202,8 +232,10 @@ export class Acl extends Context.Service<Acl, {
       });
 
       const listMembers = Effect.fnUntraced(function*(app: string) {
+        const policy = yield* policyApp(app);
+        if (policy === undefined) return [];
         const rows = yield* Effect.promise(() =>
-          db.select().from(appAclMembers).where(eq(appAclMembers.app, app))
+          db.select().from(appAclMembers).where(eq(appAclMembers.app, policy))
         );
         const profiles = yield* resolveUserProfiles(rows.map((row) => row.userSub));
         return rows.map((row) => {
@@ -248,6 +280,7 @@ export class Acl extends Context.Service<Acl, {
       });
 
       const removeMember = Effect.fnUntraced(function*(app: string, sub: string) {
+        yield* requireOwnPolicy(app);
         const existing = yield* Effect.promise(() =>
           db.select().from(appAclMembers)
             .where(and(eq(appAclMembers.app, app), eq(appAclMembers.userSub, sub)))
@@ -271,13 +304,13 @@ export class Acl extends Context.Service<Acl, {
 
       const canAccess = Effect.fnUntraced(function*(app: string, userSub: string) {
         if (yield* isSuperadmin(userSub)) return true;
-        const acl = yield* getAcl(app);
-        // No ACL row (legacy app) → internal default: any platform user passes.
-        if (Option.isNone(acl)) return true;
-        if (acl.value.visibility === "internal") return true;
+        const policy = yield* policyApp(app);
+        if (policy === undefined) return false;
+        const row = yield* aclRow(policy);
+        if (row?.visibility !== "restricted") return true;
         const rows = yield* Effect.promise(() =>
           db.select().from(appAclMembers)
-            .where(and(eq(appAclMembers.app, app), eq(appAclMembers.userSub, userSub)))
+            .where(and(eq(appAclMembers.app, policy), eq(appAclMembers.userSub, userSub)))
             .limit(1)
         );
         return rows[0] !== undefined;
@@ -285,9 +318,11 @@ export class Acl extends Context.Service<Acl, {
 
       const isAdmin = Effect.fnUntraced(function*(app: string, userSub: string) {
         if (yield* isSuperadmin(userSub)) return true;
+        const policy = yield* policyApp(app);
+        if (policy === undefined) return false;
         const rows = yield* Effect.promise(() =>
           db.select().from(appAclMembers)
-            .where(and(eq(appAclMembers.app, app), eq(appAclMembers.userSub, userSub)))
+            .where(and(eq(appAclMembers.app, policy), eq(appAclMembers.userSub, userSub)))
             .limit(1)
         );
         return rows[0]?.role === "admin";
@@ -298,6 +333,19 @@ export class Acl extends Context.Service<Acl, {
           db.insert(platformRoles).values({ userSub: sub, role: "superadmin" })
             .onConflictDoNothing({ target: platformRoles.userSub })
         );
+      });
+
+      const searchUsers = (query: string) => Effect.promise(() => {
+        const terms = query.trim().split(/\s+/).filter(Boolean);
+        const matches = terms.map((term) => {
+          const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+          return or(ilike(platformUsers.name, pattern), ilike(platformUsers.email, pattern), ilike(platformUsers.sub, pattern));
+        });
+        return db.select({ sub: platformUsers.sub, name: platformUsers.name, email: platformUsers.email })
+          .from(platformUsers)
+          .where(and(...matches))
+          .orderBy(platformUsers.name, platformUsers.email, platformUsers.sub)
+          .limit(25);
       });
 
       const listUsers = Effect.fnUntraced(function*() {
@@ -422,19 +470,9 @@ export class Acl extends Context.Service<Acl, {
         return result;
       });
 
-      const seedCreator = Effect.fnUntraced(function*(app: string, userSub: string) {
-        const updatedAt = yield* nowIso;
-        yield* Effect.promise(() =>
-          db.insert(appAcl).values({ app, createdBy: userSub, updatedAt })
-            .onConflictDoNothing({ target: appAcl.app })
-        );
-        yield* Effect.promise(() =>
-          db.insert(appAclMembers).values({ app, userSub, role: "admin", source: "local" })
-            .onConflictDoNothing({ target: [appAclMembers.app, appAclMembers.userSub] })
-        );
-      });
-
       return Acl.of({
+        searchUsers,
+        policyApp,
         getAcl,
         setVisibility,
         listMembers,
@@ -445,7 +483,6 @@ export class Acl extends Context.Service<Acl, {
         isSuperadmin,
         grantSuperadmin,
         listUsers,
-        seedCreator,
       });
     }));
 }

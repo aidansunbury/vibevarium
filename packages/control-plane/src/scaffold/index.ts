@@ -16,7 +16,6 @@ import { deployTokenBroker } from "../deploys/cloudflare-token.ts";
 import { readAlchemyState, restoreAlchemyState } from "../deploys/local-state.ts";
 import { makeDeployStateStore } from "../deploys/state-store.ts";
 import { Database } from "../store/database.ts";
-import { Acl } from "../acl/index.ts";
 import { Directory, Discovery, type DirectoryTool } from "../discovery/index.ts";
 import { AppProxy } from "../gateway/proxy.ts";
 import { syncGatewayTools } from "../gateway/tools.ts";
@@ -236,7 +235,6 @@ export class Scaffold extends Context.Service<Scaffold, {
   static readonly layer = (options: ScaffoldOptions = {}) =>
     Layer.effect(Scaffold)(Effect.gen(function*() {
       const registry = yield* Registry;
-      const acl = yield* Acl;
       const directory = yield* Directory;
       const discovery = yield* Discovery;
       const proxy = yield* AppProxy;
@@ -349,12 +347,7 @@ export class Scaffold extends Context.Service<Scaffold, {
             ? {}
             : { previewOf: preview.previewOf, previewPr: preview.previewPr }),
           ...(repoUrl === undefined ? {} : { repoUrl }),
-        }, identity);
-        // Seed the creator as the app's ACL admin (docs/previews-and-acl.md
-        // Part 2). Previews inherit the parent's ACL instead (no new rows).
-        if (actorSub !== undefined && preview === undefined) {
-          yield* acl.seedCreator(name, actorSub);
-        }
+        }, identity, actorSub);
         const discovered = yield* discovery.discoverApp(app);
         yield* syncGatewayTools.pipe(
           Effect.provideService(McpServer.McpServer, mcpServer),
@@ -372,7 +365,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         };
       });
 
-      const createLocal = Effect.fnUntraced(function*(name: string, actorSub?: string) {
+      const createLocal = Effect.fnUntraced(function*(name: string, preview?: { readonly previewOf: string; readonly previewPr: string }, actorSub?: string) {
         if (options.issuer === undefined || options.issuer.length === 0) {
           return yield* Effect.fail(new ScaffoldError(
             503,
@@ -398,7 +391,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         yield* attempt(() => waitForHealth(running, startupTimeoutMs)).pipe(
           Effect.tapError(() => attempt(() => processes.stop(name))),
         );
-        const directoryEntry = yield* register(name, `${running.url}/mcp`, undefined, undefined, actorSub, undefined, repo.repoUrl);
+        const directoryEntry = yield* register(name, `${running.url}/mcp`, undefined, preview, actorSub, undefined, repo.repoUrl);
         if (directoryEntry.discoveryWarning !== undefined) {
           return yield* Effect.fail(new ScaffoldError(
             502,
@@ -581,7 +574,7 @@ export class Scaffold extends Context.Service<Scaffold, {
             return yield* Effect.fail(new ScaffoldError(404, `Parent app ${preview.previewOf} is not registered`));
           }
         }
-        return yield* (mode === "cloudflare" ? createCloudflare(name, preview, actorSub) : createLocal(name, actorSub));
+        return yield* (mode === "cloudflare" ? createCloudflare(name, preview, actorSub) : createLocal(name, preview, actorSub));
       });
 
       const createTracked = Effect.fnUntraced(function*(
@@ -609,7 +602,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         }
         return yield* (mode === "cloudflare"
           ? createCloudflare(name, preview, actorSub, phase, features)
-          : createLocal(name, actorSub));
+          : createLocal(name, preview, actorSub));
       });
 
       const removeLocal = Effect.fnUntraced(function*(name: string) {

@@ -263,6 +263,7 @@ export type AclMember = typeof AclMember.Type;
 
 export const AppAcl = Schema.Struct({
   app: Schema.String,
+  policyApp: Schema.optional(Schema.NullOr(Schema.String)),
   visibility: Schema.Literals(["internal", "restricted"]),
   createdBy: Schema.NullOr(Schema.String),
   createdByName: Schema.optional(Schema.NullOr(Schema.String)),
@@ -462,6 +463,18 @@ const OpsApi = HttpApi.make("ControlPlane")
         params: { name: Schema.String, sub: Schema.String },
         success: Schema.Unknown,
         error: Unauthorized,
+      }))
+      .add(HttpApiEndpoint.get("searchAppUsers", "/apps/:name/acl/users", {
+        params: { name: Schema.String },
+        query: Schema.Struct({ q: Schema.String }),
+        success: Schema.Struct({
+          users: Schema.Array(Schema.Struct({
+            sub: Schema.String,
+            name: Schema.NullOr(Schema.String),
+            email: Schema.NullOr(Schema.String),
+          })),
+        }),
+        error: [Unauthorized, Forbidden, BadRequest],
       }))
       .add(HttpApiEndpoint.get("platformUsers", "/platform/users", {
         success: Schema.Struct({ users: Schema.Array(PlatformUser) }),
@@ -678,6 +691,8 @@ export const api = {
     clientPromise.then((client) => run(client.addAclMember({ params: { name }, payload: { sub, role } }))),
   removeAclMember: (name: string, sub: string) =>
     clientPromise.then((client) => run(client.removeAclMember({ params: { name, sub } }))),
+  searchAppUsers: (name: string, q: string) =>
+    clientPromise.then((client) => run(client.searchAppUsers({ params: { name }, query: { q } }))),
   platformUsers: () => clientPromise.then((client) => run(client.platformUsers())),
   grantSuperadmin: (sub: string) =>
     clientPromise.then((client) => run(client.grantSuperadmin({ payload: { sub } }))),

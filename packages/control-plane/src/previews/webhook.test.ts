@@ -128,6 +128,11 @@ describe("opt-in automatic PR preview deploys", () => {
       expect(getSettings.status).toBe(200);
       expect(await getSettings.json()).toEqual({ name: "demo-app", settings: { autoPreviewDeploys: true } });
 
+      const me = await fetch(`${cp.url}/auth/me`);
+      expect(await me.json()).toMatchObject({ actor: null, auth: "off" });
+      const access = await fetch(`${cp.url}/apps/demo-app/acl`);
+      expect(await access.json()).toMatchObject({ caller: { isAdmin: true } });
+
       // Draft PRs are skipped even when enabled.
       const draftBody = JSON.stringify({
         action: "opened",

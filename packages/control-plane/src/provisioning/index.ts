@@ -31,6 +31,7 @@ import { ScaffoldError } from "../scaffold/errors.ts";
 import { SecretsProvider } from "../integrations/secrets.ts";
 import { JobRunner } from "../jobs/index.ts";
 import { provisionStepPlan, type ProvisionPayload } from "../jobs/handlers.ts";
+import { Acl } from "../acl/index.ts";
 import { CurrentActor, requireAuth } from "@vibevarium/auth";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import { isReservedAppName, RESERVED_APP_NAME } from "../reserved.ts";
@@ -321,6 +322,7 @@ export class Provisioning extends Context.Service<Provisioning, {
       Effect.gen(function*() {
         const provisioning = yield* Provisioning;
         const config = yield* PlatformConfigService;
+        const acl = yield* Acl;
 
         yield* router.add("GET", "/provisioning/options", gated(Effect.gen(function*() {
           const report = yield* provisioning.options();
@@ -415,7 +417,11 @@ export class Provisioning extends Context.Service<Provisioning, {
           const url = new URL(request.url, "http://localhost");
           const parent = url.searchParams.get("app") ?? undefined;
           const list = yield* provisioning.previews(parent);
-          return yield* HttpServerResponse.json({ previews: list });
+          const actor = yield* Effect.serviceOption(CurrentActor);
+          const previews = Option.isSome(actor)
+            ? yield* Effect.filter(list, (preview) => acl.canAccess(preview.previewOf, actor.value.sub))
+            : list;
+          return yield* HttpServerResponse.json({ previews });
         })));
 
         // Deploy history: every provision job for an app, newest first.
