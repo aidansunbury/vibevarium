@@ -1,4 +1,5 @@
-import { McpClient, McpProtocol } from "effect/ai";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
+import { McpClient } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { execFile } from "node:child_process";
@@ -75,7 +76,7 @@ const exerciseMcp = (url: string) =>
         name: "tickets-spike",
         version: "0.0.1",
         url: `${url}/mcp`,
-        protocol: McpProtocol.v2025_11_25,
+        protocol: PlatformMcpProtocol,
       }),
     ),
     Effect.provide(FetchHttpClient.layer),

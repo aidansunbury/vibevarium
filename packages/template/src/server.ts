@@ -2,7 +2,8 @@ import * as Domain from "@alchemy.run/domain";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import { Auth, CurrentActor, requireAuth, type AuthConfig } from "@vibevarium/auth";
-import { McpProtocol, McpServer } from "effect/ai";
+import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
+import { McpServer } from "effect/ai";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
@@ -50,7 +51,7 @@ const Routes = Layer.mergeAll(
         name: "tickets",
         version: "0.0.1",
         path: "/mcp",
-        protocols: [McpProtocol.v2025_11_25],
+        protocols: [PlatformMcpProtocol],
       }),
     ),
   ),
