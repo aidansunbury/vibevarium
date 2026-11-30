@@ -37,7 +37,8 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
       cloudflareMethods.push(init?.method ?? "");
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer platform-deploy-token");
       if (init?.method === "POST") {
-        const { policies } = JSON.parse(String(init.body)) as { policies: unknown[] };
+        const { policies, expires_on } = JSON.parse(String(init.body)) as { policies: unknown[]; expires_on: string };
+        expect(expires_on).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
         expect(policies).toEqual([
           {
             effect: "allow",

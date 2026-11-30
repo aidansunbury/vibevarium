@@ -86,7 +86,8 @@ const cloudflareDeployTokens = (accountId: string, minter: string, policies: Rea
     mint: (name: string) => call(endpoint, "POST", {
       name,
       policies,
-      expires_on: new Date(Date.now() + deployTokenTtlMs).toISOString(),
+      // Cloudflare accepts UTC timestamps at whole-second precision.
+      expires_on: new Date(Date.now() + deployTokenTtlMs).toISOString().replace(/\.\d{3}Z$/, "Z"),
     }).pipe(Effect.flatMap((token) =>
       token?.id && token.value
         ? Effect.succeed({ id: token.id, value: token.value })
