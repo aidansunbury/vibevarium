@@ -57,6 +57,14 @@ const BOOT_DDL = `
     app text PRIMARY KEY REFERENCES registry_apps(name) ON DELETE CASCADE,
     access_token text NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS app_deploy_state (
+    app text PRIMARY KEY REFERENCES registry_apps(name) ON DELETE CASCADE,
+    oidc_client_secret_encrypted text,
+    m2m_client_secret_encrypted text,
+    alchemy_state_encrypted text,
+    r2_enabled boolean NOT NULL DEFAULT false,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
   -- Preview lineage (docs/previews-and-acl.md): previews are registry apps too,
   -- flagged with their parent app + PR.
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS preview_of text;
@@ -231,6 +239,8 @@ const BOOT_DDL = `
   CREATE INDEX IF NOT EXISTS jobs_drain_idx ON jobs(status, next_attempt_at);
   CREATE INDEX IF NOT EXISTS jobs_kind_idx ON jobs(kind);
   CREATE INDEX IF NOT EXISTS jobs_name_idx ON jobs(name);
+  CREATE UNIQUE INDEX IF NOT EXISTS jobs_github_actions_active_target_idx ON jobs(name)
+    WHERE status = 'running' AND payload->>'source' = 'github_actions_oidc';
 
   CREATE TABLE IF NOT EXISTS job_steps (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

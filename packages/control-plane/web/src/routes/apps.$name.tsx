@@ -78,20 +78,34 @@ function AppDetailPage() {
     queryFn: () => api.appSettings(name),
   });
   const updateAppSettings = useMutation({
-    mutationFn: (autoPreviewDeploys: boolean) => api.updateAppSettings(name, { autoPreviewDeploys }),
-    onSuccess: (updated) => {
+    mutationFn: (patch: { readonly autoPreviewDeploys?: boolean; readonly autoPushDeploys?: boolean }) =>
+      api.updateAppSettings(name, patch),
+    onSuccess: (updated, patch) => {
       queryClient.setQueryData(["appSettings", name], updated);
-      toast.success(
-        updated.settings.autoPreviewDeploys
-          ? "Automatic PR preview deploys enabled"
-          : "Automatic PR preview deploys disabled",
-      );
+      if (patch.autoPreviewDeploys !== undefined) {
+        toast.success(
+          updated.settings.autoPreviewDeploys
+            ? "Automatic PR preview deploys enabled"
+            : "Automatic PR preview deploys disabled",
+        );
+      }
+      if (patch.autoPushDeploys !== undefined) {
+        toast.success(
+          updated.settings.autoPushDeploys !== false
+            ? "Automatic push deploys enabled"
+            : "Automatic push deploys disabled",
+        );
+      }
     },
     onError: (error) => toast.error(message(error)),
   });
   const history = useQuery({
     queryKey: ["history", name] as const,
     queryFn: () => api.appHistory(name),
+    refetchInterval: (query) => {
+      const list = query.state.data?.history ?? [];
+      return list.some((job) => job.status === "pending" || job.status === "running") ? 3_000 : false;
+    },
   });
   const acl = useQuery({
     queryKey: ["acl", name] as const,
@@ -158,15 +172,21 @@ function AppDetailPage() {
     remove.mutate();
   };
 
+  const hasInFlightDeploy = (history.data?.history ?? []).some(
+    (job) => job.status === "pending" || job.status === "running",
+  );
+  const autoPushEnabled = appSettings.data?.settings.autoPushDeploys !== false;
+
   const navItems: ReadonlyArray<{
     readonly id: AppSection;
     readonly label: string;
     readonly icon: typeof WrenchIcon;
     readonly count?: number;
+    readonly activeSpinner?: boolean;
   }> = [
     { id: "tools", label: "Tools", icon: WrenchIcon, count: tools.length },
     { id: "previews", label: "Previews", icon: GitPullRequestIcon, count: previews.data?.length ?? 0 },
-    { id: "history", label: "Deploy history", icon: HistoryIcon },
+    { id: "history", label: "Deploy history", icon: HistoryIcon, activeSpinner: hasInFlightDeploy },
     { id: "access", label: "Access", icon: UsersIcon },
   ];
 
@@ -244,7 +264,9 @@ function AppDetailPage() {
                       <Icon className="size-4 shrink-0" />
                       {item.label}
                     </span>
-                    {item.count !== undefined && (
+                    {item.activeSpinner ? (
+                      <Loader2Icon className="size-3.5 animate-spin text-primary" />
+                    ) : item.count !== undefined && (
                       <span
                         className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${
                           active ? "bg-background text-foreground" : "bg-muted/80 text-muted-foreground"
@@ -299,7 +321,9 @@ function AppDetailPage() {
                       size="sm"
                       disabled={appSettings.isPending || updateAppSettings.isPending}
                       onClick={() =>
-                        updateAppSettings.mutate(!(appSettings.data?.settings.autoPreviewDeploys ?? false))
+                        updateAppSettings.mutate({
+                          autoPreviewDeploys: !(appSettings.data?.settings.autoPreviewDeploys ?? false),
+                        })
                       }
                     >
                       {appSettings.data?.settings.autoPreviewDeploys ? "Enabled" : "Disabled"}
@@ -358,6 +382,11 @@ function AppDetailPage() {
                                 </span>
                               )}
                             </div>
+                            {preview.runUrl && (
+                              <a className="text-xs text-muted-foreground hover:underline" href={preview.runUrl} target="_blank" rel="noreferrer">
+                                GitHub Actions logs
+                              </a>
+                            )}
                             {preview.status === "failed" && preview.error && (
                               <p className="text-xs text-destructive">{preview.error}</p>
                             )}
@@ -371,53 +400,97 @@ function AppDetailPage() {
 
               {section === "history" && (
                 <>
+                  {app?.previewOf == null && (
+                    <div className="flex items-center justify-between gap-4 rounded-md border px-3 py-2.5 text-sm">
+                      <div>
+                        <div className="font-medium">Automatic deploys on push</div>
+                        <div className="text-xs text-muted-foreground">
+                          Automatically redeploy this app whenever commits are pushed to its default branch.
+                        </div>
+                      </div>
+                      <Button
+                        variant={autoPushEnabled ? "default" : "outline"}
+                        size="sm"
+                        disabled={appSettings.isPending || updateAppSettings.isPending}
+                        onClick={() => updateAppSettings.mutate({ autoPushDeploys: !autoPushEnabled })}
+                      >
+                        {autoPushEnabled ? "Enabled" : "Disabled"}
+                      </Button>
+                    </div>
+                  )}
                   {history.isPending && <p className="text-sm text-muted-foreground">Loading history…</p>}
                   {history.isError && <p className="text-sm text-destructive">⚠ {message(history.error)}</p>}
                   {(history.data?.history.length ?? 0) === 0 && !history.isPending ? (
-                    <p className="text-sm text-muted-foreground">No provisioning jobs recorded for this app yet.</p>
+                    <p className="text-sm text-muted-foreground">No deploy jobs recorded for this app yet.</p>
                   ) : (
                     <ul className="flex flex-col gap-3">
-                      {history.data?.history.map((job) => (
-                        <li key={job.jobId} className="rounded-md border p-3 text-sm">
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="flex items-center gap-2">
-                              {job.status === "succeeded" ? (
-                                <Badge variant="success">succeeded</Badge>
-                              ) : job.status === "failed" ? (
-                                <Badge variant="destructive">failed</Badge>
-                              ) : (
-                                <Badge variant="secondary">
-                                  <Loader2Icon className="size-3 animate-spin" /> running
-                                </Badge>
-                              )}
-                              <span className="font-medium">{String(job.spec.target ?? "cloudflare")}</span>
-                              {(job.spec.previewOf as string | undefined) !== undefined && (
-                                <Badge variant="secondary">preview PR #{String(job.spec.previewPr ?? "")}</Badge>
-                              )}
-                            </span>
-                            <span className="text-xs text-muted-foreground">{job.jobId}</span>
-                          </div>
-                          {job.error !== undefined && (
-                            <p className="mt-2 text-xs text-destructive">{job.error}</p>
-                          )}
-                          <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                            {job.steps.map((step) => (
-                              <li key={step.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                {step.state === "done" ? (
-                                  <CheckIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
-                                ) : step.state === "failed" ? (
-                                  <XIcon className="size-3 text-destructive" />
-                                ) : step.state === "running" ? (
-                                  <Loader2Icon className="size-3 animate-spin text-primary" />
+                      {history.data?.history.map((job) => {
+                        const isPushDeploy = job.kind === "deploy_app";
+                        const runUrl = typeof job.spec.runUrl === "string" ? job.spec.runUrl : undefined;
+                        const headSha = typeof job.spec.headSha === "string" ? job.spec.headSha : undefined;
+                        const commitMessage = typeof job.spec.commitMessage === "string" ? job.spec.commitMessage : undefined;
+                        const refName = typeof job.spec.ref === "string"
+                          ? job.spec.ref.replace(/^refs\/heads\//, "")
+                          : undefined;
+                        return (
+                          <li key={job.jobId} className="rounded-md border p-3 text-sm">
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="flex flex-wrap items-center gap-2">
+                                {job.status === "succeeded" ? (
+                                  <Badge variant="success">succeeded</Badge>
+                                ) : job.status === "failed" || job.status === "dead" ? (
+                                  <Badge variant="destructive">failed</Badge>
                                 ) : (
-                                  <span className="size-1.5 rounded-full bg-current" />
+                                  <Badge variant="secondary">
+                                    <Loader2Icon className="size-3 animate-spin" />{" "}
+                                    {job.status === "pending" ? "queued" : "deploying"}
+                                  </Badge>
                                 )}
-                                {step.label}
-                              </li>
-                            ))}
-                          </ol>
-                        </li>
-                      ))}
+                                <span className="font-medium">
+                                  {isPushDeploy ? "push deploy" : String(job.spec.target ?? "cloudflare")}
+                                </span>
+                                {headSha !== undefined && (
+                                  <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{headSha.slice(0, 7)}</code>
+                                )}
+                                {refName !== undefined && (
+                                  <Badge variant="secondary">{refName}</Badge>
+                                )}
+                                {(job.spec.previewOf as string | undefined) !== undefined && (
+                                  <Badge variant="secondary">preview PR #{String(job.spec.previewPr ?? "")}</Badge>
+                                )}
+                              </span>
+                              <span className="text-xs text-muted-foreground">{job.jobId}</span>
+                            </div>
+                            {runUrl && (
+                              <a className="text-xs text-muted-foreground hover:underline" href={runUrl} target="_blank" rel="noreferrer">
+                                GitHub Actions logs
+                              </a>
+                            )}
+                            {commitMessage !== undefined && (
+                              <p className="mt-1.5 truncate text-xs text-muted-foreground">{commitMessage}</p>
+                            )}
+                            {job.error !== undefined && (
+                              <p className="mt-2 text-xs text-destructive">{job.error}</p>
+                            )}
+                            <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                              {job.steps.map((step) => (
+                                <li key={step.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                  {step.state === "done" ? (
+                                    <CheckIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
+                                  ) : step.state === "failed" ? (
+                                    <XIcon className="size-3 text-destructive" />
+                                  ) : step.state === "running" ? (
+                                    <Loader2Icon className="size-3 animate-spin text-primary" />
+                                  ) : (
+                                    <span className="size-1.5 rounded-full bg-current" />
+                                  )}
+                                  {step.label}
+                                </li>
+                              ))}
+                            </ol>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </>

@@ -107,6 +107,7 @@ export const PreviewRow = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   status: Schema.Literals(["deploying", "tearing_down", "failed", "unknown", "up", "down"]),
   jobId: Schema.optional(Schema.String),
+  runUrl: Schema.optional(Schema.String),
   error: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type PreviewRow = typeof PreviewRow.Type;
@@ -115,6 +116,7 @@ export const AppSettingsResponse = Schema.Struct({
   name: Schema.String,
   settings: Schema.Struct({
     autoPreviewDeploys: Schema.optional(Schema.Boolean),
+    autoPushDeploys: Schema.optional(Schema.Boolean),
   }),
 });
 export type AppSettingsResponse = typeof AppSettingsResponse.Type;
@@ -348,12 +350,14 @@ export type ProvisionStep = typeof ProvisionStep.Type;
 
 export const ProvisionStatus = Schema.Struct({
   jobId: Schema.String,
+  kind: Schema.optional(Schema.String),
   name: Schema.String,
   status: Schema.Literals(["pending", "running", "succeeded", "failed", "dead"]),
   steps: Schema.Array(ProvisionStep),
   result: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   error: Schema.optional(Schema.String),
   spec: Schema.Record(Schema.String, Schema.Unknown),
+  createdAt: Schema.optional(Schema.String),
 });
 export type ProvisionStatus = typeof ProvisionStatus.Type;
 
@@ -425,7 +429,10 @@ const OpsApi = HttpApi.make("ControlPlane")
       }))
       .add(HttpApiEndpoint.patch("updateAppSettings", "/apps/:name/settings", {
         params: { name: Schema.String },
-        payload: Schema.Struct({ autoPreviewDeploys: Schema.optional(Schema.Boolean) }),
+        payload: Schema.Struct({
+          autoPreviewDeploys: Schema.optional(Schema.Boolean),
+          autoPushDeploys: Schema.optional(Schema.Boolean),
+        }),
         success: AppSettingsResponse,
         error: Unauthorized,
       }))
@@ -658,8 +665,10 @@ export const api = {
     clientPromise.then((client) => run(client.createPreview({ params: { name }, payload: { pr } }))),
   previews: () => clientPromise.then((client) => run(client.previews())),
   appSettings: (name: string) => clientPromise.then((client) => run(client.appSettings({ params: { name } }))),
-  updateAppSettings: (name: string, patch: { readonly autoPreviewDeploys?: boolean }) =>
-    clientPromise.then((client) => run(client.updateAppSettings({ params: { name }, payload: patch }))),
+  updateAppSettings: (
+    name: string,
+    patch: { readonly autoPreviewDeploys?: boolean; readonly autoPushDeploys?: boolean },
+  ) => clientPromise.then((client) => run(client.updateAppSettings({ params: { name }, payload: patch }))),
   appHistory: (name: string) => clientPromise.then((client) => run(client.appHistory({ params: { name } }))),
 
   appAcl: (name: string) => clientPromise.then((client) => run(client.appAcl({ params: { name } }))),

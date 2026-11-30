@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 // node_modules/.alchemy/.git/.tsbuildinfo are never shipped. `dist` dirs are
 // skipped EXCEPT the built SPA (web/dist): the worker's assets.directory
@@ -19,23 +19,34 @@ export const materializeCloudflareTemplate = async (
   templateRoot: string,
   name: string,
   features: ReadonlyArray<string> = [],
+  githubActions = false,
 ): Promise<Record<string, string>> => {
   const files: Record<string, string> = {};
-  const visit = async (directory: string): Promise<void> => {
+  const visit = async (root: string, directory: string, prefix = ""): Promise<void> => {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (ALWAYS_SKIPPED.has(entry.name) || entry.name.endsWith(".tsbuildinfo")) continue;
       const source = join(directory, entry.name);
       // Skip `dist` dirs unless this one IS the built SPA.
       if (entry.name === "dist" && !source.endsWith(SPA_DIST_SUFFIX)) continue;
       if (entry.isDirectory()) {
-        await visit(source);
+        await visit(root, source, prefix);
         continue;
       }
-      const filePath = relative(templateRoot, source).replaceAll("\\", "/");
+      const filePath = prefix + relative(root, source).replaceAll("\\", "/");
       files[filePath] = await readFile(source, "utf8");
     }
   };
-  await visit(templateRoot);
+  await visit(templateRoot, templateRoot);
+
+  if (githubActions) {
+    const uiRoot = join(dirname(templateRoot), "ui");
+    await visit(uiRoot, uiRoot, "ui/");
+    const webPackage = JSON.parse(files["web/package.json"]!) as { dependencies: Record<string, string> };
+    webPackage.dependencies["@vibevarium/ui"] = "workspace:*";
+    files["web/package.json"] = `${JSON.stringify(webPackage, null, 2)}\n`;
+    files["web/src/index.css"] = files["web/src/index.css"]!.replace("../../../ui/src", "../../ui/src");
+    files["pnpm-workspace.yaml"] = "packages:\n  - web\n  - ui\n";
+  }
 
   const packageJson = JSON.parse(files["package.json"]!) as {
     name: string;
