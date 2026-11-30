@@ -25,6 +25,7 @@ export const RegisterAppInput = Schema.Struct({
   /** Preview lineage (docs/previews-and-acl.md) — set by the scaffold on preview apps. */
   previewOf: Schema.optional(Schema.String),
   previewPr: Schema.optional(Schema.String),
+  repoUrl: Schema.optional(Schema.String),
 });
 export type RegisterAppInput = typeof RegisterAppInput.Type;
 
@@ -65,6 +66,7 @@ export class Registry extends Context.Service<Registry, {
             oidcClientId: input.oidcClientId,
             previewOf: input.previewOf ?? null,
             previewPr: input.previewPr ?? null,
+            ...(input.repoUrl === undefined ? {} : { repoUrl: input.repoUrl }),
           },
         }).returning();
         return app;

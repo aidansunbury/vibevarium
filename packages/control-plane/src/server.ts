@@ -153,7 +153,22 @@ const makeGated = (options: { readonly authEnabled: boolean; readonly guiAuthEna
         })
     : <E, R>(handler: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) => handler;
 
-const operationalRoutes = (options: { readonly authEnabled: boolean; readonly guiAuthEnabled: boolean }) =>
+const appSiteUrl = (url: string): string => url.replace(/\/mcp\/?$/, "");
+
+const enrichApp = <T extends { readonly name: string; readonly url: string; readonly repoUrl: string | null; readonly previewOf: string | null }>(
+  app: T,
+  githubOrg?: string,
+) => ({
+  ...app,
+  siteUrl: appSiteUrl(app.url),
+  repoUrl: app.repoUrl ?? (githubOrg === undefined ? null : `https://github.com/${githubOrg}/${app.previewOf ?? app.name}`),
+});
+
+const operationalRoutes = (options: {
+  readonly authEnabled: boolean;
+  readonly guiAuthEnabled: boolean;
+  readonly githubOrg?: string | undefined;
+}) =>
   HttpRouter.use((router) =>
     Effect.gen(function*() {
       const registry = yield* Registry;
@@ -196,9 +211,10 @@ const operationalRoutes = (options: { readonly authEnabled: boolean; readonly gu
       yield* router.add("GET", "/apps", gated(Effect.gen(function*() {
         const actor = yield* Effect.serviceOption(CurrentActor);
         const allApps = yield* registry.list();
-        const apps = Option.isSome(actor) && Option.isSome(aclOption)
+        const visibleApps = Option.isSome(actor) && Option.isSome(aclOption)
           ? yield* Effect.filter(allApps, (app) => aclOption.value.canAccess(app.name, actor.value.sub))
           : allApps;
+        const apps = visibleApps.map((app) => enrichApp(app, options.githubOrg));
         return yield* HttpServerResponse.json({ apps });
       })));
 
@@ -206,7 +222,10 @@ const operationalRoutes = (options: { readonly authEnabled: boolean; readonly gu
         const actor = yield* Effect.serviceOption(CurrentActor);
         const [allApps, allTools] = yield* Effect.all([registry.list(), directory.list()]);
         if (Option.isNone(actor) || Option.isNone(aclOption)) {
-          return yield* HttpServerResponse.json({ apps: allApps, tools: allTools });
+          return yield* HttpServerResponse.json({
+            apps: allApps.map((app) => enrichApp(app, options.githubOrg)),
+            tools: allTools,
+          });
         }
         const allowed = new Set<string>();
         for (const app of allApps) {
@@ -215,7 +234,7 @@ const operationalRoutes = (options: { readonly authEnabled: boolean; readonly gu
           }
         }
         return yield* HttpServerResponse.json({
-          apps: allApps.filter((app) => allowed.has(app.name)),
+          apps: allApps.filter((app) => allowed.has(app.name)).map((app) => enrichApp(app, options.githubOrg)),
           tools: allTools.filter((tool) => allowed.has(tool.appName)),
         });
       })));
@@ -389,7 +408,9 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(configLayer),
       Layer.provide(aclLayer),
     ),
-    operationalRoutes({ authEnabled, guiAuthEnabled }).pipe(Layer.provide(aclLayer)),
+    operationalRoutes({ authEnabled, guiAuthEnabled, githubOrg: options.scaffold?.github?.org }).pipe(
+      Layer.provide(aclLayer),
+    ),
     eventsRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
       Layer.provide(eventsLayer),
       Layer.provide(aclLayer),

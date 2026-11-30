@@ -1,8 +1,20 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Trash2Icon } from "@vibevarium/ui/lib/icons";
-import { api, type AppRow, type AppAcl } from "../api";
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  GitBranchIcon,
+  GitPullRequestIcon,
+  GlobeIcon,
+  HistoryIcon,
+  Loader2Icon,
+  Trash2Icon,
+  UsersIcon,
+  WrenchIcon,
+  XIcon,
+} from "@vibevarium/ui/lib/icons";
+import { api, type AclMember, type AppAcl, type AppRow } from "../api";
 import { Badge } from "@vibevarium/ui/components/badge";
 import { Button } from "@vibevarium/ui/components/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@vibevarium/ui/components/card";
@@ -10,10 +22,9 @@ import { Input } from "@vibevarium/ui/components/input";
 import { Label } from "@vibevarium/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@vibevarium/ui/components/select";
 import { Separator } from "@vibevarium/ui/components/separator";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@vibevarium/ui/components/tabs";
 import { toast } from "@vibevarium/ui/lib/toast";
-import { Check, Loader2, X } from "lucide-react";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
+import { deployedSiteUrl, httpRepoUrl } from "./index";
 
 export const Route = createFileRoute("/apps/$name")({ component: AppDetailPage });
 
@@ -27,10 +38,29 @@ const statusVariant = (status: AppRow["status"]) =>
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+const displayUrl = (raw: string): string => {
+  try {
+    const parsed = new URL(raw);
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return path.length > 0 ? `${parsed.host}${path}` : parsed.host;
+  } catch {
+    return raw;
+  }
+};
+
+type AppSection = "tools" | "previews" | "history" | "access";
+
+const memberDisplayName = (member: AclMember): string =>
+  member.userName?.trim() || member.userEmail?.trim() || member.userSub;
+
+const creatorDisplayName = (acl: AppAcl): string | null =>
+  acl.createdByName?.trim() || acl.createdByEmail?.trim() || acl.createdBy;
+
 function AppDetailPage() {
   const { name } = Route.useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [section, setSection] = useState<AppSection>("tools");
   const directory = useQuery(directoryQuery);
   const previews = useQuery({
     queryKey: ["previews", name] as const,
@@ -98,11 +128,25 @@ function AppDetailPage() {
 
   const app = directory.data?.apps.find((candidate) => candidate.name === name) ?? null;
   const tools = directory.data?.tools.filter((tool) => tool.appName === name) ?? [];
+  const siteUrl = app !== null ? deployedSiteUrl(app) : null;
+  const repoUrl = app !== null ? httpRepoUrl(app) : null;
 
   const confirmDelete = () => {
     if (!globalThis.confirm?.(`Delete app ${name}? This stops the app and removes its registry entry.`)) return;
     remove.mutate();
   };
+
+  const navItems: ReadonlyArray<{
+    readonly id: AppSection;
+    readonly label: string;
+    readonly icon: typeof WrenchIcon;
+    readonly count?: number;
+  }> = [
+    { id: "tools", label: "Tools", icon: WrenchIcon, count: tools.length },
+    { id: "previews", label: "Previews", icon: GitPullRequestIcon, count: previews.data?.length ?? 0 },
+    { id: "history", label: "Deploy history", icon: HistoryIcon },
+    { id: "access", label: "Access", icon: UsersIcon },
+  ];
 
   return (
     <div className="flex flex-col gap-4">
@@ -119,166 +163,235 @@ function AppDetailPage() {
             {app?.previewOf != null && <Badge variant="secondary">preview of {app.previewOf}</Badge>}
           </CardTitle>
           {app !== null && (
-            <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <Badge variant={statusVariant(app.status)}>{app.status}</Badge>
-              <span>{app.url}</span>
+              {siteUrl !== null && (
+                <a
+                  href={siteUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-foreground/85 underline-offset-4 hover:text-foreground hover:underline"
+                >
+                  <GlobeIcon className="size-3.5 text-muted-foreground" />
+                  {displayUrl(siteUrl)}
+                  <ArrowUpRightIcon className="size-3 text-muted-foreground" />
+                </a>
+              )}
+              {repoUrl !== null && (
+                <a
+                  href={repoUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 underline-offset-4 hover:text-foreground hover:underline"
+                >
+                  <GitBranchIcon className="size-3.5" />
+                  {displayUrl(repoUrl)}
+                  <ArrowUpRightIcon className="size-3 opacity-70" />
+                </a>
+              )}
               <span className="text-muted-foreground">· last seen {app.lastSeenAt ?? "never"}</span>
               {app.lastError !== null && <span className="text-destructive">· last error {app.lastError}</span>}
             </CardDescription>
           )}
         </CardHeader>
         <CardContent>
-          <Tabs defaultValue="tools">
-            <TabsList>
-              <TabsTrigger value="tools">Tools ({tools.length})</TabsTrigger>
-              <TabsTrigger value="previews">Previews ({previews.data?.length ?? 0})</TabsTrigger>
-              <TabsTrigger value="history">Deploy history</TabsTrigger>
-              <TabsTrigger value="access">Access</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="tools" className="flex flex-col gap-4 pt-4">
-              {directory.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
-              {directory.isError && <p className="text-sm text-destructive">⚠ {message(directory.error)}</p>}
-              <div className="flex flex-col gap-2">
-                {tools.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No discovered tools — run discovery.</p>
-                ) : (
-                  <ul className="flex flex-col gap-3">
-                    {tools.map((tool) => (
-                      <li key={tool.gatewayName}>
-                        <div className="flex items-center gap-2">
-                          <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{tool.gatewayName}</code>
-                          {tool.stale && <Badge variant="secondary">stale</Badge>}
-                        </div>
-                        {tool.descriptor.description !== undefined && (
-                          <div className="mt-0.5 text-sm text-muted-foreground">{tool.descriptor.description}</div>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </TabsContent>
-
-            <TabsContent value="previews" className="flex flex-col gap-4 pt-4">
-              <NewPreviewForm
-                isPending={createPreview.isPending}
-                onSubmit={(pr) => createPreview.mutate(pr)}
-              />
-              <Separator />
-              {previews.isPending && <p className="text-sm text-muted-foreground">Loading previews…</p>}
-              {(previews.data?.length ?? 0) === 0 && !previews.isPending ? (
-                <p className="text-sm text-muted-foreground">
-                  No previews yet. A preview is a PR-scoped copy of this app — own Worker, D1,
-                  hostname, and OIDC client — torn down on PR close.
-                </p>
-              ) : (
-                <ul className="flex flex-col gap-2">
-                  {previews.data?.map((preview) => (
-                    <li
-                      key={preview.name}
-                      className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Badge variant={statusVariant(preview.status)}>{preview.status}</Badge>
-                        <span className="font-medium">{preview.name}</span>
-                        {preview.previewPr !== null && (
-                          <span className="text-muted-foreground">PR #{preview.previewPr}</span>
-                        )}
-                      </span>
-                      <a
-                        className="text-xs text-muted-foreground underline-offset-4 hover:underline"
-                        href={preview.url}
-                        target="_blank"
-                        rel="noreferrer"
+          <div className="flex flex-col gap-6 md:flex-row">
+            <nav
+              role="tablist"
+              aria-label="App sections"
+              aria-orientation="vertical"
+              className="flex shrink-0 gap-1 overflow-x-auto border-b pb-3 md:w-52 md:flex-col md:overflow-visible md:border-r md:border-b-0 md:pr-4 md:pb-0"
+            >
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSection(item.id)}
+                    className={`flex items-center justify-between gap-2 rounded-md px-3 py-2 text-left text-sm whitespace-nowrap transition-colors ${
+                      active
+                        ? "bg-muted font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Icon className="size-4 shrink-0" />
+                      {item.label}
+                    </span>
+                    {item.count !== undefined && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${
+                          active ? "bg-background text-foreground" : "bg-muted/80 text-muted-foreground"
+                        }`}
                       >
-                        {preview.url}
-                      </a>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </TabsContent>
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
 
-            <TabsContent value="history" className="flex flex-col gap-3 pt-4">
-              {history.isPending && <p className="text-sm text-muted-foreground">Loading history…</p>}
-              {history.isError && <p className="text-sm text-destructive">⚠ {message(history.error)}</p>}
-              {(history.data?.history.length ?? 0) === 0 && !history.isPending ? (
-                <p className="text-sm text-muted-foreground">No provisioning jobs recorded for this app yet.</p>
-              ) : (
-                <ul className="flex flex-col gap-3">
-                  {history.data?.history.map((job) => (
-                    <li key={job.jobId} className="rounded-md border p-3 text-sm">
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="flex items-center gap-2">
-                          {job.status === "succeeded" ? (
-                            <Badge variant="success">succeeded</Badge>
-                          ) : job.status === "failed" ? (
-                            <Badge variant="destructive">failed</Badge>
-                          ) : (
-                            <Badge variant="secondary">
-                              <Loader2 className="size-3 animate-spin" /> running
-                            </Badge>
-                          )}
-                          <span className="font-medium">{String(job.spec.target ?? "cloudflare")}</span>
-                          {(job.spec.previewOf as string | undefined) !== undefined && (
-                            <Badge variant="secondary">preview PR #{String(job.spec.previewPr ?? "")}</Badge>
-                          )}
-                        </span>
-                        <span className="text-xs text-muted-foreground">{job.jobId}</span>
-                      </div>
-                      {job.error !== undefined && (
-                        <p className="mt-2 text-xs text-destructive">{job.error}</p>
-                      )}
-                      <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                        {job.steps.map((step) => (
-                          <li key={step.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                            {step.state === "done" ? (
-                              <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
-                            ) : step.state === "failed" ? (
-                              <X className="size-3 text-destructive" />
-                            ) : step.state === "running" ? (
-                              <Loader2 className="size-3 animate-spin text-primary" />
-                            ) : (
-                              <span className="size-1.5 rounded-full bg-current" />
+            <div role="tabpanel" className="flex min-w-0 flex-1 flex-col gap-4">
+              {section === "tools" && (
+                <>
+                  {directory.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
+                  {directory.isError && <p className="text-sm text-destructive">⚠ {message(directory.error)}</p>}
+                  <div className="flex flex-col gap-2">
+                    {tools.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">No discovered tools — run discovery.</p>
+                    ) : (
+                      <ul className="flex flex-col gap-3">
+                        {tools.map((tool) => (
+                          <li key={tool.gatewayName}>
+                            <div className="flex items-center gap-2">
+                              <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{tool.gatewayName}</code>
+                              {tool.stale && <Badge variant="secondary">stale</Badge>}
+                            </div>
+                            {tool.descriptor.description !== undefined && (
+                              <div className="mt-0.5 text-sm text-muted-foreground">{tool.descriptor.description}</div>
                             )}
-                            {step.label}
                           </li>
                         ))}
-                      </ol>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </TabsContent>
-
-            <TabsContent value="access" className="flex flex-col gap-4 pt-4">
-              {acl.isPending && <p className="text-sm text-muted-foreground">Loading access…</p>}
-              {acl.isError && <p className="text-sm text-destructive">⚠ {message(acl.error)}</p>}
-              {acl.data !== undefined && (
-                <>
-                  <AccessPanel
-                  acl={acl.data}
-                  isAdmin={acl.data.caller.isAdmin}
-                  onSetVisibility={(visibility) => setVisibility.mutate(visibility)}
-                  visibilityPending={setVisibility.isPending}
-                  onAddMember={(sub, role) => addMember.mutate({ sub, role })}
-                  addMemberPending={addMember.isPending}
-                  onRemoveMember={(sub) => removeMember.mutate(sub)}
-                  removeMemberPending={removeMember.isPending}
-                />
-                {acl.data.caller.isAdmin && (
-                  <>
-                    <Separator />
-                    <AppSecretsPanel app={name} />
-                  </>
-                )}
+                      </ul>
+                    )}
+                  </div>
                 </>
               )}
-            </TabsContent>
-          </Tabs>
 
-          <div className="mt-4 flex justify-end border-t pt-4">
+              {section === "previews" && (
+                <>
+                  <NewPreviewForm
+                    isPending={createPreview.isPending}
+                    onSubmit={(pr) => createPreview.mutate(pr)}
+                  />
+                  <Separator />
+                  {previews.isPending && <p className="text-sm text-muted-foreground">Loading previews…</p>}
+                  {(previews.data?.length ?? 0) === 0 && !previews.isPending ? (
+                    <p className="text-sm text-muted-foreground">
+                      No previews yet. A preview is a PR-scoped copy of this app — own Worker, D1,
+                      hostname, and OIDC client — torn down on PR close.
+                    </p>
+                  ) : (
+                    <ul className="flex flex-col gap-2">
+                      {previews.data?.map((preview) => {
+                        const previewSiteUrl = preview.url.replace(/\/mcp\/?$/, "");
+                        return (
+                          <li
+                            key={preview.name}
+                            className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
+                          >
+                            <span className="flex items-center gap-2">
+                              <Badge variant={statusVariant(preview.status)}>{preview.status}</Badge>
+                              <span className="font-medium">{preview.name}</span>
+                              {preview.previewPr !== null && (
+                                <span className="text-muted-foreground">PR #{preview.previewPr}</span>
+                              )}
+                            </span>
+                            <a
+                              className="text-xs text-muted-foreground underline-offset-4 hover:underline"
+                              href={previewSiteUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {previewSiteUrl}
+                            </a>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </>
+              )}
+
+              {section === "history" && (
+                <>
+                  {history.isPending && <p className="text-sm text-muted-foreground">Loading history…</p>}
+                  {history.isError && <p className="text-sm text-destructive">⚠ {message(history.error)}</p>}
+                  {(history.data?.history.length ?? 0) === 0 && !history.isPending ? (
+                    <p className="text-sm text-muted-foreground">No provisioning jobs recorded for this app yet.</p>
+                  ) : (
+                    <ul className="flex flex-col gap-3">
+                      {history.data?.history.map((job) => (
+                        <li key={job.jobId} className="rounded-md border p-3 text-sm">
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="flex items-center gap-2">
+                              {job.status === "succeeded" ? (
+                                <Badge variant="success">succeeded</Badge>
+                              ) : job.status === "failed" ? (
+                                <Badge variant="destructive">failed</Badge>
+                              ) : (
+                                <Badge variant="secondary">
+                                  <Loader2Icon className="size-3 animate-spin" /> running
+                                </Badge>
+                              )}
+                              <span className="font-medium">{String(job.spec.target ?? "cloudflare")}</span>
+                              {(job.spec.previewOf as string | undefined) !== undefined && (
+                                <Badge variant="secondary">preview PR #{String(job.spec.previewPr ?? "")}</Badge>
+                              )}
+                            </span>
+                            <span className="text-xs text-muted-foreground">{job.jobId}</span>
+                          </div>
+                          {job.error !== undefined && (
+                            <p className="mt-2 text-xs text-destructive">{job.error}</p>
+                          )}
+                          <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                            {job.steps.map((step) => (
+                              <li key={step.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                {step.state === "done" ? (
+                                  <CheckIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
+                                ) : step.state === "failed" ? (
+                                  <XIcon className="size-3 text-destructive" />
+                                ) : step.state === "running" ? (
+                                  <Loader2Icon className="size-3 animate-spin text-primary" />
+                                ) : (
+                                  <span className="size-1.5 rounded-full bg-current" />
+                                )}
+                                {step.label}
+                              </li>
+                            ))}
+                          </ol>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+
+              {section === "access" && (
+                <>
+                  {acl.isPending && <p className="text-sm text-muted-foreground">Loading access…</p>}
+                  {acl.isError && <p className="text-sm text-destructive">⚠ {message(acl.error)}</p>}
+                  {acl.data !== undefined && (
+                    <>
+                      <AccessPanel
+                        acl={acl.data}
+                        isAdmin={acl.data.caller.isAdmin}
+                        onSetVisibility={(visibility) => setVisibility.mutate(visibility)}
+                        visibilityPending={setVisibility.isPending}
+                        onAddMember={(sub, role) => addMember.mutate({ sub, role })}
+                        addMemberPending={addMember.isPending}
+                        onRemoveMember={(sub) => removeMember.mutate(sub)}
+                        removeMemberPending={removeMember.isPending}
+                      />
+                      {acl.data.caller.isAdmin && (
+                        <>
+                          <Separator />
+                          <AppSecretsPanel app={name} />
+                        </>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-6 flex justify-end border-t pt-4">
             <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={confirmDelete}>
               <Trash2Icon data-icon="inline-start" />
               {remove.isPending ? "Deleting…" : "Delete app"}
@@ -309,11 +422,14 @@ function AccessPanel({
   onRemoveMember: (sub: string) => void;
   removeMemberPending: boolean;
 }) {
+  const creatorLabel = creatorDisplayName(acl);
+  const creatorIsSubOnly = !acl.createdByName && !acl.createdByEmail;
+
   return (
     <>
       <div className="flex flex-col gap-2">
         <Label>Visibility</Label>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Select
             value={acl.visibility}
             onValueChange={(value) => onSetVisibility(value as "internal" | "restricted")}
@@ -333,9 +449,14 @@ function AccessPanel({
               : "Only named members can access this app."}
           </p>
         </div>
-        {acl.createdBy !== null && (
-          <p className="text-xs text-muted-foreground">
-            Created by <code className="rounded bg-muted px-1 py-0.5">{acl.createdBy}</code>
+        {creatorLabel !== null && (
+          <p className="text-xs text-muted-foreground" title={acl.createdBy ?? undefined}>
+            Created by{" "}
+            {creatorIsSubOnly ? (
+              <code className="rounded bg-muted px-1 py-0.5">{creatorLabel}</code>
+            ) : (
+              <span className="font-medium text-foreground">{creatorLabel}</span>
+            )}
           </p>
         )}
       </div>
@@ -350,28 +471,43 @@ function AccessPanel({
           </p>
         ) : (
           <ul className="flex flex-col gap-2">
-            {acl.members.map((member) => (
-              <li
-                key={member.userSub}
-                className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
-              >
-                <span className="flex items-center gap-2">
-                  <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{member.userSub}</code>
-                  <Badge variant={member.role === "admin" ? "default" : "secondary"}>{member.role}</Badge>
-                  {member.source === "external" && <Badge variant="secondary">synced</Badge>}
-                </span>
-                {isAdmin && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={removeMemberPending}
-                    onClick={() => onRemoveMember(member.userSub)}
-                  >
-                    Remove
-                  </Button>
-                )}
-              </li>
-            ))}
+            {acl.members.map((member) => {
+              const displayName = memberDisplayName(member);
+              const isSubOnly = !member.userName && !member.userEmail;
+              const secondaryEmail =
+                member.userName && member.userEmail && member.userEmail !== member.userName
+                  ? member.userEmail
+                  : null;
+              return (
+                <li
+                  key={member.userSub}
+                  className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
+                >
+                  <span className="flex min-w-0 flex-wrap items-center gap-2" title={member.userSub}>
+                    {isSubOnly ? (
+                      <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{displayName}</code>
+                    ) : (
+                      <span className="font-medium text-foreground">{displayName}</span>
+                    )}
+                    {secondaryEmail !== null && (
+                      <span className="text-xs text-muted-foreground">{secondaryEmail}</span>
+                    )}
+                    <Badge variant={member.role === "admin" ? "default" : "secondary"}>{member.role}</Badge>
+                    {member.source === "external" && <Badge variant="secondary">synced</Badge>}
+                  </span>
+                  {isAdmin && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={removeMemberPending}
+                      onClick={() => onRemoveMember(member.userSub)}
+                    >
+                      Remove
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
