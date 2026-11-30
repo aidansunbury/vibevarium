@@ -48,7 +48,7 @@ else
     | python3 -c "import sys,json;d=json.load(sys.stdin);assert d.get('status')=='ok',d;print('  created org $ORG')"
 fi
 
-# 3. Enable DCR for global clients and the organization issuer for org users.
+# 3. Enable DCR for global clients and org users.
 for dcr_org in built-in "$ORG"; do
   CUR=$(api GET "/api/get-organization?id=admin/$dcr_org" | python3 -c "import sys,json;print((json.load(sys.stdin).get('data') or {}).get('dcrPolicy',''))")
   if [ "$CUR" = "open" ]; then
@@ -60,10 +60,6 @@ for dcr_org in built-in "$ORG"; do
   fi
 done
 
-api GET "/api/get-organization?id=admin/$ORG" | python3 -c "import sys,json;o=json.load(sys.stdin)['data'];o['useOrganizationIssuer']=True;json.dump(o,open('$JAR.org.json','w'))"
-api POST "/api/update-organization?id=admin/$ORG" "$(cat "$JAR.org.json")" \
-  | python3 -c "import sys,json;d=json.load(sys.stdin);assert d.get('status')=='ok',d;print('  enabled organization issuer for $ORG')"
-
 # 4. Create or reconcile the GUI application and its API callback.
 if api GET "/api/get-organization-applications?organization=$ORG" | python3 -c "import sys,json;exit(0 if any(o.get('name')=='$ORG' for o in (json.load(sys.stdin).get('data') or [])) else 1)" 2>/dev/null; then
   api GET "/api/get-organization-applications?organization=$ORG" | python3 -c "
@@ -73,6 +69,11 @@ app=[o for o in apps if o.get('name')=='$ORG'][0]
 app['homepageUrl']='$GUI_REDIRECT_BASE'
 app['redirectUris']=['$CONTROL_PLANE_BASE_URL/auth/callback']
 app['postLogoutRedirectUris']=['$GUI_REDIRECT_BASE/']
+app['enablePassword']=True
+methods=list(app.get('signinMethods') or [])
+if not any(m.get('name')=='Password' for m in methods):
+    methods.insert(0, {'name':'Password','displayName':'Password','rule':'All'})
+app['signinMethods']=methods
 json.dump(app,open('$JAR.app.json','w'))
 "
   api POST "/api/update-application?id=admin/$ORG" "$(cat "$JAR.app.json")" \
@@ -81,6 +82,11 @@ else
   api POST "/api/add-application" "{\"owner\":\"$ORG\",\"name\":\"$ORG\",\"displayName\":\"$ORG control plane\",\"organization\":\"$ORG\",\"homepageUrl\":\"$GUI_REDIRECT_BASE\",\"redirectUris\":[\"$CONTROL_PLANE_BASE_URL/auth/callback\"],\"postLogoutRedirectUris\":[\"$GUI_REDIRECT_BASE/\"],\"grantTypes\":[\"authorization_code\",\"refresh_token\",\"client_credentials\"],\"responseTypes\":[\"code\"],\"tokenFormat\":\"JWT\",\"expireInHours\":168,\"refreshExpireInHours\":720,\"enablePassword\":true,\"enableSignUp\":false,\"enableSigninSession\":true,\"enableLinkWithEmail\":true,\"formOffset\":1}" \
     | python3 -c "import sys,json;d=json.load(sys.stdin);assert d.get('status')=='ok',d;print('  created GUI application $ORG')"
 fi
+
+# Ensure org issuer and defaultApplication are set (DCR clients inherit signinMethods from defaultApplication).
+api GET "/api/get-organization?id=admin/$ORG" | python3 -c "import sys,json;o=json.load(sys.stdin)['data'];o['useOrganizationIssuer']=True;o['defaultApplication']='$ORG';json.dump(o,open('$JAR.org.json','w'))"
+api POST "/api/update-organization?id=admin/$ORG" "$(cat "$JAR.org.json")" \
+  | python3 -c "import sys,json;d=json.load(sys.stdin);assert d.get('status')=='ok',d;print('  enabled organization issuer and defaultApplication=$ORG for $ORG')"
 
 # 5. Create the organization-scoped application provisioner once.
 PROVISIONER_NAME="vibevarium-app-provisioner"
