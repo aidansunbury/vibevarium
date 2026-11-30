@@ -7,6 +7,8 @@ export const configDirectory =
   process.env.TERRARIUM_CONFIG_DIR ?? join(homedir(), ".config", "vibevarium");
 export const authFile = join(configDirectory, "auth.json");
 export const appsFile = join(configDirectory, "apps.json");
+export const directoryFile = join(configDirectory, "directory.json");
+export const directoryTtlMs = Number(process.env.PLATFORM_DIRECTORY_TTL_MS ?? 60_000);
 
 const isMissing = (error: unknown) =>
   Predicate.hasProperty("code")(error) && error.code === "ENOENT";

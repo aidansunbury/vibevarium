@@ -176,6 +176,7 @@ const operationalRoutes = (options: {
       const discovery = yield* Discovery;
       const proxy = yield* AppProxy;
       const mcpServer = yield* McpServer.McpServer;
+      const aclOption = yield* Effect.serviceOption(Acl);
       const context = Context.make(Registry, registry).pipe(
         Context.add(Directory, directory),
         Context.add(Discovery, discovery),
@@ -208,14 +209,34 @@ const operationalRoutes = (options: {
       })));
 
       yield* router.add("GET", "/apps", gated(Effect.gen(function*() {
-        const apps = (yield* registry.list()).map((app) => enrichApp(app, options.githubOrg));
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        const allApps = yield* registry.list();
+        const visibleApps = Option.isSome(actor) && Option.isSome(aclOption)
+          ? yield* Effect.filter(allApps, (app) => aclOption.value.canAccess(app.name, actor.value.sub))
+          : allApps;
+        const apps = visibleApps.map((app) => enrichApp(app, options.githubOrg));
         return yield* HttpServerResponse.json({ apps });
       })));
 
       yield* router.add("GET", "/directory", gated(Effect.gen(function*() {
-        const [rawApps, tools] = yield* Effect.all([registry.list(), directory.list()]);
-        const apps = rawApps.map((app) => enrichApp(app, options.githubOrg));
-        return yield* HttpServerResponse.json({ apps, tools });
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        const [allApps, allTools] = yield* Effect.all([registry.list(), directory.list()]);
+        if (Option.isNone(actor) || Option.isNone(aclOption)) {
+          return yield* HttpServerResponse.json({
+            apps: allApps.map((app) => enrichApp(app, options.githubOrg)),
+            tools: allTools,
+          });
+        }
+        const allowed = new Set<string>();
+        for (const app of allApps) {
+          if (yield* aclOption.value.canAccess(app.name, actor.value.sub)) {
+            allowed.add(app.name);
+          }
+        }
+        return yield* HttpServerResponse.json({
+          apps: allApps.filter((app) => allowed.has(app.name)).map((app) => enrichApp(app, options.githubOrg)),
+          tools: allTools.filter((tool) => allowed.has(tool.appName)),
+        });
       })));
 
       yield* router.add("POST", "/discover", gated(Effect.gen(function*() {
@@ -377,7 +398,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   );
 
   const routes = Layer.mergeAll(
-    gatewayRegistrations,
+    gatewayRegistrations.pipe(Layer.provide(aclLayer)),
     // Control-plane MCP tools (control_*): the platform's own control surface,
     // agent-callable under the reserved `control` alias. Needs Registry +
     // Provisioning (+ Acl for control_get_acl) in context — same bearer/M2M
@@ -387,7 +408,9 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(configLayer),
       Layer.provide(aclLayer),
     ),
-    operationalRoutes({ authEnabled, guiAuthEnabled, githubOrg: options.scaffold?.github?.org }),
+    operationalRoutes({ authEnabled, guiAuthEnabled, githubOrg: options.scaffold?.github?.org }).pipe(
+      Layer.provide(aclLayer),
+    ),
     eventsRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
       Layer.provide(eventsLayer),
       Layer.provide(aclLayer),

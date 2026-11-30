@@ -11,6 +11,7 @@
  * never be a fleet app name. The scaffold/provision/registry routes reject the
  * name `control` (see RESERVED_APP_NAME in ../reserved.ts).
  */
+import { Auth } from "@vibevarium/auth";
 import { McpSchema, McpServer } from "effect/ai";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -21,7 +22,7 @@ import { Acl } from "../acl/index.ts";
 import { Provisioning, ProvisionSpec } from "../provisioning/index.ts";
 import { Registry } from "../registry/index.ts";
 import { RESERVED_APP_NAME } from "../reserved.ts";
-import { DIRECTORY_LIST_APPS } from "./tools.ts";
+import { canCallerAccessApp, DIRECTORY_LIST_APPS, resolveCallerAccess } from "./tools.ts";
 
 export const CONTROL_LIST_APPS = "control_list_apps";
 export const CONTROL_LIST_PREVIEWS = "control_list_previews";
@@ -68,9 +69,9 @@ export const registerControlTools = Effect.gen(function*() {
   const registry = yield* Registry;
   const provisioning = yield* Provisioning;
   // Captured at registration (handlers can't see services beyond the MCP
-  // runtime). Option so a server build without the Acl layer still answers
-  // control_get_acl with registry state — the seam stays clean.
+  // runtime). Option so a server build without the Acl/Auth layer still answers.
   const aclOption = yield* Effect.serviceOption(Acl);
+  const authOption = yield* Effect.serviceOption(Auth);
 
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -81,7 +82,13 @@ export const registerControlTools = Effect.gen(function*() {
       outputSchema: { type: "object" },
     }),
     annotations: Context.empty(),
-    handle: () => Effect.map(registry.list(), (apps) => jsonResult({ apps })),
+    handle: () =>
+      Effect.gen(function*() {
+        const access = yield* resolveCallerAccess(authOption);
+        const allApps = yield* registry.list();
+        const apps = yield* Effect.filter(allApps, (app) => canCallerAccessApp(aclOption, access, app.name));
+        return jsonResult({ apps });
+      }),
   });
 
   yield* server.addTool({
