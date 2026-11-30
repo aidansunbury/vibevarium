@@ -16,6 +16,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { createServer } from "node:http";
 import { Directory, Discovery } from "./discovery/index.ts";
+import { mintDiscoveryToken } from "./discovery/token.ts";
 import { AppProxy } from "./gateway/proxy.ts";
 import { controlToolsRegistration } from "./gateway/control-tools.ts";
 import { MCP_INTERNAL_PATH, mcpGateRoutes } from "./gateway/mcp-gate.ts";
@@ -217,32 +218,6 @@ const scheduledDiscovery = (intervalMs: number) =>
     );
   }));
 
-/** Mint a client-credentials access token for gateway→child-app discovery. */
-const mintClientCredentialsToken = (m2m: NonNullable<ControlPlaneOptions["discoveryM2M"]>) =>
-  Effect.gen(function*() {
-    const response = yield* Effect.tryPromise({
-      try: () =>
-        fetch(`${m2m.issuer}/token`, {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            grant_type: "client_credentials",
-            client_id: m2m.clientId,
-            client_secret: m2m.clientSecret,
-            resource: m2m.resource,
-            scope: m2m.scope,
-          }),
-        }).then((r) => r.json() as Promise<{ access_token?: string }>),
-      catch: () => new Error("discovery token mint failed"),
-    }).pipe(
-      Effect.tapError((e) => Effect.logWarning("discovery token mint failed", e)),
-      Effect.orElseSucceed(() => ({} as { access_token?: string })),
-    );
-    const token = response.access_token ?? "";
-    if (token === "") yield* Effect.logWarning("discovery token mint returned no access_token");
-    return token;
-  }).pipe(Effect.orElseSucceed(() => ""));
-
 export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const databaseLayer = Database.layerFromEnv({
     databaseUrl: options.databaseUrl,
@@ -255,7 +230,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       timeoutMs: options.discoveryTimeoutMs ?? 3_000,
       protocol: options.scaffold?.mode === "cloudflare" ? McpProtocol.v2026_07_28 : McpProtocol.v2025_11_25,
       ...options.discoveryM2M !== undefined
-        ? { token: mintClientCredentialsToken(options.discoveryM2M) }
+        ? { token: mintDiscoveryToken(options.discoveryM2M) }
         : options.discoveryToken === undefined
           ? {}
           : { headers: { authorization: `Bearer ${options.discoveryToken}` } },

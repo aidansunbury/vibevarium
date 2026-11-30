@@ -86,11 +86,16 @@ jobs:
         run: node --experimental-strip-types packages/infra/scripts/bootstrap-database.ts
 
       - name: Bootstrap Casdoor
+        id: casdoor
         run: |
           export CASDOOR_ADMIN_PASSWORD="$(aws secretsmanager get-secret-value \
             --secret-id "$CASDOOR_ADMIN_PASSWORD_ARN" \
             --query 'SecretString' --output text)"
           bash packages/infra/scripts/casdoor-bootstrap.sh
+
+      - name: Reload updated discovery credentials
+        if: steps.casdoor.outputs.discovery_changed == 'true'
+        run: node --experimental-strip-types packages/infra/scripts/bootstrap-database.ts --restart-control-plane
 
       - name: Verify production
         run: node --experimental-strip-types packages/infra/scripts/verify-production.ts "$DEPLOYED_GIT_SHA"

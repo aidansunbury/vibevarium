@@ -450,9 +450,10 @@ const decodeJwtPayload = (token: string): Record<string, unknown> =>
 const Discovery = Schema.Struct({
   authorization_endpoint: Schema.String,
   token_endpoint: Schema.String,
+  issuer: Schema.optional(Schema.String),
 });
 
-const fetchDiscovery = async (issuer: string) => {
+export const fetchDiscovery = async (issuer: string) => {
   const response = await fetch(`${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`, {
     cache: "no-store",
     signal: AbortSignal.timeout(10_000),

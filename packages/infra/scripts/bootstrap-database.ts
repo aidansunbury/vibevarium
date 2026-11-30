@@ -29,6 +29,27 @@ const resource = async (id: string) => {
 };
 
 const clusterArn = (await resource("Cluster")).clusterArn as string;
+const serviceArn = async (id: string) => {
+  const state = await resource(id);
+  if (state.serviceArn) return state.serviceArn as string;
+  const services = JSON.parse(await aws([
+    "ecs", "list-services", "--cluster", clusterArn, "--output", "json",
+  ]));
+  const match = services.serviceArns.find((arn: string) =>
+    arn.toLowerCase().includes(id.toLowerCase()),
+  );
+  if (!match) throw new Error(`Could not find ECS service for ${id}`);
+  return match as string;
+};
+
+if (process.argv.includes("--restart-control-plane")) {
+  const arn = await serviceArn("ControlPlaneService");
+  console.log("Restarting the control plane to load updated discovery credentials…");
+  await aws(["ecs", "update-service", "--cluster", clusterArn, "--service", arn, "--force-new-deployment"]);
+  await aws(["ecs", "wait", "services-stable", "--cluster", clusterArn, "--services", arn], 600_000);
+  process.exit(0);
+}
+
 const task = await resource("DatabaseInitTask");
 const postgres = await resource("Postgres");
 const tasksSg = (await resource("TasksSg")).groupId as string;
@@ -105,19 +126,6 @@ for (const [name, database] of [
     ]);
   }
 }
-
-const serviceArn = async (id: string) => {
-  const state = await resource(id);
-  if (state.serviceArn) return state.serviceArn as string;
-  const services = JSON.parse(await aws([
-    "ecs", "list-services", "--cluster", clusterArn, "--output", "json",
-  ]));
-  const match = services.serviceArns.find((arn: string) =>
-    arn.toLowerCase().includes(id.toLowerCase()),
-  );
-  if (!match) throw new Error(`Could not find ECS service for ${id}`);
-  return match as string;
-};
 
 const serviceNeedsRestart = async (id: string) => {
   const arn = await serviceArn(id);

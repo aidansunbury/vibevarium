@@ -13,6 +13,7 @@ import * as Scope from "effect/Scope";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { GuiAuth, SessionRefreshError, type AuthFlowOptions, type Session } from "./auth-flow.ts";
 import type { ConnectionsConfig } from "./config/connections-schema.ts";
+import { mintDiscoveryToken } from "./discovery/token.ts";
 import { SecretsProvider } from "./integrations/secrets.ts";
 import { startControlPlane } from "./server.ts";
 import { Database } from "./store/database.ts";
@@ -102,6 +103,45 @@ const successfulRefresh = (body: Record<string, unknown> = {}) => mockTokenEndpo
 }));
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("discovery client credentials", () => {
+  const issuer = "https://auth.vibevarium.test/orgs/vibevarium";
+  const tokenEndpoint = "https://auth.vibevarium.test/api/login/oauth/access_token";
+  const credentials = { issuer, clientId: "discovery", clientSecret: "test-secret", resource: options.resource, scope: "member" };
+
+  it("posts to the token endpoint advertised by the organization issuer", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({
+        issuer,
+        authorization_endpoint: "https://auth.vibevarium.test/login/oauth/authorize",
+        token_endpoint: tokenEndpoint,
+      }))
+      .mockResolvedValueOnce(Response.json({ access_token: "discovery-token" }));
+
+    await expect(Effect.runPromise(mintDiscoveryToken(credentials))).resolves.toBe("discovery-token");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${issuer}/.well-known/openid-configuration`);
+    const [endpoint, request] = fetchMock.mock.calls[1]!;
+    expect(String(endpoint)).toBe(tokenEndpoint);
+    expect(request?.redirect).toBe("error");
+    expect(request?.body).toEqual(new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: credentials.clientId,
+      client_secret: credentials.clientSecret,
+      resource: credentials.resource,
+      scope: credentials.scope,
+    }));
+  });
+
+  it("keeps client credentials on the issuer origin", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+      issuer,
+      authorization_endpoint: "https://auth.vibevarium.test/login/oauth/authorize",
+      token_endpoint: "https://elsewhere.test/token",
+    }));
+    await expect(Effect.runPromise(mintDiscoveryToken(credentials))).rejects.toThrow("Invalid OIDC token endpoint");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("durable GUI sessions", () => {
   it("reads a session from a newly constructed layer sharing the same database and key", async () => {
