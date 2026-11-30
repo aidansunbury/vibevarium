@@ -214,7 +214,9 @@ const operationalRoutes = (options: {
             details: decoded.failure.message,
           }, { status: 400 });
         }
-        const app = yield* registry.register(decoded.success);
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        const actorSub = Option.isSome(actor) ? actor.value.sub : undefined;
+        const app = yield* registry.register(decoded.success, undefined, actorSub);
         return yield* HttpServerResponse.json(app, { status: 201 });
       })));
 
@@ -342,7 +344,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const scaffoldLayer = Scaffold.layer({
     ...options.scaffold,
     githubActions: { workflowRef: deployWorkflowRef, audience: deployAudience },
-  }).pipe(Layer.provide(Layer.mergeAll(aclLayer, secretsLayer, databaseLayer)));
+  }).pipe(Layer.provide(Layer.merge(secretsLayer, databaseLayer)));
   // Per-app secrets → the app's own Worker secrets (Cloudflare). Built only
   // when the Cloudflare target is configured; the CF API token resolves via
   // the SecretsProvider (CLOUDFLARE_API_TOKEN). Absent otherwise — the routes
@@ -471,9 +473,10 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(connectionsConfigLayer),
     ),
     jobRunnerWorkerLayer,
-    authFlowRoutes.pipe(Layer.provide(aclLayer)),
+    authFlowRoutes(authEnabled).pipe(Layer.provide(aclLayer)),
     Scaffold.routes(makeGated({ authEnabled, guiAuthEnabled })).pipe(Layer.provide(scaffoldLayer)),
     Provisioning.routes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
+      Layer.provide(aclLayer),
       Layer.provide(provisioningLayer),
       Layer.provide(configLayer),
     ),

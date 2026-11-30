@@ -548,6 +548,8 @@ describe("OIDC HTTP flow", () => {
     const { port } = await listen(portServer);
     await closeServer(portServer);
     const databasePath = tempDb();
+    const previousSuperadmins = process.env.TERRARIUM_SUPERADMINS;
+    process.env.TERRARIUM_SUPERADMINS = "user-123";
     let gui: Awaited<ReturnType<typeof startGui>> | undefined;
     try {
       gui = await startGui(issuer.url, databasePath, port);
@@ -574,7 +576,7 @@ describe("OIDC HTTP flow", () => {
       gui = await startGui(issuer.url, databasePath, port);
       const me = await fetch(`${gui.url}/auth/me`, { headers: { cookie: sessionCookie } });
       expect(me.status).toBe(200);
-      expect(await me.json()).toEqual({ actor: { sub: "user-123", name: "Ada" }, auth: "on", isSuperadmin: false });
+      expect(await me.json()).toEqual({ actor: { sub: "user-123", name: "Ada" }, auth: "on", isSuperadmin: true });
 
       const configCheck = await fetch(`${gui.url}/config-check`);
       const configText = await configCheck.text();
@@ -593,6 +595,8 @@ describe("OIDC HTTP flow", () => {
       expect(issuer.tokenRequests).toHaveLength(1);
       expect(issuer.tokenRequests[0]!.get("code_verifier")).toBeTruthy();
     } finally {
+      if (previousSuperadmins === undefined) delete process.env.TERRARIUM_SUPERADMINS;
+      else process.env.TERRARIUM_SUPERADMINS = previousSuperadmins;
       if (gui !== undefined) await gui.close();
       await issuer.close();
     }

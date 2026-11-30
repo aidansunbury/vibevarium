@@ -263,6 +263,7 @@ export type AclMember = typeof AclMember.Type;
 
 export const AppAcl = Schema.Struct({
   app: Schema.String,
+  policyApp: Schema.optional(Schema.NullOr(Schema.String)),
   visibility: Schema.Literals(["internal", "restricted"]),
   createdBy: Schema.NullOr(Schema.String),
   createdByName: Schema.optional(Schema.NullOr(Schema.String)),

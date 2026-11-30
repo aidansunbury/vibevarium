@@ -81,7 +81,7 @@ export const aclRoutes = (gated: Gated) =>
         }
         const view = yield* acl.getAcl(name);
         const members = yield* acl.listMembers(name);
-        const admin = Option.isSome(sub) ? yield* acl.isAdmin(name, sub.value) : false;
+        const admin = Option.isSome(sub) ? yield* acl.isAdmin(name, sub.value) : true;
         const superadmin = Option.isSome(sub) ? yield* acl.isSuperadmin(sub.value) : false;
         const current = Option.getOrElse(view, () => ({
           app: name,
@@ -92,6 +92,7 @@ export const aclRoutes = (gated: Gated) =>
         }));
         return yield* HttpServerResponse.json({
           app: name,
+          policyApp: (yield* acl.policyApp(name)) ?? null,
           visibility: current.visibility,
           createdBy: current.createdBy,
           createdByName: current.createdByName,

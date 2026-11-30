@@ -1,4 +1,4 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
@@ -26,7 +26,17 @@ import { toast } from "@vibevarium/ui/lib/toast";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
 import { deployedSiteUrl, httpRepoUrl } from "./index";
 
-export const Route = createFileRoute("/apps/$name")({ component: AppDetailPage });
+const APP_SECTIONS = ["tools", "previews", "history", "access"] as const;
+type AppSection = (typeof APP_SECTIONS)[number];
+
+const isAppSection = (value: unknown): value is AppSection =>
+  typeof value === "string" && (APP_SECTIONS as readonly string[]).includes(value);
+
+export const Route = createFileRoute("/apps/$name")({
+  validateSearch: (search: Record<string, unknown>): { tab?: AppSection } =>
+    isAppSection(search.tab) ? { tab: search.tab } : {},
+  component: AppDetailPage,
+});
 
 const directoryQuery = {
   queryKey: ["directory"] as const,
@@ -48,8 +58,6 @@ const displayUrl = (raw: string): string => {
   }
 };
 
-type AppSection = "tools" | "previews" | "history" | "access";
-
 const memberDisplayName = (member: AclMember): string =>
   member.userName?.trim() || member.userEmail?.trim() || member.userSub;
 
@@ -58,9 +66,18 @@ const creatorDisplayName = (acl: AppAcl): string | null =>
 
 function AppDetailPage() {
   const { name } = Route.useParams();
-  const navigate = useNavigate();
+  const { tab } = Route.useSearch();
+  const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
-  const [section, setSection] = useState<AppSection>("tools");
+  const section: AppSection = tab ?? "tools";
+  const setSection = (next: AppSection) => {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        tab: next === "tools" ? undefined : next,
+      }),
+    });
+  };
   const directory = useQuery(directoryQuery);
   const previews = useQuery({
     queryKey: ["previews", name] as const,
@@ -163,6 +180,9 @@ function AppDetailPage() {
   });
 
   const app = directory.data?.apps.find((candidate) => candidate.name === name) ?? null;
+  const policyApp = acl.data?.policyApp;
+  const inheritsAccess = policyApp != null && policyApp !== name;
+  const creator = acl.data === undefined ? null : creatorDisplayName(acl.data);
   const tools = directory.data?.tools.filter((tool) => tool.appName === name) ?? [];
   const siteUrl = app !== null ? deployedSiteUrl(app) : null;
   const repoUrl = app !== null ? httpRepoUrl(app) : null;
@@ -204,6 +224,11 @@ function AppDetailPage() {
             {name}
             {app?.previewOf != null && <Badge variant="secondary">preview of {app.previewOf}</Badge>}
           </CardTitle>
+          {acl.data !== undefined && (
+            <p className="text-sm text-muted-foreground" title={acl.data.createdBy ?? undefined}>
+              Created by {creator ?? "Unknown"}
+            </p>
+          )}
           {app !== null && (
             <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <Badge variant={statusVariant(app.status)}>{app.status}</Badge>
@@ -502,9 +527,22 @@ function AppDetailPage() {
                   {acl.isError && <p className="text-sm text-destructive">⚠ {message(acl.error)}</p>}
                   {acl.data !== undefined && (
                     <>
+                      {inheritsAccess && (
+                        <p className="text-sm text-muted-foreground">
+                          Access is managed on{" "}
+                          <Link
+                            to="/apps/$name"
+                            params={{ name: policyApp }}
+                            search={{ tab: "access" }}
+                            className="underline"
+                          >
+                            {policyApp}
+                          </Link>.
+                        </p>
+                      )}
                       <AccessPanel
                         acl={acl.data}
-                        isAdmin={acl.data.caller.isAdmin}
+                        isAdmin={acl.data.caller.isAdmin && !inheritsAccess && policyApp !== null}
                         onSetVisibility={(visibility) => setVisibility.mutate(visibility)}
                         visibilityPending={setVisibility.isPending}
                         onAddMember={(sub, role) => addMember.mutate({ sub, role })}
@@ -556,8 +594,6 @@ function AccessPanel({
   onRemoveMember: (sub: string) => void;
   removeMemberPending: boolean;
 }) {
-  const creatorLabel = creatorDisplayName(acl);
-  const creatorIsSubOnly = !acl.createdByName && !acl.createdByEmail;
 
   return (
     <>
@@ -580,19 +616,9 @@ function AccessPanel({
           <p className="text-sm text-muted-foreground">
             {acl.visibility === "internal"
               ? "Any authenticated platform user can access this app."
-              : "Only named members can access this app."}
+              : "App members and platform superadmins can access this app."}
           </p>
         </div>
-        {creatorLabel !== null && (
-          <p className="text-xs text-muted-foreground" title={acl.createdBy ?? undefined}>
-            Created by{" "}
-            {creatorIsSubOnly ? (
-              <code className="rounded bg-muted px-1 py-0.5">{creatorLabel}</code>
-            ) : (
-              <span className="font-medium text-foreground">{creatorLabel}</span>
-            )}
-          </p>
-        )}
       </div>
 
       <Separator />

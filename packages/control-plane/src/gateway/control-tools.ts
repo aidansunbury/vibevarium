@@ -111,7 +111,11 @@ export const registerControlTools = Effect.gen(function*() {
         const { app } = yield* Schema.decodeUnknownEffect(
           Schema.Struct({ app: Schema.optional(appNameSchema) }),
         )(payload).pipe(Effect.mapError(invalidArguments));
-        const previews = yield* provisioning.previews(app);
+        const access = yield* resolveCallerAccess(authOption);
+        const previews = yield* Effect.filter(
+          yield* provisioning.previews(app),
+          (preview) => canCallerAccessApp(aclOption, access, preview.previewOf),
+        );
         return jsonResult({ previews });
       }),
   });
@@ -144,7 +148,8 @@ export const registerControlTools = Effect.gen(function*() {
         const spec = yield* Schema.decodeUnknownEffect(ProvisionSpec)(payload).pipe(
           Effect.mapError(invalidArguments),
         );
-        return yield* provisioning.start(spec).pipe(
+        const access = yield* resolveCallerAccess(authOption);
+        return yield* provisioning.start(spec, access._tag === "actor" ? access.sub : undefined).pipe(
           Effect.map((started) => jsonResult(started)),
           Effect.catch((error) => Effect.succeed(errorResult(error.message))),
         );
@@ -217,7 +222,11 @@ export const registerControlTools = Effect.gen(function*() {
         const { app } = yield* Schema.decodeUnknownEffect(Schema.Struct({ app: appNameSchema }))(
           payload,
         ).pipe(Effect.mapError(invalidArguments));
-        const previews = yield* provisioning.previews(app);
+        const access = yield* resolveCallerAccess(authOption);
+        const previews = yield* Effect.filter(
+          yield* provisioning.previews(app),
+          (preview) => canCallerAccessApp(aclOption, access, preview.previewOf),
+        );
         return jsonResult({ previews });
       }),
   });
@@ -253,17 +262,23 @@ export const registerControlTools = Effect.gen(function*() {
           });
         }
         const acl = aclOption.value;
+        const access = yield* resolveCallerAccess(authOption);
+        if (!(yield* canCallerAccessApp(aclOption, access, app))) return errorResult("Access denied");
         const view = yield* acl.getAcl(app);
         const members = yield* acl.listMembers(app);
         const current = Option.getOrElse(view, () => ({
           app,
           visibility: "internal" as const,
           createdBy: null,
+          createdByName: null,
+          createdByEmail: null,
         }));
         return jsonResult({
           app: current.app,
           visibility: current.visibility,
           createdBy: current.createdBy,
+          createdByName: current.createdByName,
+          createdByEmail: current.createdByEmail,
           members,
         });
       }),

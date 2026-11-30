@@ -7,6 +7,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Database } from "../store/database.ts";
 import {
+  appAcl,
+  appAclMembers,
   appOidcRegistrations,
   apps,
   connectionGrants,
@@ -43,7 +45,7 @@ type ProvisionedIdentity = {
 };
 
 export class Registry extends Context.Service<Registry, {
-  readonly register: (input: RegisterAppInput, identity?: ProvisionedIdentity) => Effect.Effect<AppRegistration>;
+  readonly register: (input: RegisterAppInput, identity?: ProvisionedIdentity, actorSub?: string) => Effect.Effect<AppRegistration>;
   readonly appForM2mClient: (clientId: string) => Effect.Effect<string | undefined>;
   readonly clearM2mClient: (name: string, clientId: string) => Effect.Effect<void>;
   readonly oidcRegistrationToken: (name: string) => Effect.Effect<string | undefined>;
@@ -58,27 +60,41 @@ export class Registry extends Context.Service<Registry, {
   static readonly layer = Layer.effect(Registry)(Effect.gen(function*() {
     const { db } = yield* Database;
 
-    const register = Effect.fnUntraced(function*(input: RegisterAppInput, identity?: ProvisionedIdentity) {
+    const register = Effect.fnUntraced(function*(input: RegisterAppInput, identity?: ProvisionedIdentity, actorSub?: string) {
       return yield* Effect.promise(() => db.transaction(async (tx) => {
+        const insert = tx.insert(apps).values({
+          ...input,
+          ...(identity === undefined ? {} : { m2mClientId: identity.m2mClientId }),
+        });
+        const [created] = await (identity === undefined
+          ? insert.onConflictDoNothing({ target: apps.name }).returning()
+          : insert.returning());
+        if (created === undefined) {
+          const [updated] = await tx.update(apps).set({
+            url: input.url,
+            oidcClientId: input.oidcClientId,
+            ...(input.repoUrl === undefined ? {} : { repoUrl: input.repoUrl }),
+          }).where(eq(apps.name, input.name)).returning();
+          return updated;
+        }
         if (identity !== undefined) {
-          const [app] = await tx.insert(apps).values({ ...input, m2mClientId: identity.m2mClientId }).returning();
           await tx.insert(appOidcRegistrations).values({
             app: input.name,
             accessToken: identity.oidcRegistrationToken,
           });
-          return app;
         }
-        const [app] = await tx.insert(apps).values(input).onConflictDoUpdate({
-          target: apps.name,
-          set: {
-            url: input.url,
-            oidcClientId: input.oidcClientId,
-            previewOf: input.previewOf ?? null,
-            previewPr: input.previewPr ?? null,
-            ...(input.repoUrl === undefined ? {} : { repoUrl: input.repoUrl }),
-          },
-        }).returning();
-        return app;
+        if (actorSub !== undefined) {
+          await tx.insert(appAcl).values({ app: input.name, createdBy: actorSub });
+          if (created.previewOf === null) {
+            await tx.insert(appAclMembers).values({
+              app: input.name,
+              userSub: actorSub,
+              role: "admin",
+              source: "local",
+            });
+          }
+        }
+        return created;
       }));
     });
 
