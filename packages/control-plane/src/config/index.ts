@@ -209,7 +209,7 @@ export interface PlatformConfig {
         readonly accountId: string;
         readonly alchemyHome: string;
         readonly workersSubdomain: string;
-        readonly routerNamespaceId: string;
+        readonly routerNamespaceId?: string | undefined;
         readonly zoneId: string;
       }
     | undefined;
@@ -399,7 +399,7 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
           accountId: cloudflareAccountId,
           alchemyHome: get(flat.alchemyHome) ?? "",
           workersSubdomain: get(flat.cloudflareWorkersSubdomain) ?? "",
-          routerNamespaceId: get(flat.routerKvNamespaceId) ?? "",
+          routerNamespaceId: get(flat.routerKvNamespaceId),
           zoneId: get(flat.cloudflareZoneId) ?? "",
         };
 
@@ -562,7 +562,6 @@ export const validateCapabilities = (
     else {
       if (config.cloudflare.alchemyHome === "") cfMissing.push("ALCHEMY_HOME");
       if (config.cloudflare.workersSubdomain === "") cfMissing.push("CLOUDFLARE_WORKERS_SUBDOMAIN");
-      if (config.cloudflare.routerNamespaceId === "") cfMissing.push("ROUTER_KV_NAMESPACE_ID");
       if (config.cloudflare.zoneId === "") cfMissing.push("CLOUDFLARE_ZONE_ID");
     }
     const cfTokenMissing = yield* resolveMissing(secrets, ["CLOUDFLARE_API_TOKEN"]);

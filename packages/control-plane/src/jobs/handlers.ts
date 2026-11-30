@@ -63,7 +63,7 @@ export const provisionStepPlan = (spec: {
     { stepId: "repo", label: "Create repository" },
     { stepId: "oidc", label: "Register app credentials" },
     { stepId: "deploy", label: `Deploy (${spec.target})` },
-    { stepId: "router", label: "Bind domain + router" },
+    { stepId: "router", label: "Configure app routing" },
     { stepId: "directory", label: "Register + discover tools" },
   ];
   if (spec.database === "planetscale-hyperdrive") {
