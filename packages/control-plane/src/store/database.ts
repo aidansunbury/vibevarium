@@ -61,6 +61,7 @@ const BOOT_DDL = `
   -- flagged with their parent app + PR.
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS preview_of text;
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS preview_pr text;
+  ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS repo_url text;
 
   CREATE TABLE IF NOT EXISTS directory_tools (
     app_name text NOT NULL REFERENCES registry_apps(name) ON DELETE CASCADE,

@@ -17,6 +17,8 @@ export const apps = pgTable("registry_apps", {
   previewOf: text("preview_of"),
   /** The PR number this preview tracks (previews only). */
   previewPr: text("preview_pr"),
+  /** Source repository URL (set at scaffold time). */
+  repoUrl: text("repo_url"),
 });
 
 export const appOidcRegistrations = pgTable("app_oidc_registrations", {

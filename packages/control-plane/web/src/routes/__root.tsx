@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createRootRouteWithContext, Link, Outlet } from "@tanstack/react-router";
 import type { QueryClient } from "@tanstack/react-query";
 import { loadSession, type Session } from "../session";
@@ -21,9 +21,11 @@ import { Toaster } from "@vibevarium/ui/components/sonner";
 import {
   LayoutGridIcon,
   LinkIcon,
+  MoonIcon,
   PlugIcon,
   PlusIcon,
   ShieldIcon,
+  SunIcon,
   TerminalIcon,
 } from "@vibevarium/ui/lib/icons";
 
@@ -44,10 +46,33 @@ const NAV = [
   { to: "/connections", label: "Connections", icon: LinkIcon },
 ] as const;
 
+const THEME_STORAGE_KEY = "vibevarium-theme";
+
+type Theme = "light" | "dark";
+
+const readInitialTheme = (): Theme => {
+  if (typeof window === "undefined") return "light";
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "dark" || saved === "light") return saved;
+  } catch {}
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+};
+
 function RootLayout() {
   const session = useSession();
   const actor = session.actor;
   const [setupDialog, setSetupDialog] = useState<"cli" | "mcp" | null>(null);
+  const [theme, setTheme] = useState<Theme>(readInitialTheme);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {}
+  }, [theme]);
+
+  const toggleTheme = () => setTheme((current) => (current === "dark" ? "light" : "dark"));
 
   // No unauthed state: an empty session bounces straight to the auth server
   // (the full-page /auth/login redirect). Rendering during the bounce is a
@@ -65,8 +90,9 @@ function RootLayout() {
     <Shell>
       <ShellHeader>
         <ShellHeaderTitle>
-          <LogoLockup />
-          <span className="text-muted-foreground">control plane</span>
+          <Link to="/" className="flex items-center">
+            <LogoLockup />
+          </Link>
         </ShellHeaderTitle>
         <nav className="hidden items-center gap-1 sm:flex">
           {NAV.map((item) => (
@@ -91,6 +117,15 @@ function RootLayout() {
           )}
         </nav>
         <ShellHeaderActions>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={toggleTheme}
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          >
+            {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+          </Button>
           {!session.authOn && (
             <>
               <Button variant="ghost" size="sm" onClick={() => setSetupDialog("cli")}>
@@ -143,7 +178,7 @@ function RootLayout() {
       </ShellBody>
       <CliInstallDialog open={setupDialog === "cli"} onOpenChange={(open) => !open && setSetupDialog(null)} />
       <McpConnectDialog open={setupDialog === "mcp"} onOpenChange={(open) => !open && setSetupDialog(null)} />
-      <Toaster />
+      <Toaster theme={theme} />
     </Shell>
   );
 }

@@ -87,11 +87,15 @@ export const aclRoutes = (gated: Gated) =>
           app: name,
           visibility: "internal" as const,
           createdBy: null,
+          createdByName: null,
+          createdByEmail: null,
         }));
         return yield* HttpServerResponse.json({
           app: name,
           visibility: current.visibility,
           createdBy: current.createdBy,
+          createdByName: current.createdByName,
+          createdByEmail: current.createdByEmail,
           members,
           caller: { sub: Option.getOrNull(sub), isAdmin: admin, isSuperadmin: superadmin },
         });

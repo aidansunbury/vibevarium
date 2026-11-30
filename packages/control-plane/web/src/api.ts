@@ -89,6 +89,8 @@ export type Actor = typeof Actor.Type;
 export const AppRow = Schema.Struct({
   name: Schema.String,
   url: Schema.String,
+  siteUrl: Schema.optional(Schema.String),
+  repoUrl: Schema.optional(Schema.NullOr(Schema.String)),
   status: Schema.Literals(["unknown", "up", "down"]),
   lastSeenAt: Schema.NullOr(Schema.String),
   lastCheckedAt: Schema.NullOr(Schema.String),
@@ -238,6 +240,8 @@ export type SecretMeta = typeof SecretMeta.Type;
 export const AclMember = Schema.Struct({
   app: Schema.String,
   userSub: Schema.String,
+  userName: Schema.optional(Schema.NullOr(Schema.String)),
+  userEmail: Schema.optional(Schema.NullOr(Schema.String)),
   role: Schema.Literals(["admin", "member"]),
   source: Schema.Literals(["local", "external"]),
   createdAt: Schema.String,
@@ -248,6 +252,8 @@ export const AppAcl = Schema.Struct({
   app: Schema.String,
   visibility: Schema.Literals(["internal", "restricted"]),
   createdBy: Schema.NullOr(Schema.String),
+  createdByName: Schema.optional(Schema.NullOr(Schema.String)),
+  createdByEmail: Schema.optional(Schema.NullOr(Schema.String)),
   members: Schema.Array(AclMember),
   caller: Schema.Struct({
     sub: Schema.NullOr(Schema.String),
