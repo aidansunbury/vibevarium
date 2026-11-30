@@ -153,6 +153,9 @@ export function OAuthConnections() {
                     <div key={grant.grant_id} className="flex items-center gap-2 text-sm">
                       <Badge variant={statusVariant(grant.status)}>{grant.status}</Badge>
                       <span className="text-muted-foreground">{grant.provider}</span>
+                      {grant.access !== undefined && (
+                        <Badge variant={grant.access === "read-only" ? "secondary" : "outline"}>{grant.access}</Badge>
+                      )}
                       <span className="flex flex-wrap gap-1">
                         {grant.scopes.map((scope) => <Badge key={scope} variant="secondary">{scope}</Badge>)}
                       </span>
