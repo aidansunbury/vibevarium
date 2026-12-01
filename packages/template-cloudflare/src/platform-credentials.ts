@@ -25,7 +25,8 @@ export const platformCredentialHeaders = async (
 
   const response = await fetch(metadata.token_endpoint, {
     method: "POST",
-    redirect: "error",
+    // Reject redirects through the status check below, including on older Workers.
+    redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "client_credentials",
