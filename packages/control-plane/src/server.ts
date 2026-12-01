@@ -468,6 +468,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     // auth as the rest of /mcp.
     controlToolsRegistration.pipe(
       Layer.provide(provisioningLayer),
+      Layer.provide(scaffoldLayer),
       Layer.provide(configLayer),
       Layer.provide(aclLayer),
     ),

@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { McpServer } from "effect/ai";
-import { mkdir, symlink } from "node:fs/promises";
+import { mkdir, rm, symlink } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AccessSync } from "../access-sync/index.ts";
@@ -33,6 +33,35 @@ import { loadRouterBindings } from "./router-bindings.ts";
 import { allocatePort, AppProcesses, waitForHealth } from "./processes.ts";
 import { isReservedAppName, RESERVED_APP_NAME } from "../reserved.ts";
 
+export interface ScaffoldRemoveOptions {
+  /** When true (and the app is not a PR preview), also delete its source repository. Defaults to false. */
+  readonly deleteRepo?: boolean | undefined;
+}
+
+export interface ScaffoldRemoveResult {
+  readonly name: string;
+  readonly deleted: true;
+  readonly repoDeleted: boolean;
+  readonly repoKept?: string | undefined;
+  readonly workerDeleted?: boolean | undefined;
+  readonly d1Deleted?: boolean | undefined;
+  readonly r2Deleted?: boolean | undefined;
+  readonly customDomainsDeleted?: number | undefined;
+  readonly previewsDeleted?: ReadonlyArray<string> | undefined;
+  readonly warnings?: ReadonlyArray<string> | undefined;
+}
+
+const repoNameFromUrl = (repoUrl: string | null | undefined, fallback: string): string => {
+  if (!repoUrl) return fallback;
+  try {
+    const parsed = new URL(repoUrl);
+    const segments = parsed.pathname.replace(/\/+$/, "").replace(/\.git$/, "").split("/").filter(Boolean);
+    const last = segments.at(-1);
+    return last && last.length > 0 ? last : fallback;
+  } catch {
+    return fallback;
+  }
+};
 const defaultWorkspaceRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -184,7 +213,11 @@ const registerGeneratedRoutes = (gated: Gated) =>
         if (name === undefined || !dnsLabel.test(name)) {
           return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
         }
-        return yield* respond(scaffold.remove(name));
+        const request = yield* HttpServerRequest;
+        const url = new URL(request.url, "http://localhost");
+        const queryDeleteRepo = url.searchParams.get("deleteRepo");
+        const deleteRepo = queryDeleteRepo === "true" || queryDeleteRepo === "1";
+        return yield* respond(scaffold.remove(name, { deleteRepo }));
       })));
     })
   );
@@ -224,14 +257,8 @@ export class Scaffold extends Context.Service<Scaffold, {
   }) => Effect.Effect<ScaffoldResult, ScaffoldError>;
   readonly remove: (
     name: string,
-  ) => Effect.Effect<{
-    readonly name: string;
-    readonly deleted: true;
-    readonly repoKept?: string;
-    readonly workerDeleted?: boolean;
-    readonly d1Deleted?: boolean;
-    readonly repoDeleted?: boolean;
-  }, ScaffoldError>;
+    options?: ScaffoldRemoveOptions,
+  ) => Effect.Effect<ScaffoldRemoveResult, ScaffoldError>;
 }>()("@vibevarium/control-plane/scaffold/Scaffold") {
   static readonly layer = (options: ScaffoldOptions = {}) =>
     Layer.effect(Scaffold)(Effect.gen(function*() {
@@ -610,31 +637,51 @@ export class Scaffold extends Context.Service<Scaffold, {
           : createLocal(name, preview, actorSub));
       });
 
-      const removeLocal = Effect.fnUntraced(function*(name: string) {
+      const resyncGateway = () =>
+        syncGatewayTools.pipe(
+          Effect.provideService(McpServer.McpServer, mcpServer),
+          Effect.provideService(Directory, directory),
+          Effect.provideService(AppProxy, proxy),
+        );
+
+      const removeLocal = Effect.fnUntraced(function*(
+        name: string,
+        existing: AppRegistration,
+        removeOptions?: ScaffoldRemoveOptions,
+      ): Effect.fn.Return<ScaffoldRemoveResult, ScaffoldError> {
         yield* attempt(() => processes.stop(name));
+        const appDirectory = join(appsRoot, name);
+        const isPreview = existing.previewOf !== null;
+        const shouldDeleteRepo = !isPreview && removeOptions?.deleteRepo === true;
+        if (shouldDeleteRepo) {
+          yield* attempt(() => rm(appDirectory, { recursive: true, force: true }));
+        }
         yield* registry.remove(name);
+        yield* resyncGateway();
         return {
           name,
           deleted: true,
-          repoKept: pathToFileURL(join(appsRoot, name)).href,
-        } as const;
+          repoDeleted: shouldDeleteRepo,
+          ...(shouldDeleteRepo ? {} : { repoKept: pathToFileURL(appDirectory).href }),
+        };
       });
 
-      const removeCloudflare = Effect.fnUntraced(function*(name: string) {
+      const removeSingleCloudflare = Effect.fnUntraced(function*(
+        name: string,
+        existing: AppRegistration,
+        removeOptions?: ScaffoldRemoveOptions,
+        allowGhActionsPreview = false,
+      ): Effect.fn.Return<ScaffoldRemoveResult, ScaffoldError> {
         if (deployer === undefined) {
           return yield* Effect.fail(new ScaffoldError(503, "Cloudflare deployment is not configured"));
         }
         const appDirectory = join(appsRoot, name);
         const state = yield* (deployStateStore?.read(name) ?? Effect.succeed(undefined));
-        const existing = yield* registry.get(name);
-        if (state !== undefined && Option.isSome(existing) && existing.value.previewOf !== null) {
+        if (!allowGhActionsPreview && state !== undefined && existing.previewOf !== null) {
           return yield* Effect.fail(new ScaffoldError(409, "Close the pull request to delete this GitHub Actions preview"));
         }
-        if (state?.alchemyState !== undefined) {
-          yield* attempt(() => restoreAlchemyState(appDirectory, name, state.alchemyState!));
-        }
-        if (options.casdoor !== undefined && Option.isSome(existing)) {
-          const { oidcClientId, m2mClientId } = existing.value;
+        if (options.casdoor !== undefined) {
+          const { oidcClientId, m2mClientId } = existing;
           if (m2mClientId !== null) {
             const provisioner = yield* getProvisioner;
             yield* deleteM2mClient(options.casdoor, provisioner, m2mClientId);
@@ -647,16 +694,62 @@ export class Scaffold extends Context.Service<Scaffold, {
         }
         // Worker.lookup cannot resolve a deleted worker during the router redeploy.
         if (router !== undefined) yield* attempt(() => router.bindings.remove(name));
-        yield* attempt(() => deployer.destroy(name, appDirectory, state !== undefined));
+        const teardown = yield* attempt(() => deployer.destroy(name, appDirectory));
         if (router !== undefined) yield* attempt(() => router.directory.delete(name));
-        const isPreview = Option.isSome(existing) && existing.value.previewOf !== null;
-        if (!isPreview && git.deleteRepo !== undefined) yield* git.deleteRepo(name);
+
+        const isPreview = existing.previewOf !== null;
+        const shouldDeleteRepo = !isPreview && removeOptions?.deleteRepo === true && git.deleteRepo !== undefined;
+        if (shouldDeleteRepo) {
+          const repoName = repoNameFromUrl(existing.repoUrl, name);
+          yield* git.deleteRepo!(repoName);
+        }
+        const repoKept = !shouldDeleteRepo && !isPreview
+          ? existing.repoUrl ?? (options.github === undefined ? undefined : `https://github.com/${options.github.org}/${name}`)
+          : undefined;
         const accessSyncOption = yield* Effect.serviceOption(AccessSync);
         if (Option.isSome(accessSyncOption)) {
           yield* accessSyncOption.value.cleanupApp(name);
         }
         yield* registry.remove(name);
-        return { name, deleted: true, workerDeleted: true, d1Deleted: true, repoDeleted: !isPreview } as const;
+        yield* resyncGateway();
+        return {
+          name,
+          deleted: true,
+          workerDeleted: teardown.workerDeleted,
+          d1Deleted: teardown.d1Deleted,
+          r2Deleted: teardown.r2Deleted,
+          customDomainsDeleted: teardown.customDomainsDeleted,
+          repoDeleted: shouldDeleteRepo,
+          ...(repoKept === undefined ? {} : { repoKept }),
+          ...(teardown.warnings.length === 0 ? {} : { warnings: teardown.warnings }),
+        };
+      });
+
+      const removeCloudflare = Effect.fnUntraced(function*(
+        name: string,
+        existing: AppRegistration,
+        removeOptions?: ScaffoldRemoveOptions,
+      ): Effect.fn.Return<ScaffoldRemoveResult, ScaffoldError> {
+        const previewsDeleted: Array<string> = [];
+        const warnings: Array<string> = [];
+        // When deleting a parent app, tear down its active previews first so
+        // preview Workers/D1s/OIDC clients are never left orphaned.
+        if (existing.previewOf === null) {
+          const allApps = yield* registry.list();
+          const children = allApps.filter((candidate) => candidate.previewOf === name);
+          for (const child of children) {
+            const childResult = yield* removeSingleCloudflare(child.name, child, { deleteRepo: false }, true);
+            previewsDeleted.push(child.name);
+            if (childResult.warnings !== undefined) warnings.push(...childResult.warnings);
+          }
+        }
+        const result = yield* removeSingleCloudflare(name, existing, removeOptions);
+        const allWarnings = [...warnings, ...(result.warnings ?? [])];
+        return {
+          ...result,
+          ...(previewsDeleted.length === 0 ? {} : { previewsDeleted }),
+          ...(allWarnings.length === 0 ? {} : { warnings: allWarnings }),
+        };
       });
 
       const deployPreview = Effect.fnUntraced(function*(input: {
@@ -823,12 +916,14 @@ export class Scaffold extends Context.Service<Scaffold, {
         } satisfies ScaffoldResult;
       });
 
-      const remove = Effect.fnUntraced(function*(name: string) {
+      const remove = Effect.fnUntraced(function*(name: string, removeOptions?: ScaffoldRemoveOptions) {
         const existing = yield* registry.get(name);
         if (Option.isNone(existing)) {
           return yield* Effect.fail(new ScaffoldError(404, `App ${name} is not registered`));
         }
-        return yield* (mode === "cloudflare" ? removeCloudflare(name) : removeLocal(name));
+        return yield* (mode === "cloudflare"
+          ? removeCloudflare(name, existing.value, removeOptions)
+          : removeLocal(name, existing.value, removeOptions));
       });
 
       yield* syncCloudflareDirectory();
@@ -847,3 +942,9 @@ export class Scaffold extends Context.Service<Scaffold, {
 export { GitProvider, LocalGitProvider } from "./git-provider.ts";
 export { GitHubAppProvider } from "./github-app-provider.ts";
 export type { GitRepo } from "./git-provider.ts";
+export {
+  teardownCloudflareResources,
+  type CloudflareTeardownOptions,
+  type CloudflareTeardownResult,
+  type CloudflareTeardownTarget,
+} from "./cloudflare-teardown.ts";

@@ -19,6 +19,14 @@ import { api, type AclMember, type AppAcl, type AppRow } from "../api";
 import { Badge } from "@vibevarium/ui/components/badge";
 import { Button } from "@vibevarium/ui/components/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@vibevarium/ui/components/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@vibevarium/ui/components/dialog";
 import { Input } from "@vibevarium/ui/components/input";
 import { Label } from "@vibevarium/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@vibevarium/ui/components/select";
@@ -81,6 +89,8 @@ function AppDetailPage() {
       }),
     });
   };
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [tearingDownPreview, setTearingDownPreview] = useState<string | null>(null);
   const directory = useQuery(directoryQuery);
   const previews = useQuery({
     queryKey: ["previews", name] as const,
@@ -133,14 +143,40 @@ function AppDetailPage() {
   });
 
   const remove = useMutation({
-    mutationFn: () => api.deleteApp(name),
-    onSuccess: () => {
+    mutationFn: ({ deleteRepo }: { readonly deleteRepo: boolean }) => api.deleteApp(name, { deleteRepo }),
+    onSuccess: (result) => {
+      setDeleteOpen(false);
       void queryClient.invalidateQueries({ queryKey: ["apps"] });
       void queryClient.invalidateQueries({ queryKey: ["directory"] });
-      toast.success(`Deleted ${name}`);
+      void queryClient.invalidateQueries({ queryKey: ["previews"] });
+      const suffix = result.repoDeleted ? " (including repository)" : "";
+      toast.success(`Deleted ${name}${suffix}`);
+      for (const warning of result.warnings ?? []) {
+        toast.warning(warning);
+      }
       void navigate({ to: "/" });
     },
     onError: (error) => toast.error(message(error)),
+  });
+
+  const teardownPreview = useMutation({
+    mutationFn: (previewName: string) => api.deleteApp(previewName, { deleteRepo: false }),
+    onMutate: (previewName) => {
+      setTearingDownPreview(previewName);
+    },
+    onSuccess: (result, previewName) => {
+      void queryClient.invalidateQueries({ queryKey: ["previews", name] });
+      void queryClient.invalidateQueries({ queryKey: ["apps"] });
+      void queryClient.invalidateQueries({ queryKey: ["directory"] });
+      toast.success(`Tore down preview ${previewName}`);
+      for (const warning of result.warnings ?? []) {
+        toast.warning(warning);
+      }
+    },
+    onError: (error) => toast.error(message(error)),
+    onSettled: () => {
+      setTearingDownPreview(null);
+    },
   });
 
   const createPreview = useMutation({
@@ -195,11 +231,10 @@ function AppDetailPage() {
   const tools = directory.data?.tools.filter((tool) => tool.appName === name) ?? [];
   const siteUrl = app !== null ? deployedSiteUrl(app) : null;
   const repoUrl = app !== null ? httpRepoUrl(app) : null;
-
-  const confirmDelete = () => {
-    if (!globalThis.confirm?.(`Delete app ${name}? This stops the app and removes its registry entry.`)) return;
-    remove.mutate();
-  };
+  const isPreview = app?.previewOf != null;
+  const activePreviews = (previews.data ?? []).filter(
+    (preview) => preview.status !== "failed" && preview.status !== "tearing_down",
+  );
 
   const hasInFlightDeploy = (history.data?.history ?? []).some(
     (job) => job.status === "pending" || job.status === "running",
@@ -404,20 +439,40 @@ function AppDetailPage() {
                                   <span className="text-muted-foreground">PR #{preview.previewPr}</span>
                                 )}
                               </span>
-                              {previewSiteUrl !== null ? (
-                                <a
-                                  className="text-xs text-muted-foreground underline-offset-4 hover:underline"
-                                  href={previewSiteUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  {previewSiteUrl}
-                                </a>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">
-                                  {inFlight ? "Provisioning…" : "Not deployed"}
-                                </span>
-                              )}
+                              <div className="flex items-center gap-2">
+                                {previewSiteUrl !== null ? (
+                                  <a
+                                    className="text-xs text-muted-foreground underline-offset-4 hover:underline"
+                                    href={previewSiteUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    {previewSiteUrl}
+                                  </a>
+                                ) : (
+                                  <span className="text-xs text-muted-foreground">
+                                    {inFlight ? "Provisioning…" : "Not deployed"}
+                                  </span>
+                                )}
+                                {!inFlight && preview.status !== "failed" && (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                                    disabled={teardownPreview.isPending}
+                                    onClick={() => teardownPreview.mutate(preview.name)}
+                                  >
+                                    {tearingDownPreview === preview.name ? (
+                                      <Loader2Icon className="size-3.5 animate-spin" />
+                                    ) : (
+                                      <Trash2Icon className="size-3.5" />
+                                    )}
+                                    <span className="ml-1">
+                                      {tearingDownPreview === preview.name ? "Tearing down…" : "Tear down"}
+                                    </span>
+                                  </Button>
+                                )}
+                              </div>
                             </div>
                             {preview.runUrl && (
                               <a className="text-xs text-muted-foreground hover:underline" href={preview.runUrl} target="_blank" rel="noreferrer">
@@ -643,14 +698,165 @@ function AppDetailPage() {
           </div>
 
           <div className="mt-6 flex justify-end border-t pt-4">
-            <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={confirmDelete}>
+            <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={() => setDeleteOpen(true)}>
               <Trash2Icon data-icon="inline-start" />
-              {remove.isPending ? "Deleting…" : "Delete app"}
+              {remove.isPending ? "Deleting…" : isPreview ? "Delete preview" : "Delete app"}
             </Button>
           </div>
         </CardContent>
       </Card>
+
+      <DeleteAppDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        name={name}
+        isPreview={isPreview}
+        siteUrl={siteUrl}
+        repoUrl={repoUrl}
+        activePreviews={activePreviews.map((preview) => preview.name)}
+        isPending={remove.isPending}
+        onConfirm={(deleteRepo) => remove.mutate({ deleteRepo })}
+      />
     </div>
+  );
+}
+
+function DeleteAppDialog({
+  open,
+  onOpenChange,
+  name,
+  isPreview,
+  siteUrl,
+  repoUrl,
+  activePreviews,
+  isPending,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  name: string;
+  isPreview: boolean;
+  siteUrl: string | null;
+  repoUrl: string | null;
+  activePreviews: ReadonlyArray<string>;
+  isPending: boolean;
+  onConfirm: (deleteRepo: boolean) => void;
+}) {
+  const [confirmText, setConfirmText] = useState("");
+  const [deleteRepo, setDeleteRepo] = useState(false);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (isPending) return;
+    if (!nextOpen) {
+      setConfirmText("");
+      setDeleteRepo(false);
+    }
+    onOpenChange(nextOpen);
+  };
+
+  const confirmed = confirmText.trim() === name;
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Delete {isPreview ? "preview" : "app"} {name}</DialogTitle>
+          <DialogDescription>
+            This permanently tears down the deployed resources and removes the app from the platform.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-3 text-sm">
+          <div className="rounded-md border bg-muted/40 p-3">
+            <p className="font-medium text-foreground">What will be deleted:</p>
+            <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+              <li>
+                Cloudflare Worker (<code className="text-foreground">{name}</code>), D1 database (
+                <code className="text-foreground">{name}-data</code>), and any attached R2 bucket
+              </li>
+              {siteUrl !== null && (
+                <li>
+                  Custom domain &amp; DNS route (<code className="text-foreground">{displayUrl(siteUrl)}</code>)
+                </li>
+              )}
+              <li>Casdoor OIDC &amp; M2M credentials</li>
+              <li>Control-plane registry entry, access rules, grants, and event subscriptions</li>
+              {activePreviews.length > 0 && (
+                <li>
+                  {activePreviews.length} active PR {activePreviews.length === 1 ? "preview" : "previews"} (
+                  <code className="text-foreground">{activePreviews.join(", ")}</code>)
+                </li>
+              )}
+            </ul>
+          </div>
+
+          {!isPreview && (
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-md border p-3 transition-colors hover:bg-muted/30">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 accent-destructive"
+                disabled={isPending}
+                checked={deleteRepo}
+                onChange={(event) => setDeleteRepo(event.target.checked)}
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="font-medium text-foreground">Also permanently delete the source repository</span>
+                <span className="text-xs text-muted-foreground">
+                  {repoUrl !== null ? (
+                    <>
+                      Deletes <code className="text-foreground">{displayUrl(repoUrl)}</code>. Leave unchecked to keep
+                      the repository intact.
+                    </>
+                  ) : (
+                    "Leave unchecked to keep the repository intact."
+                  )}
+                </span>
+              </span>
+            </label>
+          )}
+
+          <div className="grid gap-1.5">
+            <Label htmlFor="delete-confirm-name" className="text-xs text-muted-foreground">
+              Type <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">{name}</code> to confirm
+            </Label>
+            <Input
+              id="delete-confirm-name"
+              autoComplete="off"
+              disabled={isPending}
+              placeholder={name}
+              value={confirmText}
+              onChange={(event) => setConfirmText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && confirmed && !isPending) onConfirm(deleteRepo);
+              }}
+            />
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" size="sm" disabled={isPending} onClick={() => handleOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={!confirmed || isPending}
+            onClick={() => onConfirm(deleteRepo)}
+          >
+            {isPending ? (
+              <>
+                <Loader2Icon className="size-3.5 animate-spin" data-icon="inline-start" />
+                Deleting…
+              </>
+            ) : deleteRepo ? (
+              "Delete app & repository"
+            ) : (
+              "Delete app"
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

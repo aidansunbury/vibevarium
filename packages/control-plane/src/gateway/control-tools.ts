@@ -22,11 +22,13 @@ import { Acl } from "../acl/index.ts";
 import { Provisioning, ProvisionSpec } from "../provisioning/index.ts";
 import { Registry } from "../registry/index.ts";
 import { RESERVED_APP_NAME } from "../reserved.ts";
+import { Scaffold } from "../scaffold/index.ts";
 import { canCallerAccessApp, DIRECTORY_LIST_APPS, resolveCallerAccess } from "./tools.ts";
 
 export const CONTROL_LIST_APPS = "control_list_apps";
 export const CONTROL_LIST_PREVIEWS = "control_list_previews";
 export const CONTROL_PROVISION_APP = "control_provision_app";
+export const CONTROL_DELETE_APP = "control_delete_app";
 export const CONTROL_JOB_STATUS = "control_job_status";
 export const CONTROL_APP_HISTORY = "control_app_history";
 export const CONTROL_PREVIEWS = "control_previews";
@@ -37,6 +39,7 @@ export const controlToolNames = new Set([
   CONTROL_LIST_APPS,
   CONTROL_LIST_PREVIEWS,
   CONTROL_PROVISION_APP,
+  CONTROL_DELETE_APP,
   CONTROL_JOB_STATUS,
   CONTROL_APP_HISTORY,
   CONTROL_PREVIEWS,
@@ -72,6 +75,7 @@ export const registerControlTools = Effect.gen(function*() {
   // runtime). Option so a server build without the Acl/Auth layer still answers.
   const aclOption = yield* Effect.serviceOption(Acl);
   const authOption = yield* Effect.serviceOption(Auth);
+  const scaffoldOption = yield* Effect.serviceOption(Scaffold);
 
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -151,6 +155,51 @@ export const registerControlTools = Effect.gen(function*() {
         const access = yield* resolveCallerAccess(authOption);
         return yield* provisioning.start(spec, access._tag === "actor" ? access.sub : undefined).pipe(
           Effect.map((started) => jsonResult(started)),
+          Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+        );
+      }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_DELETE_APP,
+      description:
+        "Delete a registered app or PR preview: tears down its Cloudflare resources (Worker, custom domain, D1 database, optional R2 bucket), Casdoor credentials, any child previews, and its control-plane registry entry. Optionally deletes the source repository when `deleteRepo` is true (defaults to false; previews never delete the parent repository).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "DNS-label-safe app or preview name to delete." },
+          deleteRepo: {
+            type: "boolean",
+            description: "When true (and target is not a PR preview), also delete the source repository. Defaults to false.",
+          },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) =>
+      Effect.gen(function*() {
+        const { name, deleteRepo } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({
+            name: appNameSchema,
+            deleteRepo: Schema.optional(Schema.Boolean),
+          }),
+        )(payload).pipe(Effect.mapError(invalidArguments));
+        if (Option.isNone(scaffoldOption)) {
+          return errorResult("Scaffold service is not available on this control plane");
+        }
+        const access = yield* resolveCallerAccess(authOption);
+        if (Option.isSome(aclOption) && access._tag === "actor") {
+          const existing = yield* registry.get(name);
+          const aclTarget = Option.isSome(existing) ? (existing.value.previewOf ?? name) : name;
+          const isAdmin = yield* aclOption.value.isAdmin(aclTarget, access.sub);
+          if (!isAdmin) return errorResult(`Admin access required to delete ${name}`);
+        }
+        return yield* scaffoldOption.value.remove(name, { deleteRepo: deleteRepo === true }).pipe(
+          Effect.map((removed) => jsonResult(removed)),
           Effect.catch((error) => Effect.succeed(errorResult(error.message))),
         );
       }),

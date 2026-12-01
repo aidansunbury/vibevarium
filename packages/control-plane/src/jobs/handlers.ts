@@ -373,8 +373,21 @@ export const teardownPreviewHandler = Effect.gen(function*() {
   const handler: JobHandler = ({ job }) =>
     Effect.gen(function*() {
       const payload = job.payload as unknown as TeardownPreviewPayload;
-      return yield* scaffold.remove(payload.previewName).pipe(
-        Effect.map(() => ({ kind: "done", result: { previewName: payload.previewName, deleted: true } }) satisfies Outcome),
+      return yield* scaffold.remove(payload.previewName, { deleteRepo: false }).pipe(
+        Effect.map((removed) =>
+          ({
+            kind: "done",
+            result: {
+              previewName: payload.previewName,
+              deleted: true,
+              workerDeleted: removed.workerDeleted,
+              d1Deleted: removed.d1Deleted,
+              r2Deleted: removed.r2Deleted,
+              customDomainsDeleted: removed.customDomainsDeleted,
+              ...(removed.warnings === undefined ? {} : { warnings: removed.warnings }),
+            },
+          }) satisfies Outcome
+        ),
         Effect.catch((error): Effect.Effect<Outcome> => {
           const e = asScaffoldError(error);
           // Already torn down → treat as done so retries don't loop.
