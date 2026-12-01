@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { actionsStage } from "../deploys/local-state.ts";
 import { attempt, ScaffoldError } from "./errors.ts";
+import { teardownCloudflareResources, type CloudflareTeardownResult } from "./cloudflare-teardown.ts";
 import { r2BucketName } from "./template.ts";
 
 const execFileAsync = promisify(execFile);
@@ -144,15 +145,18 @@ export class CloudflareDeployer {
     return deployment;
   }
 
-  async destroy(name: string, directory: string, githubActions = false): Promise<void> {
-    await this.alchemy("destroy", {
-      name,
-      directory,
-      workerName: name,
-      workerUrl: `https://${name}.${this.#options.workersSubdomain}.workers.dev`,
-      hostname: `${name}.${this.#options.domain}`,
-      databaseName: `${name}-data`,
-    }, undefined, [], githubActions);
+  async destroy(name: string, directory?: string): Promise<CloudflareTeardownResult> {
+    return await teardownCloudflareResources(
+      {
+        accountId: this.#options.accountId,
+        domain: this.#options.domain,
+        alchemyHome: this.#options.alchemyHome,
+      },
+      {
+        name,
+        ...(directory === undefined ? {} : { directory }),
+      },
+    );
   }
 }
 
@@ -166,5 +170,5 @@ export const deployCloudflare = (
 export const destroyCloudflare = (
   options: CloudflareDeployerOptions,
   name: string,
-  directory: string,
+  directory?: string,
 ) => attempt(() => new CloudflareDeployer(options).destroy(name, directory), 502);

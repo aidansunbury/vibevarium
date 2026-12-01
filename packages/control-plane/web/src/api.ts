@@ -370,6 +370,20 @@ export const ProvisionStatus = Schema.Struct({
 });
 export type ProvisionStatus = typeof ProvisionStatus.Type;
 
+export const DeleteAppResult = Schema.Struct({
+  name: Schema.String,
+  deleted: Schema.Literal(true),
+  repoDeleted: Schema.optional(Schema.Boolean),
+  repoKept: Schema.optional(Schema.String),
+  workerDeleted: Schema.optional(Schema.Boolean),
+  d1Deleted: Schema.optional(Schema.Boolean),
+  r2Deleted: Schema.optional(Schema.Boolean),
+  customDomainsDeleted: Schema.optional(Schema.Number),
+  previewsDeleted: Schema.optional(Schema.Array(Schema.String)),
+  warnings: Schema.optional(Schema.Array(Schema.String)),
+});
+export type DeleteAppResult = typeof DeleteAppResult.Type;
+
 // --- the typed HttpApi surface -------------------------------------------------
 
 const OpsApi = HttpApi.make("ControlPlane")
@@ -391,7 +405,8 @@ const OpsApi = HttpApi.make("ControlPlane")
       .add(HttpApiEndpoint.post("discover", "/discover", { success: Schema.Unknown }))
       .add(HttpApiEndpoint["delete"]("deleteApp", "/apps/:name", {
         params: { name: Schema.String },
-        success: Schema.Unknown,
+        query: Schema.Struct({ deleteRepo: Schema.optional(Schema.String) }),
+        success: DeleteAppResult,
       }))
       .add(HttpApiEndpoint.post("scaffold", "/scaffold", {
         payload: Schema.Struct({ name: Schema.String }),
@@ -638,7 +653,13 @@ export const api = {
   apps: () => clientPromise.then((client) => run(client.apps())),
   directory: () => clientPromise.then((client) => run(client.directory())),
   discover: () => clientPromise.then((client) => run(client.discover())),
-  deleteApp: (name: string) => clientPromise.then((client) => run(client.deleteApp({ params: { name } }))),
+  deleteApp: (name: string, options?: { readonly deleteRepo?: boolean }) =>
+    clientPromise.then((client) =>
+      run(client.deleteApp({
+        params: { name },
+        query: options?.deleteRepo === true ? { deleteRepo: "true" } : {},
+      }))
+    ),
   scaffold: (name: string) => clientPromise.then((client) => run(client.scaffold({ payload: { name } }))),
 
   provisioningOptions: () => clientPromise.then((client) => run(client.provisioningOptions())),
