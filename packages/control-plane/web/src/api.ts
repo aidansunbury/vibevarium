@@ -629,16 +629,18 @@ const clientPromise = Effect.runPromise(
     const client = yield* HttpClient.HttpClient;
     // Handle HTTP failures before endpoint decoding. Routers and upstream
     // proxies can return errors that aren't part of an endpoint's contract.
-    const httpClient = HttpClient.transformResponse(client, Effect.flatMap((response) => {
-      if (response.status >= 200 && response.status < 300) return Effect.succeed(response);
-      if (response.status === 401) {
-        return Effect.fail(new UnauthenticatedError("the session is missing or expired"));
-      }
-      return Effect.flatMap(
-        response.json.pipe(Effect.orElseSucceed(() => undefined)),
-        (body) => Effect.fail(new ApiError(response.status, body)),
-      );
-    }));
+    const httpClient = HttpClient.transformResponse(client, (effect) =>
+      Effect.flatMap(effect, (response) =>
+        Effect.gen(function*() {
+          if (response.status >= 200 && response.status < 300) return response;
+          if (response.status === 401) {
+            return yield* Effect.fail(new UnauthenticatedError("the session is missing or expired"));
+          }
+          const body = yield* response.json.pipe(Effect.orElseSucceed(() => undefined));
+          return yield* Effect.fail(new ApiError(response.status, body));
+        }),
+      ),
+    );
     return yield* HttpApiClient.makeWith(OpsApi, {
       httpClient,
       baseUrl: API_ORIGIN === "" ? undefined : API_ORIGIN,
