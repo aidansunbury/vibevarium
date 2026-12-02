@@ -24,6 +24,7 @@ WORKDIR /app
 
 # Copy workspace root manifests + npmrc
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+COPY patches/ patches/
 
 # Copy all package manifests (pnpm needs them for workspace resolution)
 COPY packages/control-plane/package.json packages/control-plane/

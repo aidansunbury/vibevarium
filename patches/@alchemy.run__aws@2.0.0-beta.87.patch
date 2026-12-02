@@ -1,0 +1,30 @@
+diff --git a/lib/ECS/Service.js b/lib/ECS/Service.js
+index fd549960486574e40fd4691fd36ef11b4fcb88c3..891070bfee5945465d77f59868f7d710b7ad39d6 100644
+--- a/lib/ECS/Service.js
++++ b/lib/ECS/Service.js
+@@ -1359,7 +1359,9 @@ const syncTaskSecretsPolicy = Effect.fn(function* ({ roleName, secretArns, }) {
+     }
+     const serviceOf = (arn) => arn.split(":")[2];
+     const ssmArns = secretArns.filter((arn) => serviceOf(arn) === "ssm");
+-    const secretsManagerArns = secretArns.filter((arn) => serviceOf(arn) === "secretsmanager");
++    const secretsManagerArns = secretArns
++    .filter((arn) => serviceOf(arn) === "secretsmanager")
++    .map((arn) => arn.split(":").slice(0, 7).join(":"));
+     yield* iam.putRolePolicy({
+         RoleName: roleName,
+         PolicyName: SECRETS_POLICY_NAME,
+diff --git a/src/ECS/Service.ts b/src/ECS/Service.ts
+index 117de3d3f1682a3f958a3e943a08a0a650d95ad9..1d79a24482f6b39f6e4f1451ebea8c356ec3075a 100644
+--- a/src/ECS/Service.ts
++++ b/src/ECS/Service.ts
+@@ -2483,7 +2483,9 @@ const syncTaskSecretsPolicy = Effect.fn(function* ({
+   }
+   const serviceOf = (arn: string) => arn.split(":")[2];
+   const ssmArns = secretArns.filter((arn) => serviceOf(arn) === "ssm");
+-  const secretsManagerArns = secretArns.filter((arn) => serviceOf(arn) === "secretsmanager");
++  const secretsManagerArns = secretArns
++    .filter((arn) => serviceOf(arn) === "secretsmanager")
++    .map((arn) => arn.split(":").slice(0, 7).join(":"));
+   yield* iam.putRolePolicy({
+     RoleName: roleName,
+     PolicyName: SECRETS_POLICY_NAME,

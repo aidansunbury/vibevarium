@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: false
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@alchemy.run/aws@2.0.0-beta.87':
+    hash: 052bec217487eecbc35cb2a148c7ac956a3562321d6f1c5ebc59fbb74e5ea823
+    path: patches/@alchemy.run__aws@2.0.0-beta.87.patch
+
 importers:
 
   .:
@@ -270,7 +275,7 @@ importers:
     dependencies:
       '@alchemy.run/aws':
         specifier: 2.0.0-beta.87
-        version: 2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(alchemy@2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/react@19.3.0)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))(ws@8.23.0))(effect@4.1.5)
+        version: 2.0.0-beta.87(patch_hash=052bec217487eecbc35cb2a148c7ac956a3562321d6f1c5ebc59fbb74e5ea823)(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(alchemy@2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/react@19.3.0)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))(ws@8.23.0))(effect@4.1.5)
       '@alchemy.run/cloudflare':
         specifier: 2.0.0-beta.87
         version: 2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/node@26.6.6)(alchemy@2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/react@19.3.0)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))(ws@8.23.0))(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -4427,7 +4432,7 @@ snapshots:
       alchemy: 2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/react@19.3.0)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))(ws@8.23.0)
       effect: 4.1.5
 
-  '@alchemy.run/aws@2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(alchemy@2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/react@19.3.0)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))(ws@8.23.0))(effect@4.1.5)':
+  '@alchemy.run/aws@2.0.0-beta.87(patch_hash=052bec217487eecbc35cb2a148c7ac956a3562321d6f1c5ebc59fbb74e5ea823)(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(alchemy@2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/react@19.3.0)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))(ws@8.23.0))(effect@4.1.5)':
     dependencies:
       '@alchemy.run/docker': 2.0.0-beta.87(alchemy@2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/react@19.3.0)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))(ws@8.23.0))(effect@4.1.5)
       '@alchemy.run/kubernetes': 2.0.0-beta.87(alchemy@2.0.0-beta.87(@alchemy.run/frontend-frameworks@2.0.0-beta.87(@types/node@26.6.6)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(@effect/platform-node@4.1.5(effect@4.1.5))(@types/react@19.3.0)(effect@4.1.5)(vite@7.3.8(@types/node@26.6.6)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))(ws@8.23.0))(effect@4.1.5)

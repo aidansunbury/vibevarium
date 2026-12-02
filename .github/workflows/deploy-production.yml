@@ -76,6 +76,15 @@ jobs:
         working-directory: packages/infra
         run: pnpm exec alchemy provider check-env --config ./src/main-ecs.ts
 
+      - name: Bootstrap Alchemy deployment assets
+        working-directory: packages/infra
+        run: |
+          # The bootstrap CLI expects a named profile. Use the runner's OIDC credentials.
+          profile_config=$(mktemp)
+          trap 'rm -f "$profile_config"' EXIT
+          printf '[default]\ncredential_process = aws configure export-credentials --format process\n' > "$profile_config"
+          AWS_CONFIG_FILE="$profile_config" pnpm exec alchemy provider aws bootstrap --region "$AWS_REGION"
+
       - name: Deploy production
         working-directory: packages/infra
         run: pnpm exec alchemy deploy --config ./src/main-ecs.ts --stage live_aidan --yes
@@ -97,3 +106,18 @@ jobs:
 
       - name: Verify production
         run: node --experimental-strip-types packages/infra/scripts/verify-production.ts "$DEPLOYED_GIT_SHA"
+
+      - name: Report ECS rollout failures
+        if: failure()
+        run: |
+          cluster=$(aws ecs list-clusters --query "clusterArns[?contains(@, 'vibevariumecs-cluster-live-aidan-')] | [0]" --output text)
+          if [[ -z "$cluster" || "$cluster" == "None" ]]; then exit 0; fi
+          for service in $(aws ecs list-services --cluster "$cluster" --query 'serviceArns[]' --output text); do
+            aws ecs describe-services --cluster "$cluster" --services "$service" \
+              --query 'services[].{service:serviceName,events:events[:5].message}'
+            for task in $(aws ecs list-tasks --cluster "$cluster" --service-name "${service##*/}" \
+              --desired-status STOPPED --max-items 10 --query 'taskArns[]' --output text); do
+              aws ecs describe-tasks --cluster "$cluster" --tasks "$task" \
+                --query 'tasks[].{stopCode:stopCode,reason:stoppedReason,containers:containers[].{exitCode:exitCode,reason:reason}}'
+            done
+          done
