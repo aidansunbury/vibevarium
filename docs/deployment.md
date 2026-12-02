@@ -118,6 +118,19 @@ DELETE FROM sessions;                                    -- all users
 DELETE FROM session_transactions;                        -- pending logins
 ```
 
+## Database credential rotation
+
+ECS injects the password from the RDS-managed Secrets Manager secret into the
+control plane, Casdoor, and the database initialization task. Both services
+configure their own database name. When Secrets Manager moves the secret's
+`AWSCURRENT` label, an Alchemy-managed EventBridge rule invokes a Lambda that
+starts a new deployment of each service. Replacement tasks load the new
+password. New database connections can fail during the rollout while old tasks
+still have the previous password.
+
+The production check exercises `/auth/login`, which writes a pending session
+to Postgres before redirecting to Casdoor.
+
 ## Deploy manually
 
 ```bash

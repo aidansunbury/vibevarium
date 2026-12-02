@@ -92,8 +92,6 @@ export default Alchemy.Stack(
       CLOUDFLARE_ZONE_ID: zoneId,
       TERRARIUM_DOMAIN: yield* Config.String("TERRARIUM_DOMAIN"),
       ACM_CERTIFICATE_ARN: yield* Config.String("ACM_CERTIFICATE_ARN"),
-      ECS_DATABASE_URL_ARN: yield* Config.String("ECS_DATABASE_URL_ARN"),
-      CASDOOR_DATABASE_URL_ARN: yield* Config.String("CASDOOR_DATABASE_URL_ARN"),
       CASDOOR_ADMIN_PASSWORD_ARN: yield* Config.String("CASDOOR_ADMIN_PASSWORD_ARN"),
       CLOUDFLARE_API_TOKEN_ARN: yield* Config.String("CLOUDFLARE_API_TOKEN_ARN"),
       SECRETS_POLICY_ARN: yield* Config.String("SECRETS_POLICY_ARN"),

@@ -11,7 +11,6 @@ import { EcsInfra } from "./ecs.ts";
 //
 //   TERRARIUM_DOMAIN       — root domain (e.g. vibevarium.com)
 //   ACM_CERTIFICATE_ARN    — ACM cert covering api.<domain> + auth.<domain>
-//   DATABASE_URL_ARN       — full SM ARN of the control-plane DATABASE_URL secret
 //   CASDOOR_ADMIN_PASSWORD_ARN — full SM ARN of the casdoor admin password secret
 //   AWS_PROFILE            — AWS CLI profile (e.g. givefront-dev)
 //   AWS_REGION             — AWS region (e.g. us-east-1)
@@ -41,8 +40,6 @@ export default Alchemy.Stack(
     const controlPlaneContext = fileURLToPath(new URL("../../../", import.meta.url));
     const controlPlaneDockerfile = fileURLToPath(new URL("../../control-plane/Dockerfile", import.meta.url));
 
-    const ecsDatabaseUrlArn = yield* requireEnv("ECS_DATABASE_URL_ARN");
-    const casdoorDatabaseUrlArn = yield* requireEnv("CASDOOR_DATABASE_URL_ARN");
     const casdoorAdminPasswordArn = yield* requireEnv("CASDOOR_ADMIN_PASSWORD_ARN");
     const cloudflareApiTokenArn = yield* requireEnv("CLOUDFLARE_API_TOKEN_ARN");
     const secretsPolicyArn = yield* requireEnv("SECRETS_POLICY_ARN");
@@ -53,8 +50,6 @@ export default Alchemy.Stack(
       domain,
       zoneId,
       certificateArn,
-      ecsDatabaseUrlArn,
-      casdoorDatabaseUrlArn,
       casdoorAdminPasswordArn,
       cloudflareApiTokenArn,
       secretsPolicyArn,
