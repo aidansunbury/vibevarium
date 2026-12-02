@@ -12,8 +12,7 @@ const run = async (file: string, args: string[], timeout = 120_000) => {
     const { stdout } = await execFileAsync(file, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
     return stdout.trim();
   } catch (error: any) {
-    const safeArgs = args.map((arg, index) => args[index - 1] === "--secret-string" ? "<redacted>" : arg);
-    throw new Error(`${file} ${safeArgs.join(" ")} failed: ${error?.stderr ?? error?.message ?? error}`);
+    throw new Error(`${file} ${args.join(" ")} failed: ${error?.stderr ?? error?.message ?? error}`);
   }
 };
 const aws = (args: string[], timeout?: number) => run("aws", args, timeout);
@@ -51,7 +50,6 @@ if (process.argv.includes("--restart-control-plane")) {
 }
 
 const task = await resource("DatabaseInitTask");
-const postgres = await resource("Postgres");
 const tasksSg = (await resource("TasksSg")).groupId as string;
 const subnetIds = [
   (await resource("Network/PublicSubnet1")).subnetId,
@@ -97,67 +95,4 @@ if (exitCode !== 0) {
   throw new Error(`Database initialization exited with ${exitCode ?? "unknown"}: ${reason ?? "no reason"}`);
 }
 
-console.log("Writing database DSN secrets…");
-const master = JSON.parse(await aws([
-  "secretsmanager", "get-secret-value",
-  "--secret-id", postgres.masterUserSecretArn,
-  "--query", "SecretString", "--output", "text",
-]));
-const credentials = typeof master === "string" ? JSON.parse(master) : master;
-const endpoint = postgres.endpointAddress;
-const dsn = (database: string) =>
-  `postgresql://${encodeURIComponent(credentials.username)}:${encodeURIComponent(credentials.password)}@${endpoint}:5432/${database}?sslmode=require`;
-
-let dsnChanged = false;
-for (const [name, database] of [
-  ["/vibevarium/prod/ECS_DATABASE_URL", "control_plane"],
-  ["/vibevarium/prod/ECS_CASDOOR_DATABASE_URL", "casdoor"],
-] as const) {
-  const desired = dsn(database);
-  const current = await aws([
-    "secretsmanager", "get-secret-value", "--secret-id", name,
-    "--query", "SecretString", "--output", "text",
-  ]).catch(() => "");
-  if (current !== desired) {
-    dsnChanged = true;
-    await aws([
-      "secretsmanager", "put-secret-value", "--secret-id", name,
-      "--secret-string", desired,
-    ]);
-  }
-}
-
-const serviceNeedsRestart = async (id: string) => {
-  const arn = await serviceArn(id);
-  const result = JSON.parse(await aws([
-    "ecs", "describe-services", "--cluster", clusterArn,
-    "--services", arn, "--output", "json",
-  ]));
-  const service = result.services[0];
-  return service.runningCount < service.desiredCount ||
-    service.deployments.some((deployment: any) =>
-      deployment.status === "PRIMARY" && deployment.rolloutState !== "COMPLETED",
-    );
-};
-
-if (dsnChanged || await serviceNeedsRestart("CasdoorService") || await serviceNeedsRestart("ControlPlaneService")) {
-  for (const id of ["CasdoorService", "ControlPlaneService"]) {
-    const arn = await serviceArn(id);
-    console.log(`Restarting ${id} with the current DSN…`);
-    await aws([
-      "ecs", "update-service", "--cluster", clusterArn,
-      "--service", arn, "--force-new-deployment",
-    ]);
-  }
-
-  await aws([
-    "ecs", "wait", "services-stable", "--cluster", clusterArn,
-    "--services",
-    await serviceArn("CasdoorService"),
-    await serviceArn("ControlPlaneService"),
-  ], 600_000);
-} else {
-  console.log("Database DSNs are unchanged; no service restart is needed.");
-}
-
-console.log("Database initialization and ECS service rollout completed.");
+console.log("Database initialization completed.");

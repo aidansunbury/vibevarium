@@ -9,6 +9,14 @@ import { connectionsConfig } from "./config/connections.config.ts";
 import { validateConnectionsConfig } from "./config/connections-schema.ts";
 import { loadBootSecrets } from "./secrets/boot.ts";
 
+// ECS injects the current RDS password when it starts the task.
+if (process.env.RDS_HOST !== undefined) {
+  const password = process.env.PGPASSWORD;
+  if (!password) throw new Error("RDS_HOST requires PGPASSWORD");
+  process.env.DATABASE_URL =
+    `postgresql://postgres:${encodeURIComponent(password)}@${process.env.RDS_HOST}:5432/control_plane?sslmode=require`;
+}
+
 // SECRETS_PROVIDER=aws: resolve runtime config (GITHUB_APP_*, CLOUDFLARE_API_TOKEN,
 // LOGTO_*, DATABASE_URL) from Secrets Manager into process.env before the
 // config layer parses it. No-op for env mode (default) — local dev is

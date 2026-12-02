@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import * as AWS from "@alchemy.run/aws";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Output from "alchemy/Output";
@@ -14,10 +15,6 @@ export interface EcsInfraOptions {
   readonly zoneId: string;
   /** ACM certificate ARN for the shared 443 listener (covers api. + auth.). */
   readonly certificateArn: string;
-  /** Full SM ARN of THIS stack's control-plane DATABASE_URL (written at deploy). */
-  readonly ecsDatabaseUrlArn: string;
-  /** Full SM ARN of THIS stack's casdoor dataSourceName (written at deploy). */
-  readonly casdoorDatabaseUrlArn: string;
   /** Full SM ARN of the casdoor admin password secret. */
   readonly casdoorAdminPasswordArn: string;
   /** Full SM ARN of the Cloudflare API token. */
@@ -123,6 +120,11 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         }],
       },
     });
+    const databasePassword = {
+      name: "PGPASSWORD",
+      valueFrom: Output.interpolate`${db.masterUserSecretArn}:password::`,
+    };
+    const databaseExecutionPolicy = [databaseInitSecretPolicy.policyArn];
     const databaseInitTask = yield* AWS.ECS.Task("DatabaseInitTask", {
       image: "postgres:16-alpine",
       env: {
@@ -131,12 +133,9 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         PGDATABASE: "postgres",
       },
       container: {
-        secrets: [{
-          name: "PGPASSWORD",
-          valueFrom: Output.interpolate`${db.masterUserSecretArn}:password::`,
-        }],
+        secrets: [databasePassword],
       },
-      executionRoleManagedPolicyArns: [databaseInitSecretPolicy.policyArn],
+      executionRoleManagedPolicyArns: databaseExecutionPolicy,
     });
 
     // --- Shared public ALB + 443 listener ------------------------------------
@@ -196,10 +195,13 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         runmode: "prod",
         driverName: "postgres",
         dbName: "casdoor",
+        // Casdoor uses lib/pq, which reads PGPASSWORD from the environment.
+        dataSourceName: Output.interpolate`host=${db.endpointAddress} port=5432 user=postgres dbname=casdoor sslmode=require`,
         origin: `https://auth.${options.domain}`,
       },
+      container: { secrets: [databasePassword] },
+      executionRoleManagedPolicyArns: databaseExecutionPolicy,
       secrets: {
-        dataSourceName: options.casdoorDatabaseUrlArn,
         initAdminPassword: options.casdoorAdminPasswordArn,
       },
       // The synthesized task role needs broad SM read for boot-time secret
@@ -232,6 +234,7 @@ export const EcsInfra = (options: EcsInfraOptions) =>
       assignPublicIp: true,
       env: {
         PORT: "4100",
+        RDS_HOST: db.endpointAddress,
         HOST: "0.0.0.0",
         TERRARIUM_AUTH_PROVIDER: "casdoor",
         TERRARIUM_FEATURES: "r2",
@@ -255,10 +258,9 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         DISCOVERY_INTERVAL_MS: "30000",
         DEPLOYED_GIT_SHA: options.deployedGitSha,
       },
+      container: { secrets: [databasePassword] },
+      executionRoleManagedPolicyArns: databaseExecutionPolicy,
       secrets: {
-        // Full postgres:// DSN for THIS stack's RDS (deploy script reads the
-        // master password from the RDS-managed secret and writes this).
-        DATABASE_URL: options.ecsDatabaseUrlArn,
         // App deployments use this token from env (Fargate has no Alchemy profile).
         CLOUDFLARE_API_TOKEN: options.cloudflareApiTokenArn,
       },
@@ -269,6 +271,30 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         rules: [{ host: `api.${options.domain}`, priority: 200 }],
       },
     });
+
+    const restartServices = yield* AWS.Lambda.Function("RestartDatabaseClients", {
+      main: fileURLToPath(new URL("./lambda/restart-database-clients.mjs", import.meta.url)),
+      bundle: false,
+      functionUrl: false,
+      env: {
+        ECS_CLUSTER: cluster.clusterArn,
+        CASDOOR_SERVICE: casdoorService.serviceArn,
+        CONTROL_PLANE_SERVICE: controlPlaneService.serviceArn,
+      },
+    });
+    yield* restartServices.bind("RestartDatabaseClients", {
+      policyStatements: [{
+        Effect: "Allow",
+        Action: ["ecs:UpdateService"],
+        Resource: [casdoorService.serviceArn, controlPlaneService.serviceArn],
+      }],
+    });
+    yield* AWS.EventBridge.events("DatabasePasswordChanged", {
+      source: ["aws.secretsmanager"],
+      "detail-type": ["Secret Label Updated"],
+      resources: [db.masterUserSecretArn],
+      detail: { labelUpdated: ["AWSCURRENT"] },
+    }).toLambda(restartServices);
 
     return {
       vpcId: network.vpcId,

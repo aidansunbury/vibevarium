@@ -19,6 +19,15 @@ if (await text(`https://api.${domain}/health`) !== "ok") {
   throw new Error("API health check did not return ok");
 }
 
+const login = await fetch(`https://api.${domain}/auth/login`, {
+  redirect: "manual",
+  signal: AbortSignal.timeout(30_000),
+});
+const location = login.headers.get("location");
+if (login.status !== 302 || !location || new URL(location).origin !== `https://auth.${domain}`) {
+  throw new Error(`GUI login did not redirect to Casdoor (HTTP ${login.status})`);
+}
+
 const config = await json(`https://api.${domain}/config-check`);
 if (expectedSha && config.deployedGitSha !== expectedSha) {
   throw new Error(`Expected deployed SHA ${expectedSha}, got ${config.deployedGitSha ?? "unset"}`);
