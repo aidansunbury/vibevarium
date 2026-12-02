@@ -199,9 +199,8 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         dataSourceName: Output.interpolate`host=${db.endpointAddress} port=5432 user=postgres dbname=casdoor sslmode=require`,
         origin: `https://auth.${options.domain}`,
       },
-      container: { secrets: [databasePassword] },
-      executionRoleManagedPolicyArns: databaseExecutionPolicy,
       secrets: {
+        PGPASSWORD: databasePassword.valueFrom,
         initAdminPassword: options.casdoorAdminPasswordArn,
       },
       // The synthesized task role needs broad SM read for boot-time secret
@@ -258,9 +257,8 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         DISCOVERY_INTERVAL_MS: "30000",
         DEPLOYED_GIT_SHA: options.deployedGitSha,
       },
-      container: { secrets: [databasePassword] },
-      executionRoleManagedPolicyArns: databaseExecutionPolicy,
       secrets: {
+        PGPASSWORD: databasePassword.valueFrom,
         // App deployments use this token from env (Fargate has no Alchemy profile).
         CLOUDFLARE_API_TOKEN: options.cloudflareApiTokenArn,
       },

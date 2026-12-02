@@ -14,9 +14,10 @@ The production stack is `VibevariumEcs` in the `live_aidan` stage:
 
 ## One-time setup
 
-Bootstrap the remote state store:
+Bootstrap the deployment assets bucket and remote state store:
 
 ```bash
+pnpm --dir packages/infra exec alchemy provider aws bootstrap
 pnpm --dir packages/infra exec alchemy state bootstrap \
   --config ./src/main-ecs.ts --backend aws
 ```

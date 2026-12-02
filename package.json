@@ -14,6 +14,9 @@
     "vitest": "^3.2.4"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["@electric-sql/pglite"]
+    "onlyBuiltDependencies": ["@electric-sql/pglite"],
+    "patchedDependencies": {
+      "@alchemy.run/aws@2.0.0-beta.87": "patches/@alchemy.run__aws@2.0.0-beta.87.patch"
+    }
   }
 }
