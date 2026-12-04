@@ -103,7 +103,7 @@ Axiom's native OpenTelemetry Trace waterfall UI and Correlation Groups work).
 | `TELEMETRY_SIGNING_SECRET` | — | 32+ byte HMAC master secret for deriving per-app write-only OTLP tokens |
 | `AXIOM_API_TOKEN` | — | Axiom API token (Query + Ingest unless `AXIOM_INGEST_TOKEN` is set) |
 | `AXIOM_INGEST_TOKEN` | `AXIOM_API_TOKEN` | Optional dedicated write-only Axiom ingest token |
-| `AXIOM_URL` | `https://api.axiom.co` | Axiom API base URL (set `https://api.eu.axiom.co` for EU) |
+| `AXIOM_URL` | `https://us-east-1.aws.edge.axiom.co` | Axiom regional edge domain (or `https://api.axiom.co`) |
 | `AXIOM_ORG_ID` | — | Only required when using a Personal Access Token instead of an API Token |
 | `AXIOM_LOGS_DATASET` | `vibevarium-logs` | Axiom dataset for OTel logs |
 | `AXIOM_TRACES_DATASET` | `vibevarium-traces` | Axiom OpenTelemetry Traces dataset |

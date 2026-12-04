@@ -163,7 +163,7 @@ const flatConfig = Config.all({
   telemetrySigningSecret: Config.option(Config.NonEmptyString("TELEMETRY_SIGNING_SECRET")),
   telemetryRateLimitPerMin: Config.Int("TELEMETRY_RATE_LIMIT_PER_MIN").pipe(Config.withDefault(600)),
   telemetryMaxBodyBytes: Config.Int("TELEMETRY_MAX_BODY_BYTES").pipe(Config.withDefault(1_048_576)),
-  axiomUrl: Config.String("AXIOM_URL").pipe(Config.withDefault("https://api.axiom.co")),
+  axiomUrl: Config.String("AXIOM_URL").pipe(Config.withDefault("https://us-east-1.aws.edge.axiom.co")),
   axiomApiToken: Config.option(Config.NonEmptyString("AXIOM_API_TOKEN")),
   axiomIngestToken: Config.option(Config.NonEmptyString("AXIOM_INGEST_TOKEN")),
   axiomOrgId: Config.option(Config.NonEmptyString("AXIOM_ORG_ID")),

@@ -221,7 +221,10 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
         if (options.orgId !== undefined) {
           headers["x-axiom-org-id"] = options.orgId;
         }
-        const response = await fetchFn(`${baseUrl}/v1/datasets/_apl?format=legacy`, {
+        // Regional Axiom edge domains expose `/v1/query/_apl`; the global
+        // `api.axiom.co` control-plane domain uses `/v1/datasets/_apl`.
+        const aplPath = baseUrl.includes(".edge.axiom.co") ? "/v1/query/_apl" : "/v1/datasets/_apl";
+        const response = await fetchFn(`${baseUrl}${aplPath}?format=legacy`, {
           method: "POST",
           headers,
           body: JSON.stringify({
