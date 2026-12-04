@@ -76,6 +76,7 @@ const BOOT_DDL = `
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS cf_resource_group_id text;
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS cf_user_group_id text;
   ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS settings jsonb NOT NULL DEFAULT '{}'::jsonb;
+  ALTER TABLE registry_apps ADD COLUMN IF NOT EXISTS telemetry_key_version integer NOT NULL DEFAULT 1;
 
   CREATE TABLE IF NOT EXISTS directory_tools (
     app_name text NOT NULL REFERENCES registry_apps(name) ON DELETE CASCADE,

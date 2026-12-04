@@ -19,7 +19,7 @@ import { createServer } from "node:http";
 import { Directory, Discovery } from "./discovery/index.ts";
 import { mintDiscoveryToken } from "./discovery/token.ts";
 import { AppProxy } from "./gateway/proxy.ts";
-import { controlToolsRegistration } from "./gateway/control-tools.ts";
+import { makeControlToolsRegistration } from "./gateway/control-tools.ts";
 import { MCP_INTERNAL_PATH, mcpGateRoutes } from "./gateway/mcp-gate.ts";
 import { gatewayRegistrations, syncGatewayTools } from "./gateway/tools.ts";
 import { GuiAuth, authFlowRoutes, sessionFromRequest, sessionRefreshErrorResponse } from "./auth-flow.ts";
@@ -38,7 +38,13 @@ import { aclRoutes } from "./acl/routes.ts";
 import { AccessSync } from "./access-sync/index.ts";
 import { GitHubAppProvider, Scaffold, type ScaffoldOptions } from "./scaffold/index.ts";
 import { Database } from "./store/database.ts";
-import { PlatformConfigService } from "./config/index.ts";
+import { PlatformConfigService, type PlatformConfig } from "./config/index.ts";
+import {
+  axiomTelemetryLayer,
+  makeOtelRelay,
+  TelemetryProvider,
+  telemetryRoutes,
+} from "./telemetry/index.ts";
 import { Provisioning } from "./provisioning/index.ts";
 import { Handlers, JobRunner } from "./jobs/index.ts";
 import {
@@ -101,6 +107,12 @@ export interface ControlPlaneOptions {
   } | undefined;
   /** Built GUI directory (vite output) served at /. Unset disables the GUI. */
   readonly guiDir?: string | undefined;
+  /**
+   * Observability / OTel configuration (docs/observability.md):
+   * - Ingest relay (`/otel/v1/{logs,traces,metrics}`) authenticated by per-app HMAC tokens
+   * - Pluggable `TelemetryProvider` (`axiom` | `memory` | `none`) for ACL-gated queries
+   */
+  readonly telemetry?: Partial<PlatformConfig["telemetry"]> | undefined;
   /**
    * Real GUI login (Logto auth-code + PKCE, cookie session). When set, the
    * /auth/* routes are mounted and ops endpoints accept the GUI session cookie
@@ -370,9 +382,31 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   );
   const deployWorkflowRef = options.githubOidc?.allowedWorkflowRef ?? process.env.GITHUB_DEPLOY_WORKFLOW_REF ?? DEFAULT_ALLOWED_WORKFLOW_REF;
   const deployAudience = (options.githubOidc?.audience || options.baseUrl || "https://api.vibevarium.com").replace(/\/+$/, "");
+  const telemetrySigningSecret = options.telemetry?.signingSecret ?? process.env.TELEMETRY_SIGNING_SECRET;
+  const telemetryBaseUrl = (options.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`).replace(/\/+$/, "");
+  const telemetryProviderLayer: Layer.Layer<TelemetryProvider> =
+    options.telemetry?.provider === "memory"
+      ? TelemetryProvider.memoryLayer()
+      : options.telemetry?.provider === "axiom" && options.telemetry.axiom !== undefined
+        ? axiomTelemetryLayer({
+            ...options.telemetry.axiom,
+            fetch: options.fetch,
+          })
+        : TelemetryProvider.noopLayer;
+  const otelRelay = makeOtelRelay({
+    signingSecret: telemetrySigningSecret,
+    rateLimitPerMin: options.telemetry?.rateLimitPerMin,
+    maxBodyBytes: options.telemetry?.maxBodyBytes,
+    upstream: options.telemetry?.upstream,
+    fetch: options.fetch,
+  });
+  const telemetryDeployConfig = telemetrySigningSecret === undefined || telemetrySigningSecret.length === 0
+    ? undefined
+    : { baseUrl: telemetryBaseUrl, signingSecret: telemetrySigningSecret };
   const scaffoldLayer = Scaffold.layer({
     ...options.scaffold,
     githubActions: { workflowRef: deployWorkflowRef, audience: deployAudience },
+    ...(telemetryDeployConfig === undefined ? {} : { telemetry: telemetryDeployConfig }),
   }).pipe(Layer.provide(Layer.mergeAll(secretsLayer, databaseLayer, accessSyncLayer)));
   // Per-app secrets → the app's own Worker secrets (Cloudflare). Built only
   // when the Cloudflare target is configured; the CF API token resolves via
@@ -464,13 +498,27 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     gatewayRegistrations.pipe(Layer.provide(aclLayer)),
     // Control-plane MCP tools (control_*): the platform's own control surface,
     // agent-callable under the reserved `control` alias. Needs Registry +
-    // Provisioning (+ Acl for control_get_acl) in context — same bearer/M2M
+    // Provisioning (+ Acl, TelemetryProvider) in context — same bearer/M2M
     // auth as the rest of /mcp.
-    controlToolsRegistration.pipe(
+    makeControlToolsRegistration({ telemetrySigningSecret }).pipe(
       Layer.provide(provisioningLayer),
       Layer.provide(scaffoldLayer),
       Layer.provide(configLayer),
       Layer.provide(aclLayer),
+      Layer.provide(telemetryProviderLayer),
+      Layer.provide(otelRelay.cacheLayer),
+      Layer.provide(appSecretsLayer),
+    ),
+    otelRelay.routesLayer.pipe(
+      Layer.provide(telemetryProviderLayer),
+    ),
+    telemetryRoutes(makeGated({ authEnabled, guiAuthEnabled }), {
+      signingSecret: telemetrySigningSecret,
+    }).pipe(
+      Layer.provide(telemetryProviderLayer),
+      Layer.provide(aclLayer),
+      Layer.provide(otelRelay.cacheLayer),
+      Layer.provide(appSecretsLayer),
     ),
     operationalRoutes({ authEnabled, guiAuthEnabled, githubOrg: options.scaffold?.github?.org }).pipe(
       Layer.provide(aclLayer),
@@ -495,6 +543,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
           zoneId: options.scaffold.cloudflare.zoneId,
         },
       casdoor: options.scaffold?.casdoor,
+      telemetry: telemetryDeployConfig,
     }).pipe(
       Layer.provide(databaseLayer),
       Layer.provide(secretsLayer),
@@ -599,6 +648,14 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         ["LINEAR_OAUTH_CLIENT_ID", process.env.LINEAR_OAUTH_CLIENT_ID],
         ["LINEAR_OAUTH_CLIENT_SECRET", process.env.LINEAR_OAUTH_CLIENT_SECRET],
         ["CONNECTIONS_TOKEN_ENCRYPTION_KEY", process.env.CONNECTIONS_TOKEN_ENCRYPTION_KEY],
+        ["TELEMETRY_PROVIDER", process.env.TELEMETRY_PROVIDER],
+        ["TELEMETRY_SIGNING_SECRET", process.env.TELEMETRY_SIGNING_SECRET],
+        ["AXIOM_API_TOKEN", process.env.AXIOM_API_TOKEN],
+        ["AXIOM_INGEST_TOKEN", process.env.AXIOM_INGEST_TOKEN],
+        ["AXIOM_LOGS_DATASET", process.env.AXIOM_LOGS_DATASET],
+        ["AXIOM_TRACES_DATASET", process.env.AXIOM_TRACES_DATASET],
+        ["AXIOM_PREVIEWS_LOGS_DATASET", process.env.AXIOM_PREVIEWS_LOGS_DATASET],
+        ["AXIOM_PREVIEWS_TRACES_DATASET", process.env.AXIOM_PREVIEWS_TRACES_DATASET],
       ] as const;
       const fromSecrets = new Set(bootSecretsReport.resolved);
       const config: Record<string, { set: boolean; source: string }> = {};

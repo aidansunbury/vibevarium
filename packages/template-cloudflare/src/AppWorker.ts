@@ -18,6 +18,7 @@ import {
   meRoute,
 } from "./auth-flow.ts";
 import { eventsSecretFromEnv, platformHookRoute } from "./hooks.ts";
+import { makeAppTelemetry, otelConfigFromEnv } from "./telemetry.ts";
 
 export const Database = Cloudflare.D1.Database("Database", {
   name: process.env.D1_DATABASE_NAME ?? "vibevarium-app-data",
@@ -95,34 +96,45 @@ export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
       runWorkerFirst: workerFirstPaths,
       notFoundHandling: "single-page-application",
     },
-    env: issuer === undefined
-      ? {}
-      : {
-        TERRARIUM_ISSUER: issuer,
-        ...(audience === undefined ? {} : { TERRARIUM_AUDIENCE: audience }),
-        ...(platformAudience === undefined ? {} : { TERRARIUM_PLATFORM_AUDIENCE: platformAudience }),
-        // The per-app OIDC client that powers the SPA's auth-code + PKCE login.
-        // The scaffold's auto-registration provides these. Unset → the session
-        // flow is off and only bearer auth applies.
-        ...(process.env.TERRARIUM_CLIENT_ID === undefined
-          ? {}
-          : { TERRARIUM_CLIENT_ID: process.env.TERRARIUM_CLIENT_ID }),
-        ...(process.env.TERRARIUM_CLIENT_SECRET === undefined
-          ? {}
-          : { TERRARIUM_CLIENT_SECRET: process.env.TERRARIUM_CLIENT_SECRET }),
-        ...(process.env.TERRARIUM_M2M_CLIENT_ID === undefined
-          ? {}
-          : { TERRARIUM_M2M_CLIENT_ID: process.env.TERRARIUM_M2M_CLIENT_ID }),
-        ...(process.env.TERRARIUM_M2M_CLIENT_SECRET === undefined
-          ? {}
-          : { TERRARIUM_M2M_CLIENT_SECRET: Redacted.make(process.env.TERRARIUM_M2M_CLIENT_SECRET) }),
-        // Platform event delivery secret (docs/internal/events.md): the control plane
-        // signs each /hooks/platform delivery with it. Provisioned by the
-        // scaffold; unset → the events seam is off.
-        ...(process.env.TERRARIUM_EVENTS_SECRET === undefined
-          ? {}
-          : { TERRARIUM_EVENTS_SECRET: process.env.TERRARIUM_EVENTS_SECRET }),
-      },
+    env: {
+      // Standard OTel env vars (docs/observability.md): compute-agnostic OTLP
+      // export to the control-plane ingest relay. Headers carry the write-only
+      // HMAC token and are stored as an encrypted Worker secret via Redacted.
+      ...(process.env.OTEL_EXPORTER_OTLP_ENDPOINT === undefined
+        ? {}
+        : { OTEL_EXPORTER_OTLP_ENDPOINT: process.env.OTEL_EXPORTER_OTLP_ENDPOINT }),
+      ...(process.env.OTEL_EXPORTER_OTLP_HEADERS === undefined
+        ? {}
+        : { OTEL_EXPORTER_OTLP_HEADERS: Redacted.make(process.env.OTEL_EXPORTER_OTLP_HEADERS) }),
+      ...(issuer === undefined
+        ? {}
+        : {
+          TERRARIUM_ISSUER: issuer,
+          ...(audience === undefined ? {} : { TERRARIUM_AUDIENCE: audience }),
+          ...(platformAudience === undefined ? {} : { TERRARIUM_PLATFORM_AUDIENCE: platformAudience }),
+          // The per-app OIDC client that powers the SPA's auth-code + PKCE login.
+          // The scaffold's auto-registration provides these. Unset → the session
+          // flow is off and only bearer auth applies.
+          ...(process.env.TERRARIUM_CLIENT_ID === undefined
+            ? {}
+            : { TERRARIUM_CLIENT_ID: process.env.TERRARIUM_CLIENT_ID }),
+          ...(process.env.TERRARIUM_CLIENT_SECRET === undefined
+            ? {}
+            : { TERRARIUM_CLIENT_SECRET: process.env.TERRARIUM_CLIENT_SECRET }),
+          ...(process.env.TERRARIUM_M2M_CLIENT_ID === undefined
+            ? {}
+            : { TERRARIUM_M2M_CLIENT_ID: process.env.TERRARIUM_M2M_CLIENT_ID }),
+          ...(process.env.TERRARIUM_M2M_CLIENT_SECRET === undefined
+            ? {}
+            : { TERRARIUM_M2M_CLIENT_SECRET: Redacted.make(process.env.TERRARIUM_M2M_CLIENT_SECRET) }),
+          // Platform event delivery secret (docs/internal/events.md): the control plane
+          // signs each /hooks/platform delivery with it. Provisioned by the
+          // scaffold; unset → the events seam is off.
+          ...(process.env.TERRARIUM_EVENTS_SECRET === undefined
+            ? {}
+            : { TERRARIUM_EVENTS_SECRET: process.env.TERRARIUM_EVENTS_SECRET }),
+        }),
+    },
   },
   Effect.gen(function*() {
     const database = yield* Cloudflare.D1.QueryDatabase(yield* Database);
@@ -162,6 +174,12 @@ export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
     // scaffold provisioned TERRARIUM_EVENTS_SECRET.
     const eventsSecret = eventsSecretFromEnv(env as Record<string, unknown>);
 
+    // Compute-agnostic Effect v4 OTLP telemetry (docs/observability.md).
+    // Off unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+    const telemetry = yield* makeAppTelemetry(
+      otelConfigFromEnv(env as Record<string, unknown>, process.env.WORKER_NAME ?? "vibevarium-app"),
+    );
+
     /**
      * Wrap an API surface with auth when it is on. requireAuth needs Auth (and
      * optionally AuthFlow for session-cookie support) in the environment; the
@@ -191,49 +209,60 @@ export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
     });
 
     return {
-      fetch: Effect.gen(function*() {
-        const request = yield* HttpServerRequest;
-        const path = new URL(request.url, "http://app.local").pathname;
+      fetch: telemetry.traceRequest(
+        Effect.gen(function*() {
+          const request = yield* HttpServerRequest;
+          const path = new URL(request.url, "http://app.local").pathname;
 
-        // Public operational + discovery routes.
-        if (path === "/health") return HttpServerResponse.text("ok");
-        // Platform event delivery (docs/internal/events.md): platform-signed, not
-        // user-auth — the signature authenticates the control plane. The app
-        // authorizes what it does with each verified event.
-        if (path === "/hooks/platform") {
-          return yield* platformHookRoute(eventsSecret, (_envelope) => Effect.void).pipe(Effect.orDie);
-        }
-        if (path === "/auth/status") {
-          return yield* HttpServerResponse.json({
-            enabled: authConfig !== undefined,
-            ...(authConfig === undefined ? {} : { issuer: authConfig.issuer }),
-          });
-        }
-        if (path === "/d1-health") {
-          const row = yield* database.prepare(
-            "SELECT value FROM app_metadata WHERE key = 'surface'",
-          ).all<{ value: string }>();
-          return yield* HttpServerResponse.json({ d1: "bound", rows: row.results });
-        }
-
-        // Session login flow (auth-code + PKCE). Public by design: these
-        // routes ARE the way a user authenticates. Never wrapped by
-        // requireAuth — that would be a redirect loop.
-        if (flowService !== undefined) {
-          if (path === "/auth/login") return yield* loginRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
-          if (path === "/auth/callback") {
-            return yield* callbackRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
+          // Public operational + discovery routes.
+          if (path === "/health") return HttpServerResponse.text("ok");
+          // Platform event delivery (docs/internal/events.md): platform-signed, not
+          // user-auth — the signature authenticates the control plane. The app
+          // authorizes what it does with each verified event.
+          if (path === "/hooks/platform") {
+            return yield* platformHookRoute(eventsSecret, (_envelope) => Effect.void).pipe(Effect.orDie);
           }
-          if (path === "/auth/logout") {
-            return yield* logoutRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
+          if (path === "/auth/status") {
+            return yield* HttpServerResponse.json({
+              enabled: authConfig !== undefined,
+              ...(authConfig === undefined ? {} : { issuer: authConfig.issuer }),
+            });
           }
-          if (path === "/auth/me") return yield* meRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
-        }
+          if (path === "/d1-health") {
+            const row = yield* database.prepare(
+              "SELECT value FROM app_metadata WHERE key = 'surface'",
+            ).all<{ value: string }>();
+            return yield* HttpServerResponse.json({ d1: "bound", rows: row.results });
+          }
 
-        if (path === "/whoami") return yield* protect(Effect.orDie(whoami));
-        if (path.startsWith("/mcp")) return yield* protect(Effect.orDie(mcp));
-        return HttpServerResponse.text("Not found", { status: 404 });
-      }),
+          // Session login flow (auth-code + PKCE). Public by design: these
+          // routes ARE the way a user authenticates. Never wrapped by
+          // requireAuth — that would be a redirect loop.
+          if (flowService !== undefined) {
+            if (path === "/auth/login") return yield* loginRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
+            if (path === "/auth/callback") {
+              return yield* callbackRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
+            }
+            if (path === "/auth/logout") {
+              return yield* logoutRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
+            }
+            if (path === "/auth/me") return yield* meRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
+          }
+
+          if (path === "/whoami") return yield* protect(Effect.orDie(whoami));
+          if (path.startsWith("/mcp")) return yield* protect(Effect.orDie(mcp));
+          return HttpServerResponse.text("Not found", { status: 404 });
+        }),
+        (flush) =>
+          Effect.serviceOption(Cloudflare.Workers.WorkerExecutionContext).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => flush,
+                onSome: (ctx) => ctx.waitUntil(flush).pipe(Effect.orDie),
+              }),
+            ),
+          ),
+      ),
     };
   }).pipe(
     Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),

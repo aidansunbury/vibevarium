@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { controlPlaneServer } from "./server.ts";
+import { controlPlaneTelemetryLayer } from "./telemetry/control-plane-otel.ts";
 import { connectionsConfig } from "./config/connections.config.ts";
 import { validateConnectionsConfig } from "./config/connections-schema.ts";
 import { loadBootSecrets } from "./secrets/boot.ts";
@@ -54,6 +55,7 @@ const server = Layer.effectDiscard(HttpServer.logAddress).pipe(
     ...(config.oidc === undefined ? {} : { oidc: config.oidc }),
     ...(config.guiAuth === undefined ? {} : { guiAuth: config.guiAuth }),
     events: config.events,
+    telemetry: config.telemetry,
     appSecrets: config.appSecrets,
     guiDir: config.guiDir ?? join(packageRoot, "web", "dist"),
     scaffold: {
@@ -88,6 +90,7 @@ const server = Layer.effectDiscard(HttpServer.logAddress).pipe(
       ...(config.casdoor === undefined ? {} : { casdoor: config.casdoor }),
     },
   })),
+  Layer.provide(controlPlaneTelemetryLayer(config.telemetry)),
 );
 
 NodeRuntime.runMain(Layer.launch(server));

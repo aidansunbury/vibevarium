@@ -49,6 +49,9 @@ export type Feature = typeof Feature.Type;
 export const AuthProvider = Schema.Literals(["casdoor", "workos"]);
 export type AuthProvider = typeof AuthProvider.Type;
 
+export const TelemetryProviderKind = Schema.Literals(["none", "axiom", "memory"]);
+export type TelemetryProviderKind = typeof TelemetryProviderKind.Type;
+
 /** Comma-separated env list decoded to trimmed non-empty strings, validated against `literals`. */
 const csvLiterals = <L extends string>(literals: ReadonlyArray<L>, name: string) =>
   Config.String(name).pipe(
@@ -151,6 +154,28 @@ const flatConfig = Config.all({
     Config.withDefault("30s,2m,10m,30m,2h,8h"),
   ),
   eventsPollMs: Config.Int("EVENTS_POLL_MS").pipe(Config.withDefault(5_000)),
+
+  // Observability / OTel (docs/observability.md):
+  // - TELEMETRY_PROVIDER omitted → auto-enables "axiom" when AXIOM_API_TOKEN is
+  //   present, otherwise "none".
+  // - TELEMETRY_SIGNING_SECRET derives per-app HMAC ingest tokens.
+  telemetryProvider: Config.option(Config.schema(TelemetryProviderKind, "TELEMETRY_PROVIDER")),
+  telemetrySigningSecret: Config.option(Config.NonEmptyString("TELEMETRY_SIGNING_SECRET")),
+  telemetryRateLimitPerMin: Config.Int("TELEMETRY_RATE_LIMIT_PER_MIN").pipe(Config.withDefault(600)),
+  telemetryMaxBodyBytes: Config.Int("TELEMETRY_MAX_BODY_BYTES").pipe(Config.withDefault(1_048_576)),
+  axiomUrl: Config.String("AXIOM_URL").pipe(Config.withDefault("https://us-east-1.aws.edge.axiom.co")),
+  axiomApiToken: Config.option(Config.NonEmptyString("AXIOM_API_TOKEN")),
+  axiomIngestToken: Config.option(Config.NonEmptyString("AXIOM_INGEST_TOKEN")),
+  axiomOrgId: Config.option(Config.NonEmptyString("AXIOM_ORG_ID")),
+  axiomLogsDataset: Config.String("AXIOM_LOGS_DATASET").pipe(Config.withDefault("vibevarium-logs")),
+  axiomTracesDataset: Config.String("AXIOM_TRACES_DATASET").pipe(Config.withDefault("vibevarium-traces")),
+  axiomMetricsDataset: Config.option(Config.NonEmptyString("AXIOM_METRICS_DATASET")),
+  axiomPreviewsLogsDataset: Config.option(Config.NonEmptyString("AXIOM_PREVIEWS_LOGS_DATASET")),
+  axiomPreviewsTracesDataset: Config.option(Config.NonEmptyString("AXIOM_PREVIEWS_TRACES_DATASET")),
+  axiomControlPlaneLogsDataset: Config.option(Config.NonEmptyString("AXIOM_CONTROL_PLANE_LOGS_DATASET")),
+  axiomControlPlaneTracesDataset: Config.option(Config.NonEmptyString("AXIOM_CONTROL_PLANE_TRACES_DATASET")),
+  otelRelayUpstreamUrl: Config.option(Config.NonEmptyString("OTEL_RELAY_UPSTREAM_URL")),
+  otelRelayUpstreamHeaders: Config.option(Config.NonEmptyString("OTEL_RELAY_UPSTREAM_HEADERS")),
 });
 
 export type FlatConfig = typeof flatConfig extends Config.Config<infer A> ? A : never;
@@ -264,6 +289,33 @@ export interface PlatformConfig {
     /** Comma-separated backoff delays (e.g. "30s,2m,10m,30m,2h,8h"), parsed to ms. */
     readonly retryScheduleMs: ReadonlyArray<number>;
     readonly pollMs: number;
+  };
+  readonly telemetry: {
+    readonly provider: TelemetryProviderKind;
+    readonly signingSecret: string | undefined;
+    readonly rateLimitPerMin: number;
+    readonly maxBodyBytes: number;
+    readonly axiom:
+      | {
+          readonly url: string;
+          readonly apiToken: string;
+          readonly ingestToken: string;
+          readonly orgId: string | undefined;
+          readonly logsDataset: string;
+          readonly tracesDataset: string;
+          readonly metricsDataset: string | undefined;
+          readonly previewsLogsDataset: string;
+          readonly previewsTracesDataset: string;
+          readonly controlPlaneLogsDataset: string;
+          readonly controlPlaneTracesDataset: string;
+        }
+      | undefined;
+    readonly upstream:
+      | {
+          readonly url: string;
+          readonly headers: Readonly<Record<string, string>>;
+        }
+      | undefined;
   };
 }
 
@@ -488,6 +540,58 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
       retryScheduleMs: parseRetrySchedule(flat.eventsRetrySchedule),
       pollMs: flat.eventsPollMs,
     },
+    telemetry: (() => {
+      const axiomApiToken = get(flat.axiomApiToken);
+      const axiomIngestToken = get(flat.axiomIngestToken) ?? axiomApiToken;
+      const explicitProvider = get(flat.telemetryProvider);
+      const provider: TelemetryProviderKind =
+        explicitProvider ?? (axiomApiToken !== undefined ? "axiom" : "none");
+      const axiom =
+        provider === "axiom" && axiomApiToken !== undefined && axiomIngestToken !== undefined
+          ? {
+              url: flat.axiomUrl.replace(/\/+$/, ""),
+              apiToken: axiomApiToken,
+              ingestToken: axiomIngestToken,
+              orgId: get(flat.axiomOrgId),
+              logsDataset: flat.axiomLogsDataset,
+              tracesDataset: flat.axiomTracesDataset,
+              metricsDataset: get(flat.axiomMetricsDataset),
+              previewsLogsDataset: get(flat.axiomPreviewsLogsDataset) ?? flat.axiomLogsDataset,
+              previewsTracesDataset: get(flat.axiomPreviewsTracesDataset) ?? flat.axiomTracesDataset,
+              controlPlaneLogsDataset: get(flat.axiomControlPlaneLogsDataset) ?? flat.axiomLogsDataset,
+              controlPlaneTracesDataset: get(flat.axiomControlPlaneTracesDataset) ?? flat.axiomTracesDataset,
+            }
+          : undefined;
+      const upstreamUrl = get(flat.otelRelayUpstreamUrl);
+      const upstreamHeadersRaw = get(flat.otelRelayUpstreamHeaders);
+      const upstreamHeaders: Record<string, string> = {};
+      if (upstreamHeadersRaw !== undefined) {
+        for (const pair of upstreamHeadersRaw.split(",")) {
+          const idx = pair.indexOf("=");
+          if (idx > 0) {
+            const k = pair.slice(0, idx).trim();
+            const v = pair.slice(idx + 1).trim();
+            if (k.length > 0) {
+              try {
+                upstreamHeaders[k] = decodeURIComponent(v);
+              } catch {
+                upstreamHeaders[k] = v;
+              }
+            }
+          }
+        }
+      }
+      return {
+        provider,
+        signingSecret: get(flat.telemetrySigningSecret),
+        rateLimitPerMin: flat.telemetryRateLimitPerMin,
+        maxBodyBytes: flat.telemetryMaxBodyBytes,
+        axiom,
+        upstream: upstreamUrl === undefined
+          ? undefined
+          : { url: upstreamUrl.replace(/\/+$/, ""), headers: upstreamHeaders },
+      };
+    })(),
   };
 };
 
@@ -678,6 +782,10 @@ export const requiredSecretsForConfig = (flat: FlatConfig, env: NodeJS.ProcessEn
   ]);
   if (oauthCredentialRefs.some((ref) => env[ref] !== undefined && env[ref] !== "")) {
     requirements.push(allOf("Connections token encryption", secretRef(connectionsConfig, connectionsConfig.oauthTokenEncryption)!));
+  }
+
+  if (Option.isSome(flat.telemetryProvider) && flat.telemetryProvider.value === "axiom") {
+    requirements.push(allOf("Axiom telemetry", "AXIOM_API_TOKEN"));
   }
 
   return requirements;

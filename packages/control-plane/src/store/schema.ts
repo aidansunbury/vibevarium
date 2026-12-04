@@ -1,4 +1,4 @@
-import { bigint, boolean, index, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import type * as McpSchema from "effect/ai/McpSchema";
 
 export type AppStatus = "unknown" | "up" | "down";
@@ -34,6 +34,8 @@ export const apps = pgTable("registry_apps", {
   cfUserGroupId: text("cf_user_group_id"),
   /** Per-app configurable settings (e.g. opt-in auto preview deploys). */
   settings: jsonb("settings").$type<AppSettings>().notNull().default({}),
+  /** Generation counter for HMAC-derived per-app OTLP ingest tokens (starts at 1; bump to rotate). */
+  telemetryKeyVersion: integer("telemetry_key_version").notNull().default(1),
 });
 
 export const appOidcRegistrations = pgTable("app_oidc_registrations", {

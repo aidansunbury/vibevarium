@@ -6,6 +6,7 @@ import { PlatformMcpProtocol } from "@vibevarium/auth/mcp";
 import { McpServer } from "effect/ai";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -13,6 +14,10 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as OtlpExporter from "effect/observability/OtlpExporter";
+import * as OtlpLogger from "effect/observability/OtlpLogger";
+import * as OtlpSerialization from "effect/observability/OtlpSerialization";
+import * as OtlpTracer from "effect/observability/OtlpTracer";
 import { createServer } from "node:http";
 import { TicketsApi } from "./TicketsApi.api.ts";
 import { TicketsModel } from "./Tickets.model.ts";
@@ -100,6 +105,39 @@ const disabledAuth = Layer.succeed(Auth, Auth.of({
   refreshJwks: () => Effect.void,
 }));
 
+const parseOtlpHeaders = (raw: string | undefined): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  if (raw === undefined || raw.trim() === "") return headers;
+  for (const part of raw.split(",")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    if (key.length === 0) continue;
+    try {
+      headers[key] = decodeURIComponent(value);
+    } catch {
+      headers[key] = value;
+    }
+  }
+  return headers;
+};
+
+const optionalOtlpLayer = (appName: string): Layer.Layer<never> => {
+  const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim().replace(/\/+$/, "");
+  if (!endpoint) return Layer.empty;
+  const headers = parseOtlpHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS);
+  const resource = { serviceName: appName };
+  return Layer.mergeAll(
+    OtlpTracer.layer({ url: `${endpoint}/v1/traces`, headers, resource, exportInterval: "2 seconds" }),
+    OtlpLogger.layer({ url: `${endpoint}/v1/logs`, headers, resource, exportInterval: "2 seconds", mergeWithExisting: true }),
+  ).pipe(
+    Layer.provide(OtlpExporter.layerFlusher),
+    Layer.provide(OtlpSerialization.layerJson),
+    Layer.provide(FetchHttpClient.layer),
+  );
+};
+
 // AUTH SEAM: the shared OIDC middleware wraps the final router effect. MCP's
 // header forwarding therefore carries the same caller credentials to this check.
 export const ticketsServer = (port = 0, options: TicketsServerOptions = {}) => {
@@ -110,6 +148,7 @@ export const ticketsServer = (port = 0, options: TicketsServerOptions = {}) => {
       HttpServer.serve()(withOptionalAuth(app, auth))),
   );
   return appLayer.pipe(
+    Layer.provide(optionalOtlpLayer(appName)),
     Layer.provide(auth === undefined ? disabledAuth : Auth.layer(auth)),
     Layer.provideMerge(
       NodeHttpServer.layer(createServer, { port, host: "127.0.0.1" }),

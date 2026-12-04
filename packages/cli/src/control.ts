@@ -262,10 +262,152 @@ const events = Command.make("events").pipe(
 );
 
 // ---------------------------------------------------------------------------
+// control logs / errors / trace / platform-logs / rotate-telemetry-token …
+// ---------------------------------------------------------------------------
+const telemetryLogs = Command.make(
+  "logs",
+  {
+    app: appNameArg,
+    since: Flag.optional(Flag.String("since")).pipe(
+      Flag.withDescription("Lookback window (e.g. 15m, 1h, 24h, 7d; default 1h)"),
+    ),
+    level: Flag.optional(
+      Flag.ChoiceWithValue("level", [
+        ["debug", "debug"],
+        ["info", "info"],
+        ["warn", "warn"],
+        ["error", "error"],
+      ] as const),
+    ).pipe(Flag.withDescription("Minimum log level")),
+    search: Flag.optional(Flag.String("search")).pipe(
+      Flag.withDescription("Case-insensitive substring filter on log message"),
+    ),
+    trace: Flag.optional(Flag.String("trace")).pipe(
+      Flag.withDescription("Filter logs belonging to one traceId"),
+    ),
+    limit: Flag.optional(Flag.Int("limit")).pipe(
+      Flag.withDescription("Maximum number of entries to return (1-200, default 50)"),
+    ),
+  },
+  ({ app, since, level, search, trace, limit }) =>
+    Effect.gen(function* () {
+      const params = new URLSearchParams();
+      if (Option.isSome(since)) params.set("since", since.value);
+      if (Option.isSome(level)) params.set("level", level.value);
+      if (Option.isSome(search)) params.set("search", search.value);
+      if (Option.isSome(trace)) params.set("traceId", trace.value);
+      if (Option.isSome(limit)) params.set("limit", String(limit.value));
+      const query = params.size === 0 ? "" : `?${params.toString()}`;
+      const json = yield* controlRequest("GET", `/telemetry/apps/${encodeURIComponent(app)}/logs${query}`);
+      yield* printJson(json);
+    }),
+).pipe(Command.withDescription("Read recent structured logs for an app or PR preview (ACL-gated)"));
+
+const telemetryErrors = Command.make(
+  "errors",
+  {
+    app: appNameArg,
+    since: Flag.optional(Flag.String("since")).pipe(
+      Flag.withDescription("Lookback window (e.g. 1h, 24h, 7d; default 24h)"),
+    ),
+    limit: Flag.optional(Flag.Int("limit")).pipe(
+      Flag.withDescription("Maximum number of error groups to return (1-100, default 25)"),
+    ),
+  },
+  ({ app, since, limit }) =>
+    Effect.gen(function* () {
+      const params = new URLSearchParams();
+      if (Option.isSome(since)) params.set("since", since.value);
+      if (Option.isSome(limit)) params.set("limit", String(limit.value));
+      const query = params.size === 0 ? "" : `?${params.toString()}`;
+      const json = yield* controlRequest("GET", `/telemetry/apps/${encodeURIComponent(app)}/errors${query}`);
+      yield* printJson(json);
+    }),
+).pipe(Command.withDescription("Grouped recent errors and failed spans for an app or PR preview"));
+
+const telemetryTrace = Command.make(
+  "trace",
+  {
+    traceId: Argument.String("traceId").pipe(Argument.withDescription("Hex traceId (from x-trace-id header or errors)")),
+    app: Flag.optional(appNameFlag()).pipe(
+      Flag.withDescription("Optional app or preview name to scope the trace lookup"),
+    ),
+  },
+  ({ traceId, app }) =>
+    Effect.gen(function* () {
+      const path = Option.isSome(app)
+        ? `/telemetry/apps/${encodeURIComponent(app.value)}/traces/${encodeURIComponent(traceId)}`
+        : `/telemetry/traces/${encodeURIComponent(traceId)}`;
+      const json = yield* controlRequest("GET", path);
+      yield* printJson(json);
+    }),
+).pipe(Command.withDescription("Inspect spans and correlated logs for a single traceId"));
+
+const platformLogs = Command.make(
+  "platform-logs",
+  {
+    since: Flag.optional(Flag.String("since")).pipe(
+      Flag.withDescription("Lookback window (e.g. 15m, 1h, 24h; default 1h)"),
+    ),
+    level: Flag.optional(
+      Flag.ChoiceWithValue("level", [
+        ["debug", "debug"],
+        ["info", "info"],
+        ["warn", "warn"],
+        ["error", "error"],
+      ] as const),
+    ).pipe(Flag.withDescription("Minimum log level")),
+    search: Flag.optional(Flag.String("search")).pipe(
+      Flag.withDescription("Case-insensitive substring filter"),
+    ),
+    trace: Flag.optional(Flag.String("trace")).pipe(
+      Flag.withDescription("Filter logs belonging to one traceId"),
+    ),
+    limit: Flag.optional(Flag.Int("limit")).pipe(
+      Flag.withDescription("Maximum number of entries to return (1-200, default 50)"),
+    ),
+  },
+  ({ since, level, search, trace, limit }) =>
+    Effect.gen(function* () {
+      const params = new URLSearchParams();
+      if (Option.isSome(since)) params.set("since", since.value);
+      if (Option.isSome(level)) params.set("level", level.value);
+      if (Option.isSome(search)) params.set("search", search.value);
+      if (Option.isSome(trace)) params.set("traceId", trace.value);
+      if (Option.isSome(limit)) params.set("limit", String(limit.value));
+      const query = params.size === 0 ? "" : `?${params.toString()}`;
+      const json = yield* controlRequest("GET", `/telemetry/control-plane/logs${query}`);
+      yield* printJson(json);
+    }),
+).pipe(Command.withDescription("Read control-plane structured logs (superadmin only)"));
+
+const rotateTelemetryToken = Command.make(
+  "rotate-telemetry-token",
+  { app: appNameArg },
+  ({ app }) =>
+    Effect.gen(function* () {
+      const json = yield* controlRequest("POST", `/telemetry/apps/${encodeURIComponent(app)}/rotate-token`);
+      yield* printJson(json);
+    }),
+).pipe(Command.withDescription("Rotate an app's HMAC OTLP ingest token (admin only)"));
+
+// ---------------------------------------------------------------------------
 // The reserved `control` subtree.
 // ---------------------------------------------------------------------------
 export const control = Command.make("control").pipe(
-  Command.withSubcommands([apps, provision, previews, history, job, events]),
+  Command.withSubcommands([
+    apps,
+    provision,
+    previews,
+    history,
+    job,
+    events,
+    telemetryLogs,
+    telemetryErrors,
+    telemetryTrace,
+    platformLogs,
+    rotateTelemetryToken,
+  ]),
   Command.withDescription(
     "The platform control plane (reserved alias — fleet apps are never named `control`). " +
       `Talking to ${controlPlaneUrl}`,

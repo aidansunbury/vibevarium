@@ -23,6 +23,7 @@ import {
 } from "../scaffold/casdoor.ts";
 import { Database } from "../store/database.ts";
 import { jobs, jobSteps } from "../store/schema.ts";
+import { telemetryEnvForApp } from "../telemetry/tokens.ts";
 import {
   GitHubOidcError,
   makeGitHubOidcVerifier,
@@ -43,6 +44,10 @@ export interface DeployRoutesOptions {
   readonly casdoor?: (CasdoorAdminOptions & {
     readonly platformAudience: string;
   }) | undefined;
+  readonly telemetry?: {
+    readonly baseUrl: string;
+    readonly signingSecret: string;
+  } | undefined;
 }
 
 const BeginDeployBody = Schema.Struct({
@@ -295,6 +300,15 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
               );
             }
 
+            const keyVersion = Option.isSome(existingTarget) ? existingTarget.value.telemetryKeyVersion : 1;
+            const telemetryEnv = options.telemetry === undefined
+              ? {}
+              : telemetryEnvForApp({
+                controlPlaneBaseUrl: options.telemetry.baseUrl,
+                signingSecret: options.telemetry.signingSecret,
+                app: targetName,
+                keyVersion,
+              });
             const env: Record<string, string> = {
               CLOUDFLARE_API_TOKEN: token.value,
               ...((deployState?.r2Enabled ?? parentState.r2Enabled) ? { R2_BUCKET_NAME: r2BucketName(targetName) } : {}),
@@ -311,6 +325,7 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
               ...(oidcClientSecret ? { TERRARIUM_CLIENT_SECRET: oidcClientSecret } : {}),
               ...(m2mClientId ? { TERRARIUM_M2M_CLIENT_ID: m2mClientId } : {}),
               ...(m2mClientSecret ? { TERRARIUM_M2M_CLIENT_SECRET: m2mClientSecret } : {}),
+              ...telemetryEnv,
             };
 
             return yield* HttpServerResponse.json({
