@@ -204,8 +204,10 @@ describe("Axiom telemetry provider", () => {
       url: "https://api.axiom.co",
       apiToken: "xaat-query-token",
       ingestToken: "xaat-ingest-token",
-      datasetProd: "vibevarium-prod",
-      datasetPreviews: "vibevarium-previews",
+      logsDataset: "vibevarium-logs",
+      tracesDataset: "vibevarium-traces",
+      previewsLogsDataset: "vibevarium-previews-logs",
+      previewsTracesDataset: "vibevarium-previews-traces",
       fetch: mockFetch,
     });
 
@@ -228,16 +230,16 @@ describe("Axiom telemetry provider", () => {
     );
 
     expect(calls[0]!.url).toBe("https://api.axiom.co/v1/logs");
-    expect(calls[0]!.headers["x-axiom-dataset"]).toBe("vibevarium-prod");
+    expect(calls[0]!.headers["x-axiom-dataset"]).toBe("vibevarium-logs");
     expect(calls[0]!.headers["authorization"]).toBe("Bearer xaat-ingest-token");
 
     expect(calls[1]!.url).toBe("https://api.axiom.co/v1/traces");
-    expect(calls[1]!.headers["x-axiom-dataset"]).toBe("vibevarium-previews");
+    expect(calls[1]!.headers["x-axiom-dataset"]).toBe("vibevarium-previews-traces");
 
     expect(calls[2]!.url).toContain("/v1/datasets/_apl");
     expect(calls[2]!.headers["authorization"]).toBe("Bearer xaat-query-token");
     const aplBody = JSON.parse(calls[2]!.body) as { apl: string };
-    expect(aplBody.apl).toContain("['vibevarium-prod']");
+    expect(aplBody.apl).toContain("['vibevarium-logs']");
     expect(aplBody.apl).toContain("['service.name'] == 'tickets'");
   });
 });

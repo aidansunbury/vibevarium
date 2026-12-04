@@ -70,13 +70,17 @@ Cloudflare.
 
 ## Axiom Setup (Reference Provider)
 
-1. **Create two datasets in Axiom** (with short retention to keep costs tiny):
-   - `vibevarium-prod` — recommended retention: **14–30 days**
-   - `vibevarium-previews` — recommended retention: **1–3 days** (PR preview telemetry ages out automatically with no cleanup job)
-   *(Optional: create a third dataset and set `AXIOM_DATASET_CONTROL_PLANE` if you want control-plane logs separated from prod apps; by default they share `vibevarium-prod`.)*
+In Axiom, **OpenTelemetry logs and traces must live in separate datasets** (so
+Axiom's native OpenTelemetry Trace waterfall UI and Correlation Groups work).
+
+1. **Create two datasets in one Axiom organization (default layout):**
+   - `vibevarium-logs` (Logs dataset — prod + previews, tagged with `deployment.environment`)
+   - `vibevarium-traces` (OpenTelemetry Traces dataset — prod + previews)
+   - *(Tip: link them in Axiom with a **Correlation Group** so clicking any trace jumps straight to its logs.)*
+   - *(Optional shorter retention for previews: because Axiom configures retention per dataset, you can also create `vibevarium-previews-logs` + `vibevarium-previews-traces` with 1–3 day retention and set `AXIOM_PREVIEWS_LOGS_DATASET` + `AXIOM_PREVIEWS_TRACES_DATASET`.)*
 
 2. **Create an Axiom API Token** (Settings → API Tokens → New API Token):
-   - Grant **Ingest** + **Query** permissions on `vibevarium-prod` and `vibevarium-previews`.
+   - Grant **Ingest** + **Query** permissions on your Vibevarium datasets.
    - *(Optional least-privilege split: create a second write-only Ingest token and store it as `AXIOM_INGEST_TOKEN`; `AXIOM_API_TOKEN` will then be used only for queries.)*
 
 3. **Store the secret in AWS Secrets Manager** (under your `SECRETS_PREFIX`, default `/vibevarium/prod/`):
@@ -101,9 +105,13 @@ Cloudflare.
 | `AXIOM_INGEST_TOKEN` | `AXIOM_API_TOKEN` | Optional dedicated write-only Axiom ingest token |
 | `AXIOM_URL` | `https://api.axiom.co` | Axiom API base URL (set `https://api.eu.axiom.co` for EU) |
 | `AXIOM_ORG_ID` | — | Only required when using a Personal Access Token instead of an API Token |
-| `AXIOM_DATASET_PROD` | `vibevarium-prod` | Dataset for production apps |
-| `AXIOM_DATASET_PREVIEWS` | `vibevarium-previews` | Dataset for PR preview deployments |
-| `AXIOM_DATASET_CONTROL_PLANE` | `AXIOM_DATASET_PROD` | Dataset for `vibevarium-control-plane` itself |
+| `AXIOM_LOGS_DATASET` | `vibevarium-logs` | Axiom dataset for OTel logs |
+| `AXIOM_TRACES_DATASET` | `vibevarium-traces` | Axiom OpenTelemetry Traces dataset |
+| `AXIOM_PREVIEWS_LOGS_DATASET` | `AXIOM_LOGS_DATASET` | Optional separate logs dataset for PR previews (for 1–3 day retention) |
+| `AXIOM_PREVIEWS_TRACES_DATASET` | `AXIOM_TRACES_DATASET` | Optional separate traces dataset for PR previews (for 1–3 day retention) |
+| `AXIOM_CONTROL_PLANE_LOGS_DATASET` | `AXIOM_LOGS_DATASET` | Optional separate logs dataset for `vibevarium-control-plane` |
+| `AXIOM_CONTROL_PLANE_TRACES_DATASET` | `AXIOM_TRACES_DATASET` | Optional separate traces dataset for `vibevarium-control-plane` |
+| `AXIOM_METRICS_DATASET` | — | Optional Axiom dataset for OTel metrics (dropped when unset) |
 | `OTEL_RELAY_UPSTREAM_URL` | — | Optional raw OTLP/HTTP endpoint override (e.g. self-hosted OTel Collector) |
 | `OTEL_RELAY_UPSTREAM_HEADERS` | — | Optional `Key=Val,Key2=Val2` headers for `OTEL_RELAY_UPSTREAM_URL` |
 | `TELEMETRY_RATE_LIMIT_PER_MIN` | `600` | Max OTLP batches per app per minute |

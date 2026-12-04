@@ -167,9 +167,13 @@ const flatConfig = Config.all({
   axiomApiToken: Config.option(Config.NonEmptyString("AXIOM_API_TOKEN")),
   axiomIngestToken: Config.option(Config.NonEmptyString("AXIOM_INGEST_TOKEN")),
   axiomOrgId: Config.option(Config.NonEmptyString("AXIOM_ORG_ID")),
-  axiomDatasetProd: Config.String("AXIOM_DATASET_PROD").pipe(Config.withDefault("vibevarium-prod")),
-  axiomDatasetPreviews: Config.String("AXIOM_DATASET_PREVIEWS").pipe(Config.withDefault("vibevarium-previews")),
-  axiomDatasetControlPlane: Config.option(Config.NonEmptyString("AXIOM_DATASET_CONTROL_PLANE")),
+  axiomLogsDataset: Config.String("AXIOM_LOGS_DATASET").pipe(Config.withDefault("vibevarium-logs")),
+  axiomTracesDataset: Config.String("AXIOM_TRACES_DATASET").pipe(Config.withDefault("vibevarium-traces")),
+  axiomMetricsDataset: Config.option(Config.NonEmptyString("AXIOM_METRICS_DATASET")),
+  axiomPreviewsLogsDataset: Config.option(Config.NonEmptyString("AXIOM_PREVIEWS_LOGS_DATASET")),
+  axiomPreviewsTracesDataset: Config.option(Config.NonEmptyString("AXIOM_PREVIEWS_TRACES_DATASET")),
+  axiomControlPlaneLogsDataset: Config.option(Config.NonEmptyString("AXIOM_CONTROL_PLANE_LOGS_DATASET")),
+  axiomControlPlaneTracesDataset: Config.option(Config.NonEmptyString("AXIOM_CONTROL_PLANE_TRACES_DATASET")),
   otelRelayUpstreamUrl: Config.option(Config.NonEmptyString("OTEL_RELAY_UPSTREAM_URL")),
   otelRelayUpstreamHeaders: Config.option(Config.NonEmptyString("OTEL_RELAY_UPSTREAM_HEADERS")),
 });
@@ -297,9 +301,13 @@ export interface PlatformConfig {
           readonly apiToken: string;
           readonly ingestToken: string;
           readonly orgId: string | undefined;
-          readonly datasetProd: string;
-          readonly datasetPreviews: string;
-          readonly datasetControlPlane: string;
+          readonly logsDataset: string;
+          readonly tracesDataset: string;
+          readonly metricsDataset: string | undefined;
+          readonly previewsLogsDataset: string;
+          readonly previewsTracesDataset: string;
+          readonly controlPlaneLogsDataset: string;
+          readonly controlPlaneTracesDataset: string;
         }
       | undefined;
     readonly upstream:
@@ -545,9 +553,13 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
               apiToken: axiomApiToken,
               ingestToken: axiomIngestToken,
               orgId: get(flat.axiomOrgId),
-              datasetProd: flat.axiomDatasetProd,
-              datasetPreviews: flat.axiomDatasetPreviews,
-              datasetControlPlane: get(flat.axiomDatasetControlPlane) ?? flat.axiomDatasetProd,
+              logsDataset: flat.axiomLogsDataset,
+              tracesDataset: flat.axiomTracesDataset,
+              metricsDataset: get(flat.axiomMetricsDataset),
+              previewsLogsDataset: get(flat.axiomPreviewsLogsDataset) ?? flat.axiomLogsDataset,
+              previewsTracesDataset: get(flat.axiomPreviewsTracesDataset) ?? flat.axiomTracesDataset,
+              controlPlaneLogsDataset: get(flat.axiomControlPlaneLogsDataset) ?? flat.axiomLogsDataset,
+              controlPlaneTracesDataset: get(flat.axiomControlPlaneTracesDataset) ?? flat.axiomTracesDataset,
             }
           : undefined;
       const upstreamUrl = get(flat.otelRelayUpstreamUrl);

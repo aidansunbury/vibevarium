@@ -20,18 +20,21 @@ export const controlPlaneTelemetryLayer = (
   options?: { readonly serviceVersion?: string | undefined; readonly environment?: string | undefined },
 ): Layer.Layer<never> => {
   let endpoint: string | undefined;
-  let headers: Record<string, string> | undefined;
+  let traceHeaders: Record<string, string> | undefined;
+  let logHeaders: Record<string, string> | undefined;
 
   if (telemetry.upstream !== undefined) {
     endpoint = telemetry.upstream.url;
-    headers = { ...telemetry.upstream.headers };
+    traceHeaders = { ...telemetry.upstream.headers };
+    logHeaders = { ...telemetry.upstream.headers };
   } else if (telemetry.axiom !== undefined) {
     endpoint = telemetry.axiom.url;
-    headers = {
+    const baseHeaders: Record<string, string> = {
       authorization: `Bearer ${telemetry.axiom.ingestToken}`,
-      "x-axiom-dataset": telemetry.axiom.datasetControlPlane,
       ...(telemetry.axiom.orgId === undefined ? {} : { "x-axiom-org-id": telemetry.axiom.orgId }),
     };
+    traceHeaders = { ...baseHeaders, "x-axiom-dataset": telemetry.axiom.controlPlaneTracesDataset };
+    logHeaders = { ...baseHeaders, "x-axiom-dataset": telemetry.axiom.controlPlaneLogsDataset };
   }
 
   if (endpoint === undefined) {
@@ -51,13 +54,13 @@ export const controlPlaneTelemetryLayer = (
   return Layer.mergeAll(
     OtlpTracer.layer({
       url: `${base}/v1/traces`,
-      headers,
+      headers: traceHeaders,
       resource,
       exportInterval: "5 seconds",
     }),
     OtlpLogger.layer({
       url: `${base}/v1/logs`,
-      headers,
+      headers: logHeaders,
       resource,
       exportInterval: "2 seconds",
       mergeWithExisting: true,

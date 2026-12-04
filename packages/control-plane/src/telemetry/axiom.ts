@@ -1,12 +1,19 @@
 /**
  * Axiom reference implementation of `TelemetryProvider`.
  *
+ * Axiom requires separate datasets per OpenTelemetry signal (logs vs traces vs
+ * optional metrics) so its native OTel Trace waterfall UI and Correlation Groups
+ * work cleanly:
+ *   - Default 2-dataset layout: `vibevarium-logs` + `vibevarium-traces`
+ *     (prod and previews distinguished by `deployment.environment`).
+ *   - Optional 4-dataset layout for shorter preview retention: also set
+ *     `AXIOM_PREVIEWS_LOGS_DATASET` + `AXIOM_PREVIEWS_TRACES_DATASET`.
+ *
  * Writes: standard OTLP/HTTP JSON to `${url}/v1/{logs,traces,metrics}` with
- * `X-Axiom-Dataset` routing (`prod` → datasetProd, `preview` → datasetPreviews,
- * `control-plane` → datasetControlPlane).
+ * `X-Axiom-Dataset` routed by `(signal, target)`.
  *
  * Reads: Axiom Processing Language (APL) via `POST ${url}/v1/datasets/_apl?format=legacy`.
- * Zero external SDK dependency — just `fetch`, ~200 lines — designed as a clean
+ * Zero external SDK dependency — just `fetch`, ~250 lines — designed as a clean
  * template to copy for Grafana Cloud, Honeycomb, VictoriaLogs, OpenObserve, etc.
  */
 import * as Effect from "effect/Effect";
@@ -21,7 +28,7 @@ import {
   type TelemetryTargetKind,
   type TraceSpan,
 } from "./provider.ts";
-import { scrubString } from "./scrub.ts";
+import { scrubString, type OtlpSignal } from "./scrub.ts";
 
 export interface AxiomTelemetryOptions {
   readonly url: string;
@@ -31,9 +38,13 @@ export interface AxiomTelemetryOptions {
   readonly ingestToken?: string | undefined;
   /** Required only when using a Personal Access Token instead of an API Token. */
   readonly orgId?: string | undefined;
-  readonly datasetProd: string;
-  readonly datasetPreviews: string;
-  readonly datasetControlPlane?: string | undefined;
+  readonly logsDataset: string;
+  readonly tracesDataset: string;
+  readonly metricsDataset?: string | undefined;
+  readonly previewsLogsDataset?: string | undefined;
+  readonly previewsTracesDataset?: string | undefined;
+  readonly controlPlaneLogsDataset?: string | undefined;
+  readonly controlPlaneTracesDataset?: string | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
@@ -47,6 +58,11 @@ const aplDataset = (name: string): string => {
     throw new TelemetryError(500, "invalid_dataset_name", `Invalid Axiom dataset name: ${name}`);
   }
   return `['${name}']`;
+};
+
+const unionExpr = (datasets: ReadonlyArray<string>): string => {
+  const unique = Array.from(new Set(datasets)).map(aplDataset);
+  return unique.length === 1 ? unique[0]! : `union ${unique.join(", ")}`;
 };
 
 const minSeverityLevels = (level: TelemetryLogLevel): ReadonlyArray<string> => {
@@ -169,17 +185,29 @@ const toTraceSpan = (time: string, data: Record<string, unknown>): TraceSpan => 
 export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer<TelemetryProvider> => {
   const baseUrl = options.url.replace(/\/+$/, "");
   const ingestToken = options.ingestToken ?? options.apiToken;
-  const datasetControlPlane = options.datasetControlPlane ?? options.datasetProd;
+  const previewsLogsDataset = options.previewsLogsDataset ?? options.logsDataset;
+  const previewsTracesDataset = options.previewsTracesDataset ?? options.tracesDataset;
+  const controlPlaneLogsDataset = options.controlPlaneLogsDataset ?? options.logsDataset;
+  const controlPlaneTracesDataset = options.controlPlaneTracesDataset ?? options.tracesDataset;
   const fetchFn = options.fetch ?? globalThis.fetch;
 
-  const datasetForTarget = (target: TelemetryTargetKind): string => {
-    if (target === "preview") return options.datasetPreviews;
-    if (target === "control-plane") return datasetControlPlane;
-    return options.datasetProd;
+  const logsDatasetFor = (target: TelemetryTargetKind): string => {
+    if (target === "preview") return previewsLogsDataset;
+    if (target === "control-plane") return controlPlaneLogsDataset;
+    return options.logsDataset;
   };
 
-  const uniqueDatasets = (): ReadonlyArray<string> =>
-    Array.from(new Set([options.datasetProd, options.datasetPreviews, datasetControlPlane]));
+  const tracesDatasetFor = (target: TelemetryTargetKind): string => {
+    if (target === "preview") return previewsTracesDataset;
+    if (target === "control-plane") return controlPlaneTracesDataset;
+    return options.tracesDataset;
+  };
+
+  const datasetForSignal = (signal: OtlpSignal, target: TelemetryTargetKind): string | undefined => {
+    if (signal === "logs") return logsDatasetFor(target);
+    if (signal === "traces") return tracesDatasetFor(target);
+    return options.metricsDataset;
+  };
 
   const runApl = (apl: string, sinceMs: number) =>
     Effect.tryPromise({
@@ -227,16 +255,24 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
         provider: "axiom",
         configured: true,
         datasets: {
-          prod: options.datasetProd,
-          previews: options.datasetPreviews,
-          controlPlane: datasetControlPlane,
+          logs: options.logsDataset,
+          traces: options.tracesDataset,
+          previewsLogs: previewsLogsDataset,
+          previewsTraces: previewsTracesDataset,
+          controlPlaneLogs: controlPlaneLogsDataset,
+          controlPlaneTraces: controlPlaneTracesDataset,
+          ...(options.metricsDataset === undefined ? {} : { metrics: options.metricsDataset }),
         },
       },
 
-      ingest: (signal, target, payload) =>
-        Effect.tryPromise({
+      ingest: (signal, target, payload) => {
+        const dataset = datasetForSignal(signal, target);
+        if (dataset === undefined) {
+          // Metrics dataset is optional; drop metrics quietly when unconfigured.
+          return Effect.void;
+        }
+        return Effect.tryPromise({
           try: async () => {
-            const dataset = datasetForTarget(target);
             const headers: Record<string, string> = {
               authorization: `Bearer ${ingestToken}`,
               "content-type": "application/json",
@@ -264,24 +300,22 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
             cause instanceof TelemetryError
               ? cause
               : new TelemetryError(502, "axiom_ingest_failed", cause instanceof Error ? cause.message : String(cause)),
-        }),
+        });
+      },
 
       queryLogs: (query) =>
         Effect.gen(function*() {
-          const ds = aplDataset(datasetForTarget(query.target));
-          const filters: Array<string> = [
-            `['service.name'] == ${aplString(query.service)}`,
-            `isnotnull(body)`,
-          ];
+          const ds = aplDataset(logsDatasetFor(query.target));
+          const filters: Array<string> = [`['service.name'] == ${aplString(query.service)}`];
           if (query.level !== undefined) {
             const allowed = minSeverityLevels(query.level).map(aplString).join(", ");
-            filters.push(`tolower(tostring(severity)) in (${allowed})`);
+            filters.push(`(tolower(tostring(severity)) in (${allowed}) or tolower(tostring(severity_text)) in (${allowed}))`);
           }
           if (query.traceId !== undefined) {
             filters.push(`trace_id == ${aplString(query.traceId)}`);
           }
           if (query.search !== undefined && query.search.trim().length > 0) {
-            filters.push(`tostring(body) contains_cs ${aplString(query.search)} or tostring(body) contains ${aplString(query.search)}`);
+            filters.push(`tostring(body) contains ${aplString(query.search)}`);
           }
           const limit = Math.min(Math.max(1, query.limit), 200);
           const apl = `${ds} | where ${filters.join(" and ")} | sort by _time desc | limit ${limit}`;
@@ -291,14 +325,26 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
 
       queryErrors: (query) =>
         Effect.gen(function*() {
-          const ds = aplDataset(datasetForTarget(query.target));
-          const apl = [
-            ds,
-            `| where ['service.name'] == ${aplString(query.service)} and (tolower(tostring(severity)) in ('error', 'fatal') or tolower(tostring(['status.code'])) == 'error')`,
+          const logDs = aplDataset(logsDatasetFor(query.target));
+          const traceDs = aplDataset(tracesDatasetFor(query.target));
+          const logApl = [
+            logDs,
+            `| where ['service.name'] == ${aplString(query.service)} and (tolower(tostring(severity)) in ('error', 'fatal') or tolower(tostring(severity_text)) in ('error', 'fatal'))`,
             `| sort by _time desc`,
-            `| limit 500`,
+            `| limit 250`,
           ].join(" ");
-          const matches = yield* runApl(apl, query.sinceMs);
+          const traceApl = [
+            traceDs,
+            `| where ['service.name'] == ${aplString(query.service)} and tolower(tostring(['status.code'])) == 'error'`,
+            `| sort by _time desc`,
+            `| limit 250`,
+          ].join(" ");
+
+          const [logMatches, traceMatches] = yield* Effect.all(
+            [runApl(logApl, query.sinceMs), runApl(traceApl, query.sinceMs)],
+            { concurrency: 2 },
+          );
+
           const groups = new Map<string, {
             fingerprint: string;
             service: string;
@@ -308,17 +354,14 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
             lastSeen: string;
             sampleTraceId?: string | undefined;
           }>();
-          for (const m of matches) {
-            const data = m.data ?? {};
-            const time = m._time ?? new Date().toISOString();
-            const isLog = data.body !== undefined;
-            const kind: "log" | "span" = isLog ? "log" : "span";
-            const rawMsg = isLog
-              ? (asString(getNested(data, "attributes.exception.message")) ??
-                (typeof data.body === "string" ? data.body : JSON.stringify(data.body)))
-              : `${asString(data.name) ?? "span"}: ${asString(getNested(data, "status.message")) ?? "error"}`;
+
+          const recordGroup = (
+            kind: "log" | "span",
+            rawMsg: string,
+            time: string,
+            traceId: string | undefined,
+          ) => {
             const message = scrubString(rawMsg, 1_000);
-            const traceId = asString(data.trace_id);
             const fp = `${kind}:${message.slice(0, 120)}`;
             const existing = groups.get(fp);
             if (existing === undefined) {
@@ -338,38 +381,58 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
                 if (traceId !== undefined) existing.sampleTraceId = traceId;
               }
             }
+          };
+
+          for (const m of logMatches) {
+            const data = m.data ?? {};
+            const time = m._time ?? new Date().toISOString();
+            const rawMsg =
+              asString(getNested(data, "attributes.exception.message")) ??
+              (typeof data.body === "string" ? data.body : JSON.stringify(data.body ?? ""));
+            recordGroup("log", rawMsg, time, asString(data.trace_id));
           }
+
+          for (const m of traceMatches) {
+            const data = m.data ?? {};
+            const time = m._time ?? new Date().toISOString();
+            const rawMsg = `${asString(data.name) ?? "span"}: ${asString(getNested(data, "status.message")) ?? "error"}`;
+            recordGroup("span", rawMsg, time, asString(data.trace_id));
+          }
+
           return Array.from(groups.values())
-            .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen))
+            .toSorted((a, b) => b.lastSeen.localeCompare(a.lastSeen))
             .slice(0, Math.min(Math.max(1, query.limit), 100)) satisfies ReadonlyArray<ErrorGroup>;
         }),
 
       getTrace: (query) =>
         Effect.gen(function*() {
-          const sourceExpr = query.target !== undefined
-            ? aplDataset(datasetForTarget(query.target))
-            : (() => {
-                const dsList = uniqueDatasets().map(aplDataset);
-                return dsList.length === 1 ? dsList[0]! : `union ${dsList.join(", ")}`;
-              })();
+          const traceSource = query.target !== undefined
+            ? aplDataset(tracesDatasetFor(query.target))
+            : unionExpr([options.tracesDataset, previewsTracesDataset, controlPlaneTracesDataset]);
+          const logSource = query.target !== undefined
+            ? aplDataset(logsDatasetFor(query.target))
+            : unionExpr([options.logsDataset, previewsLogsDataset, controlPlaneLogsDataset]);
+
           const filters = [`trace_id == ${aplString(query.traceId)}`];
           if (query.service !== undefined) {
             filters.push(`['service.name'] == ${aplString(query.service)}`);
           }
-          const apl = `${sourceExpr} | where ${filters.join(" and ")} | sort by _time asc | limit 500`;
+          const whereClause = filters.join(" and ");
+          const traceApl = `${traceSource} | where ${whereClause} | sort by _time asc | limit 500`;
+          const logApl = `${logSource} | where ${whereClause} | sort by _time asc | limit 200`;
+
           // Look back 7 days for trace lookups (covers prod + previews comfortably).
-          const matches = yield* runApl(apl, 7 * 86_400_000);
-          const spans: Array<TraceSpan> = [];
-          const logs: Array<LogEntry> = [];
-          for (const m of matches) {
-            const data = m.data ?? {};
-            const time = m._time ?? new Date().toISOString();
-            if (data.body !== undefined && data.name === undefined) {
-              logs.push(toLogEntry(time, data, query.service ?? "unknown"));
-            } else if (data.span_id !== undefined || data.name !== undefined) {
-              spans.push(toTraceSpan(time, data));
-            }
-          }
+          const [traceMatches, logMatches] = yield* Effect.all(
+            [runApl(traceApl, 7 * 86_400_000), runApl(logApl, 7 * 86_400_000)],
+            { concurrency: 2 },
+          );
+
+          const spans: Array<TraceSpan> = traceMatches.map((m) =>
+            toTraceSpan(m._time ?? new Date().toISOString(), m.data ?? {}),
+          );
+          const logs: Array<LogEntry> = logMatches.map((m) =>
+            toLogEntry(m._time ?? new Date().toISOString(), m.data ?? {}, query.service ?? "unknown"),
+          );
           return { traceId: query.traceId, spans, logs };
         }),
     }),

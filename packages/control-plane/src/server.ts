@@ -652,8 +652,10 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         ["TELEMETRY_SIGNING_SECRET", process.env.TELEMETRY_SIGNING_SECRET],
         ["AXIOM_API_TOKEN", process.env.AXIOM_API_TOKEN],
         ["AXIOM_INGEST_TOKEN", process.env.AXIOM_INGEST_TOKEN],
-        ["AXIOM_DATASET_PROD", process.env.AXIOM_DATASET_PROD],
-        ["AXIOM_DATASET_PREVIEWS", process.env.AXIOM_DATASET_PREVIEWS],
+        ["AXIOM_LOGS_DATASET", process.env.AXIOM_LOGS_DATASET],
+        ["AXIOM_TRACES_DATASET", process.env.AXIOM_TRACES_DATASET],
+        ["AXIOM_PREVIEWS_LOGS_DATASET", process.env.AXIOM_PREVIEWS_LOGS_DATASET],
+        ["AXIOM_PREVIEWS_TRACES_DATASET", process.env.AXIOM_PREVIEWS_TRACES_DATASET],
       ] as const;
       const fromSecrets = new Set(bootSecretsReport.resolved);
       const config: Record<string, { set: boolean; source: string }> = {};
