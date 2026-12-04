@@ -77,13 +77,19 @@ jobs:
         run: pnpm exec alchemy provider check-env --config ./src/main-ecs.ts
 
       - name: Bootstrap Alchemy deployment assets
-        working-directory: packages/infra
         run: |
-          # The bootstrap CLI expects a named profile. Use the runner's OIDC credentials.
-          profile_config=$(mktemp)
-          trap 'rm -f "$profile_config"' EXIT
-          printf '[default]\ncredential_process = aws configure export-credentials --format process\n' > "$profile_config"
-          AWS_CONFIG_FILE="$profile_config" pnpm exec alchemy provider aws bootstrap --region "$AWS_REGION"
+          account=$(aws sts get-caller-identity --query Account --output text)
+          bucket="alchemy-assets-$account-$AWS_REGION-vibevarium"
+          if ! aws s3api head-bucket --bucket "$bucket" --expected-bucket-owner "$account" 2>/dev/null; then
+            options=()
+            if [[ "$AWS_REGION" != "us-east-1" ]]; then
+              options+=(--create-bucket-configuration "LocationConstraint=$AWS_REGION")
+            fi
+            aws s3api create-bucket --bucket "$bucket" "${options[@]}"
+          fi
+          # Alchemy discovers deployment assets by the alchemy-assets- prefix and this tag.
+          aws s3api put-bucket-tagging --bucket "$bucket" --expected-bucket-owner "$account" \
+            --tagging 'TagSet=[{Key=alchemy::assets-bucket,Value=true}]'
 
       - name: Deploy production
         working-directory: packages/infra
