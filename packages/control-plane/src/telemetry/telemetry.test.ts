@@ -240,7 +240,7 @@ describe("Axiom telemetry provider", () => {
     expect(calls[2]!.headers["authorization"]).toBe("Bearer xaat-query-token");
     const aplBody = JSON.parse(calls[2]!.body) as { apl: string };
     expect(aplBody.apl).toContain("['vibevarium-logs']");
-    expect(aplBody.apl).toContain("['service.name'] == 'tickets'");
+    expect(aplBody.apl).toContain("column_ifexists('service.name', '') == 'tickets'");
   });
 });
 

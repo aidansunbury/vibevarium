@@ -309,16 +309,20 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
       queryLogs: (query) =>
         Effect.gen(function*() {
           const ds = aplDataset(logsDatasetFor(query.target));
-          const filters: Array<string> = [`['service.name'] == ${aplString(query.service)}`];
+          // Use `column_ifexists` so queries against fresh/sparse Axiom datasets
+          // succeed cleanly even before a field (e.g. `trace_id`) has appeared.
+          const filters: Array<string> = [`column_ifexists('service.name', '') == ${aplString(query.service)}`];
           if (query.level !== undefined) {
             const allowed = minSeverityLevels(query.level).map(aplString).join(", ");
-            filters.push(`(tolower(tostring(severity)) in (${allowed}) or tolower(tostring(severity_text)) in (${allowed}))`);
+            filters.push(
+              `(tolower(tostring(column_ifexists('severity', ''))) in (${allowed}) or tolower(tostring(column_ifexists('severity_text', ''))) in (${allowed}))`,
+            );
           }
           if (query.traceId !== undefined) {
-            filters.push(`trace_id == ${aplString(query.traceId)}`);
+            filters.push(`column_ifexists('trace_id', '') == ${aplString(query.traceId)}`);
           }
           if (query.search !== undefined && query.search.trim().length > 0) {
-            filters.push(`tostring(body) contains ${aplString(query.search)}`);
+            filters.push(`tostring(column_ifexists('body', '')) contains ${aplString(query.search)}`);
           }
           const limit = Math.min(Math.max(1, query.limit), 200);
           const apl = `${ds} | where ${filters.join(" and ")} | sort by _time desc | limit ${limit}`;
@@ -332,13 +336,13 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
           const traceDs = aplDataset(tracesDatasetFor(query.target));
           const logApl = [
             logDs,
-            `| where ['service.name'] == ${aplString(query.service)} and (tolower(tostring(severity)) in ('error', 'fatal') or tolower(tostring(severity_text)) in ('error', 'fatal'))`,
+            `| where column_ifexists('service.name', '') == ${aplString(query.service)} and (tolower(tostring(column_ifexists('severity', ''))) in ('error', 'fatal') or tolower(tostring(column_ifexists('severity_text', ''))) in ('error', 'fatal'))`,
             `| sort by _time desc`,
             `| limit 250`,
           ].join(" ");
           const traceApl = [
             traceDs,
-            `| where ['service.name'] == ${aplString(query.service)} and tolower(tostring(['status.code'])) == 'error'`,
+            `| where column_ifexists('service.name', '') == ${aplString(query.service)} and tolower(tostring(column_ifexists('status.code', ''))) == 'error'`,
             `| sort by _time desc`,
             `| limit 250`,
           ].join(" ");
@@ -416,9 +420,9 @@ export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer
             ? aplDataset(logsDatasetFor(query.target))
             : unionExpr([options.logsDataset, previewsLogsDataset, controlPlaneLogsDataset]);
 
-          const filters = [`trace_id == ${aplString(query.traceId)}`];
+          const filters = [`column_ifexists('trace_id', '') == ${aplString(query.traceId)}`];
           if (query.service !== undefined) {
-            filters.push(`['service.name'] == ${aplString(query.service)}`);
+            filters.push(`column_ifexists('service.name', '') == ${aplString(query.service)}`);
           }
           const whereClause = filters.join(" and ");
           const traceApl = `${traceSource} | where ${whereClause} | sort by _time asc | limit 500`;
