@@ -51,7 +51,7 @@ jobs:
           # PGlite's WASM filesystem is not safe across Vitest workers; running
           # these integration suites concurrently intermittently corrupts its
           # temporary relation files ("unexpected data beyond EOF").
-          pnpm --dir packages/control-plane exec vitest run --maxWorkers=1 src/config.test.ts src/config/connections-schema.test.ts src/secrets.test.ts src/auth-flow.test.ts src/mcp-gate.test.ts src/proof.test.ts src/cli-dynamic-discovery.test.ts src/connections/oauth.test.ts src/connections/routes.test.ts src/app-auth.test.ts src/integrations/static-definitions.test.ts src/events.test.ts src/jobs.test.ts src/deploys/routes.test.ts
+          pnpm --dir packages/control-plane exec vitest run --maxWorkers=1 src/config.test.ts src/config/connections-schema.test.ts src/secrets.test.ts src/auth-flow.test.ts src/mcp-gate.test.ts src/proof.test.ts src/cli-dynamic-discovery.test.ts src/connections/oauth.test.ts src/connections/routes.test.ts src/app-auth.test.ts src/integrations/static-definitions.test.ts src/events.test.ts src/jobs.test.ts src/deploys/routes.test.ts src/telemetry/telemetry.test.ts
           pnpm --dir packages/control-plane/web build
           pnpm --dir packages/control-plane/web exec tsc --noEmit
 
@@ -69,6 +69,17 @@ jobs:
             # Provision once before the auth layer boots. Never rotate an existing key.
             aws secretsmanager create-secret \
               --name /vibevarium/prod/SESSION_ENCRYPTION_KEY \
+              --secret-string "$(openssl rand -base64 48)" >/dev/null
+          fi
+
+      - name: Ensure telemetry HMAC signing secret
+        run: |
+          if aws secretsmanager describe-secret --secret-id /vibevarium/prod/TELEMETRY_SIGNING_SECRET >/dev/null 2>&1; then
+            echo "TELEMETRY_SIGNING_SECRET already exists; leaving it unchanged"
+          else
+            # Provision once to derive per-app write-only OTLP ingest tokens.
+            aws secretsmanager create-secret \
+              --name /vibevarium/prod/TELEMETRY_SIGNING_SECRET \
               --secret-string "$(openssl rand -base64 48)" >/dev/null
           fi
 

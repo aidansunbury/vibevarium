@@ -111,7 +111,7 @@ jobs:
           }
           env = begin["env"]
           for key, value in env.items():
-              if key.endswith("_SECRET") or key == "CLOUDFLARE_API_TOKEN":
+              if key.endswith("_SECRET") or key == "CLOUDFLARE_API_TOKEN" or key == "OTEL_EXPORTER_OTLP_HEADERS":
                   print("::add-mask::" + value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"), flush=True)
           stage = Path(".alchemy/state") / env["STACK_NAME"] / "live"
           command = "destroy" if mode == "teardown" else "deploy"

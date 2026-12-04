@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -70,6 +70,8 @@ export class Registry extends Context.Service<Registry, {
     name: string,
     patch: CloudflareResourcesPatch,
   ) => Effect.Effect<Option.Option<AppRegistration>>;
+  /** Increment an app's telemetry HMAC key version, immediately invalidating older tokens. */
+  readonly rotateTelemetryKeyVersion: (name: string) => Effect.Effect<Option.Option<number>>;
 }>()("@vibevarium/control-plane/registry/Registry") {
   static readonly layer = Layer.effect(Registry)(Effect.gen(function*() {
     const { db } = yield* Database;
@@ -196,6 +198,16 @@ export class Registry extends Context.Service<Registry, {
       return Option.fromUndefinedOr(updated);
     });
 
+    const rotateTelemetryKeyVersion = Effect.fnUntraced(function*(name: string) {
+      const [updated] = yield* Effect.promise(() =>
+        db.update(apps)
+          .set({ telemetryKeyVersion: sql`${apps.telemetryKeyVersion} + 1` })
+          .where(eq(apps.name, name))
+          .returning({ telemetryKeyVersion: apps.telemetryKeyVersion })
+      );
+      return Option.fromUndefinedOr(updated?.telemetryKeyVersion);
+    });
+
     return Registry.of({
       register,
       appForM2mClient,
@@ -209,6 +221,7 @@ export class Registry extends Context.Service<Registry, {
       setStatus,
       updateSettings,
       updateCloudflareResources,
+      rotateTelemetryKeyVersion,
     });
   }));
 }

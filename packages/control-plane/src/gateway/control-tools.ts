@@ -19,10 +19,21 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Acl } from "../acl/index.ts";
+import { AppSecrets } from "../integrations/app-secrets.ts";
 import { Provisioning, ProvisionSpec } from "../provisioning/index.ts";
 import { Registry } from "../registry/index.ts";
 import { RESERVED_APP_NAME } from "../reserved.ts";
 import { Scaffold } from "../scaffold/index.ts";
+import {
+  queryAppErrors,
+  queryAppLogs,
+  queryControlPlaneLogs,
+  queryTrace,
+  rotateAppTelemetryToken,
+  TelemetryProvider,
+  TelemetryRelayCache,
+  type TelemetryAccessDeps,
+} from "../telemetry/index.ts";
 import { canCallerAccessApp, DIRECTORY_LIST_APPS, resolveCallerAccess } from "./tools.ts";
 
 export const CONTROL_LIST_APPS = "control_list_apps";
@@ -33,6 +44,11 @@ export const CONTROL_JOB_STATUS = "control_job_status";
 export const CONTROL_APP_HISTORY = "control_app_history";
 export const CONTROL_PREVIEWS = "control_previews";
 export const CONTROL_GET_ACL = "control_get_acl";
+export const CONTROL_APP_LOGS = "control_app_logs";
+export const CONTROL_APP_ERRORS = "control_app_errors";
+export const CONTROL_TRACE = "control_trace";
+export const CONTROL_PLATFORM_LOGS = "control_platform_logs";
+export const CONTROL_ROTATE_TELEMETRY_TOKEN = "control_rotate_telemetry_token";
 
 /** Control tools are always visible (they are not per-app directory rows). */
 export const controlToolNames = new Set([
@@ -44,6 +60,11 @@ export const controlToolNames = new Set([
   CONTROL_APP_HISTORY,
   CONTROL_PREVIEWS,
   CONTROL_GET_ACL,
+  CONTROL_APP_LOGS,
+  CONTROL_APP_ERRORS,
+  CONTROL_TRACE,
+  CONTROL_PLATFORM_LOGS,
+  CONTROL_ROTATE_TELEMETRY_TOKEN,
 ]);
 
 const jsonResult = (value: unknown, isError = false) =>
@@ -62,20 +83,39 @@ const appNameSchema = Schema.String.check(
   Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/),
 );
 
+export interface ControlToolsOptions {
+  readonly telemetrySigningSecret?: string | undefined;
+}
+
 /**
  * Register the control-plane tools. Same registration pattern as
  * registerDirectoryTools: added to the meta-MCP server once at boot; auth is
  * whatever the gateway /mcp endpoint already enforces (platform bearer/M2M).
  */
-export const registerControlTools = Effect.gen(function*() {
+export const registerControlTools = (options: ControlToolsOptions = {}) => Effect.gen(function*() {
   const server = yield* McpServer.McpServer;
   const registry = yield* Registry;
   const provisioning = yield* Provisioning;
   // Captured at registration (handlers can't see services beyond the MCP
-  // runtime). Option so a server build without the Acl/Auth layer still answers.
+  // runtime). Option so a server build without the Acl/Auth/Telemetry layer still answers.
   const aclOption = yield* Effect.serviceOption(Acl);
   const authOption = yield* Effect.serviceOption(Auth);
   const scaffoldOption = yield* Effect.serviceOption(Scaffold);
+  const telemetryOption = yield* Effect.serviceOption(TelemetryProvider);
+  const relayCacheOption = yield* Effect.serviceOption(TelemetryRelayCache);
+  const appSecretsOption = yield* Effect.serviceOption(AppSecrets);
+
+  const telemetryDeps = (): TelemetryAccessDeps | undefined =>
+    Option.isNone(telemetryOption)
+      ? undefined
+      : {
+          registry,
+          telemetry: telemetryOption.value,
+          acl: aclOption,
+          relayCache: relayCacheOption,
+          appSecrets: appSecretsOption,
+          signingSecret: options.telemetrySigningSecret,
+        };
 
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -332,9 +372,202 @@ export const registerControlTools = Effect.gen(function*() {
         });
       }),
   });
+
+  // -------------------------------------------------------------------------
+  // Observability / OTel tools (ACL-gated; proxied through TelemetryProvider)
+  // -------------------------------------------------------------------------
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_APP_LOGS,
+      description:
+        "Read recent structured logs for a production or preview app (ACL-gated: caller must have access to the app; previews inherit their parent app's ACL). Returns newest-first records with traceId for drill-down via control_trace.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          app: { type: "string", description: "App or preview name (e.g. `tickets` or `tickets-pr-42`)." },
+          since: { type: "string", description: "Lookback window, e.g. `15m`, `1h`, `24h`, `7d` (default `1h`)." },
+          level: { type: "string", enum: ["debug", "info", "warn", "error"], description: "Minimum severity." },
+          search: { type: "string", description: "Case-insensitive substring filter on log message." },
+          traceId: { type: "string", description: "Filter logs belonging to one traceId (16–64 hex chars)." },
+          limit: { type: "integer", description: "Max log entries to return (1–200, default 50)." },
+        },
+        required: ["app"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) =>
+      Effect.gen(function*() {
+        const args = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({
+            app: appNameSchema,
+            since: Schema.optional(Schema.String),
+            level: Schema.optional(Schema.Literals(["debug", "info", "warn", "error"])),
+            search: Schema.optional(Schema.String),
+            traceId: Schema.optional(Schema.String),
+            limit: Schema.optional(Schema.Number),
+          }),
+        )(payload).pipe(Effect.mapError(invalidArguments));
+        const deps = telemetryDeps();
+        if (deps === undefined) return errorResult("Telemetry service is not available on this control plane");
+        const access = yield* resolveCallerAccess(authOption);
+        return yield* queryAppLogs(deps, access, args).pipe(
+          Effect.map((result) => jsonResult(result)),
+          Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+        );
+      }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_APP_ERRORS,
+      description:
+        "Summarized recent errors and failed spans for a production or preview app, grouped by fingerprint with counts, lastSeen, and a sample traceId for control_trace drill-down (ACL-gated).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          app: { type: "string", description: "App or preview name." },
+          since: { type: "string", description: "Lookback window, e.g. `1h`, `24h`, `7d` (default `24h`)." },
+          limit: { type: "integer", description: "Max error groups to return (1–100, default 25)." },
+        },
+        required: ["app"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) =>
+      Effect.gen(function*() {
+        const args = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({
+            app: appNameSchema,
+            since: Schema.optional(Schema.String),
+            limit: Schema.optional(Schema.Number),
+          }),
+        )(payload).pipe(Effect.mapError(invalidArguments));
+        const deps = telemetryDeps();
+        if (deps === undefined) return errorResult("Telemetry service is not available on this control plane");
+        const access = yield* resolveCallerAccess(authOption);
+        return yield* queryAppErrors(deps, access, args).pipe(
+          Effect.map((result) => jsonResult(result)),
+          Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+        );
+      }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_TRACE,
+      description:
+        "Inspect a single request's OTel spans and correlated logs by traceId (e.g. from an HTTP `x-trace-id` header or `control_app_errors`). Enforces per-app ACLs and redacts unauthorized services.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          traceId: { type: "string", description: "Hex traceId (16–64 hex chars)." },
+          app: { type: "string", description: "Optional app or preview name to scope the trace lookup." },
+        },
+        required: ["traceId"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) =>
+      Effect.gen(function*() {
+        const args = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({
+            traceId: Schema.String,
+            app: Schema.optional(appNameSchema),
+          }),
+        )(payload).pipe(Effect.mapError(invalidArguments));
+        const deps = telemetryDeps();
+        if (deps === undefined) return errorResult("Telemetry service is not available on this control plane");
+        const access = yield* resolveCallerAccess(authOption);
+        return yield* queryTrace(deps, access, args).pipe(
+          Effect.map((result) => jsonResult(result)),
+          Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+        );
+      }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_PLATFORM_LOGS,
+      description:
+        "Read recent structured logs for the Vibevarium control plane itself (superadmin only).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          since: { type: "string", description: "Lookback window, e.g. `15m`, `1h`, `24h` (default `1h`)." },
+          level: { type: "string", enum: ["debug", "info", "warn", "error"], description: "Minimum severity." },
+          search: { type: "string", description: "Case-insensitive substring filter." },
+          traceId: { type: "string", description: "Filter logs belonging to one traceId." },
+          limit: { type: "integer", description: "Max log entries to return (1–200, default 50)." },
+        },
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) =>
+      Effect.gen(function*() {
+        const args = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({
+            since: Schema.optional(Schema.String),
+            level: Schema.optional(Schema.Literals(["debug", "info", "warn", "error"])),
+            search: Schema.optional(Schema.String),
+            traceId: Schema.optional(Schema.String),
+            limit: Schema.optional(Schema.Number),
+          }),
+        )(payload).pipe(Effect.mapError(invalidArguments));
+        const deps = telemetryDeps();
+        if (deps === undefined) return errorResult("Telemetry service is not available on this control plane");
+        const access = yield* resolveCallerAccess(authOption);
+        return yield* queryControlPlaneLogs(deps, access, args).pipe(
+          Effect.map((result) => jsonResult(result)),
+          Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+        );
+      }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_ROTATE_TELEMETRY_TOKEN,
+      description:
+        "Rotate an app's write-only OTLP telemetry ingest token by incrementing its HMAC key version (app admin only). Immediately invalidates prior tokens and updates the Cloudflare Worker secret when configured.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          app: { type: "string", description: "App or preview name." },
+        },
+        required: ["app"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) =>
+      Effect.gen(function*() {
+        const { app } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ app: appNameSchema }),
+        )(payload).pipe(Effect.mapError(invalidArguments));
+        const deps = telemetryDeps();
+        if (deps === undefined) return errorResult("Telemetry service is not available on this control plane");
+        const access = yield* resolveCallerAccess(authOption);
+        return yield* rotateAppTelemetryToken(deps, access, app).pipe(
+          Effect.map((result) => jsonResult(result)),
+          Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+        );
+      }),
+  });
 });
 
-export const controlToolsRegistration = Layer.effectDiscard(registerControlTools);
+export const makeControlToolsRegistration = (options: ControlToolsOptions = {}) =>
+  Layer.effectDiscard(registerControlTools(options));
+
+export const controlToolsRegistration = makeControlToolsRegistration();
 
 /** Keep DIRECTORY_LIST_APPS referenced so the two tool families stay adjacent. */
 void DIRECTORY_LIST_APPS;

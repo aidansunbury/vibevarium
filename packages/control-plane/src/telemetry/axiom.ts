@@ -1,0 +1,377 @@
+/**
+ * Axiom reference implementation of `TelemetryProvider`.
+ *
+ * Writes: standard OTLP/HTTP JSON to `${url}/v1/{logs,traces,metrics}` with
+ * `X-Axiom-Dataset` routing (`prod` → datasetProd, `preview` → datasetPreviews,
+ * `control-plane` → datasetControlPlane).
+ *
+ * Reads: Axiom Processing Language (APL) via `POST ${url}/v1/datasets/_apl?format=legacy`.
+ * Zero external SDK dependency — just `fetch`, ~200 lines — designed as a clean
+ * template to copy for Grafana Cloud, Honeycomb, VictoriaLogs, OpenObserve, etc.
+ */
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import {
+  normalizeLogLevel,
+  TelemetryError,
+  TelemetryProvider,
+  type ErrorGroup,
+  type LogEntry,
+  type TelemetryLogLevel,
+  type TelemetryTargetKind,
+  type TraceSpan,
+} from "./provider.ts";
+import { scrubString } from "./scrub.ts";
+
+export interface AxiomTelemetryOptions {
+  readonly url: string;
+  /** Token with Query (+ optionally Ingest) permissions on the datasets. */
+  readonly apiToken: string;
+  /** Optional dedicated write-only ingest token (defaults to `apiToken`). */
+  readonly ingestToken?: string | undefined;
+  /** Required only when using a Personal Access Token instead of an API Token. */
+  readonly orgId?: string | undefined;
+  readonly datasetProd: string;
+  readonly datasetPreviews: string;
+  readonly datasetControlPlane?: string | undefined;
+  readonly fetch?: typeof globalThis.fetch | undefined;
+}
+
+const VALID_DATASET = /^[A-Za-z0-9_.-]{1,128}$/;
+
+/** Escape a string value for an APL single-quoted literal. */
+const aplString = (value: string): string => `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+
+const aplDataset = (name: string): string => {
+  if (!VALID_DATASET.test(name)) {
+    throw new TelemetryError(500, "invalid_dataset_name", `Invalid Axiom dataset name: ${name}`);
+  }
+  return `['${name}']`;
+};
+
+const minSeverityLevels = (level: TelemetryLogLevel): ReadonlyArray<string> => {
+  switch (level) {
+    case "debug":
+      return ["debug", "info", "warn", "warning", "error", "fatal"];
+    case "info":
+      return ["info", "warn", "warning", "error", "fatal"];
+    case "warn":
+      return ["warn", "warning", "error", "fatal"];
+    case "error":
+      return ["error", "fatal"];
+  }
+};
+
+interface AxiomAplResponse {
+  readonly matches?: ReadonlyArray<{
+    readonly _time?: string;
+    readonly data?: Record<string, unknown>;
+  }>;
+}
+
+const getNested = (obj: Record<string, unknown> | undefined, path: string): unknown => {
+  if (obj === undefined) return undefined;
+  if (path in obj) return obj[path];
+  const parts = path.split(".");
+  let cur: unknown = obj;
+  for (const part of parts) {
+    if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+};
+
+const asString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+const parseDurationMs = (value: unknown): number => {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    // Axiom stores OTel span duration in nanoseconds (or numeric ms depending on schema).
+    return value > 100_000 ? Math.round((value / 1_000_000) * 100) / 100 : value;
+  }
+  if (typeof value === "string") {
+    const msMatch = /^([\d.]+)\s*(ns|us|µs|ms|s)$/i.exec(value.trim());
+    if (msMatch !== null) {
+      const n = Number.parseFloat(msMatch[1]!);
+      const unit = msMatch[2]!.toLowerCase();
+      if (unit === "ns") return Math.round((n / 1_000_000) * 100) / 100;
+      if (unit === "us" || unit === "µs") return Math.round((n / 1_000) * 100) / 100;
+      if (unit === "s") return Math.round(n * 1_000 * 100) / 100;
+      return n;
+    }
+    const parsed = Number.parseFloat(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+};
+
+const parseSpanStatus = (data: Record<string, unknown>): "ok" | "error" | "unset" => {
+  const code = getNested(data, "status.code") ?? data["status_code"];
+  const normalized = String(code ?? "").toLowerCase();
+  if (normalized === "error" || normalized === "status_code_error" || normalized === "2") return "error";
+  if (normalized === "ok" || normalized === "status_code_ok" || normalized === "1") return "ok";
+  return "unset";
+};
+
+const toLogEntry = (time: string, data: Record<string, unknown>, fallbackService: string): LogEntry => {
+  const service =
+    asString(getNested(data, "service.name")) ??
+    asString(getNested(data, "resource.service.name")) ??
+    asString(getNested(data, "attributes.vibevarium.app")) ??
+    fallbackService;
+  const environment =
+    asString(getNested(data, "deployment.environment")) ??
+    asString(getNested(data, "resource.deployment.environment"));
+  const rawBody = data.body ?? data.message ?? getNested(data, "attributes.message") ?? "";
+  const message = scrubString(typeof rawBody === "string" ? rawBody : JSON.stringify(rawBody), 4_000);
+  const rawLevel = asString(data.severity) ?? asString(data.severity_text) ?? asString(data.level) ?? "info";
+  const traceId = asString(data.trace_id) ?? asString(data.traceId);
+  const spanId = asString(data.span_id) ?? asString(data.spanId);
+  const attrs = typeof data.attributes === "object" && data.attributes !== null && !Array.isArray(data.attributes)
+    ? (data.attributes as Record<string, unknown>)
+    : undefined;
+  return {
+    timestamp: time,
+    service,
+    ...(environment === undefined ? {} : { environment }),
+    level: normalizeLogLevel(rawLevel),
+    message,
+    ...(traceId === undefined ? {} : { traceId }),
+    ...(spanId === undefined ? {} : { spanId }),
+    ...(attrs === undefined ? {} : { attributes: attrs }),
+  };
+};
+
+const toTraceSpan = (time: string, data: Record<string, unknown>): TraceSpan => {
+  const service =
+    asString(getNested(data, "service.name")) ??
+    asString(getNested(data, "resource.service.name")) ??
+    "unknown";
+  const parentSpanId = asString(data.parent_span_id) ?? asString(data.parentSpanId);
+  const statusMessage = asString(getNested(data, "status.message"));
+  const attrs = typeof data.attributes === "object" && data.attributes !== null && !Array.isArray(data.attributes)
+    ? (data.attributes as Record<string, unknown>)
+    : undefined;
+  return {
+    traceId: asString(data.trace_id) ?? asString(data.traceId) ?? "",
+    spanId: asString(data.span_id) ?? asString(data.spanId) ?? "",
+    ...(parentSpanId === undefined ? {} : { parentSpanId }),
+    service,
+    name: asString(data.name) ?? "span",
+    startTime: time,
+    durationMs: parseDurationMs(data.duration),
+    status: parseSpanStatus(data),
+    ...(statusMessage === undefined ? {} : { statusMessage: scrubString(statusMessage, 1_000) }),
+    ...(attrs === undefined ? {} : { attributes: attrs }),
+  };
+};
+
+export const axiomTelemetryLayer = (options: AxiomTelemetryOptions): Layer.Layer<TelemetryProvider> => {
+  const baseUrl = options.url.replace(/\/+$/, "");
+  const ingestToken = options.ingestToken ?? options.apiToken;
+  const datasetControlPlane = options.datasetControlPlane ?? options.datasetProd;
+  const fetchFn = options.fetch ?? globalThis.fetch;
+
+  const datasetForTarget = (target: TelemetryTargetKind): string => {
+    if (target === "preview") return options.datasetPreviews;
+    if (target === "control-plane") return datasetControlPlane;
+    return options.datasetProd;
+  };
+
+  const uniqueDatasets = (): ReadonlyArray<string> =>
+    Array.from(new Set([options.datasetProd, options.datasetPreviews, datasetControlPlane]));
+
+  const runApl = (apl: string, sinceMs: number) =>
+    Effect.tryPromise({
+      try: async () => {
+        const end = new Date();
+        const start = new Date(end.getTime() - sinceMs);
+        const headers: Record<string, string> = {
+          authorization: `Bearer ${options.apiToken}`,
+          "content-type": "application/json",
+        };
+        if (options.orgId !== undefined) {
+          headers["x-axiom-org-id"] = options.orgId;
+        }
+        const response = await fetchFn(`${baseUrl}/v1/datasets/_apl?format=legacy`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            apl,
+            startTime: start.toISOString(),
+            endTime: end.toISOString(),
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!response.ok) {
+          const text = await response.text().catch(() => "");
+          throw new TelemetryError(
+            502,
+            "axiom_query_failed",
+            `Axiom APL query failed (HTTP ${response.status}): ${text.slice(0, 300)}`,
+          );
+        }
+        const body = (await response.json()) as AxiomAplResponse;
+        return body.matches ?? [];
+      },
+      catch: (cause) =>
+        cause instanceof TelemetryError
+          ? cause
+          : new TelemetryError(502, "axiom_query_failed", cause instanceof Error ? cause.message : String(cause)),
+    });
+
+  return Layer.succeed(
+    TelemetryProvider,
+    TelemetryProvider.of({
+      info: {
+        provider: "axiom",
+        configured: true,
+        datasets: {
+          prod: options.datasetProd,
+          previews: options.datasetPreviews,
+          controlPlane: datasetControlPlane,
+        },
+      },
+
+      ingest: (signal, target, payload) =>
+        Effect.tryPromise({
+          try: async () => {
+            const dataset = datasetForTarget(target);
+            const headers: Record<string, string> = {
+              authorization: `Bearer ${ingestToken}`,
+              "content-type": "application/json",
+              "x-axiom-dataset": dataset,
+            };
+            if (options.orgId !== undefined) {
+              headers["x-axiom-org-id"] = options.orgId;
+            }
+            const response = await fetchFn(`${baseUrl}/v1/${signal}`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(10_000),
+            });
+            if (!response.ok) {
+              const text = await response.text().catch(() => "");
+              throw new TelemetryError(
+                502,
+                "axiom_ingest_failed",
+                `Axiom OTLP ingest failed (HTTP ${response.status}): ${text.slice(0, 300)}`,
+              );
+            }
+          },
+          catch: (cause) =>
+            cause instanceof TelemetryError
+              ? cause
+              : new TelemetryError(502, "axiom_ingest_failed", cause instanceof Error ? cause.message : String(cause)),
+        }),
+
+      queryLogs: (query) =>
+        Effect.gen(function*() {
+          const ds = aplDataset(datasetForTarget(query.target));
+          const filters: Array<string> = [
+            `['service.name'] == ${aplString(query.service)}`,
+            `isnotnull(body)`,
+          ];
+          if (query.level !== undefined) {
+            const allowed = minSeverityLevels(query.level).map(aplString).join(", ");
+            filters.push(`tolower(tostring(severity)) in (${allowed})`);
+          }
+          if (query.traceId !== undefined) {
+            filters.push(`trace_id == ${aplString(query.traceId)}`);
+          }
+          if (query.search !== undefined && query.search.trim().length > 0) {
+            filters.push(`tostring(body) contains_cs ${aplString(query.search)} or tostring(body) contains ${aplString(query.search)}`);
+          }
+          const limit = Math.min(Math.max(1, query.limit), 200);
+          const apl = `${ds} | where ${filters.join(" and ")} | sort by _time desc | limit ${limit}`;
+          const matches = yield* runApl(apl, query.sinceMs);
+          return matches.map((m) => toLogEntry(m._time ?? new Date().toISOString(), m.data ?? {}, query.service));
+        }),
+
+      queryErrors: (query) =>
+        Effect.gen(function*() {
+          const ds = aplDataset(datasetForTarget(query.target));
+          const apl = [
+            ds,
+            `| where ['service.name'] == ${aplString(query.service)} and (tolower(tostring(severity)) in ('error', 'fatal') or tolower(tostring(['status.code'])) == 'error')`,
+            `| sort by _time desc`,
+            `| limit 500`,
+          ].join(" ");
+          const matches = yield* runApl(apl, query.sinceMs);
+          const groups = new Map<string, {
+            fingerprint: string;
+            service: string;
+            kind: "log" | "span";
+            message: string;
+            count: number;
+            lastSeen: string;
+            sampleTraceId?: string | undefined;
+          }>();
+          for (const m of matches) {
+            const data = m.data ?? {};
+            const time = m._time ?? new Date().toISOString();
+            const isLog = data.body !== undefined;
+            const kind: "log" | "span" = isLog ? "log" : "span";
+            const rawMsg = isLog
+              ? (asString(getNested(data, "attributes.exception.message")) ??
+                (typeof data.body === "string" ? data.body : JSON.stringify(data.body)))
+              : `${asString(data.name) ?? "span"}: ${asString(getNested(data, "status.message")) ?? "error"}`;
+            const message = scrubString(rawMsg, 1_000);
+            const traceId = asString(data.trace_id);
+            const fp = `${kind}:${message.slice(0, 120)}`;
+            const existing = groups.get(fp);
+            if (existing === undefined) {
+              groups.set(fp, {
+                fingerprint: fp,
+                service: query.service,
+                kind,
+                message,
+                count: 1,
+                lastSeen: time,
+                sampleTraceId: traceId,
+              });
+            } else {
+              existing.count += 1;
+              if (time > existing.lastSeen) {
+                existing.lastSeen = time;
+                if (traceId !== undefined) existing.sampleTraceId = traceId;
+              }
+            }
+          }
+          return Array.from(groups.values())
+            .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen))
+            .slice(0, Math.min(Math.max(1, query.limit), 100)) satisfies ReadonlyArray<ErrorGroup>;
+        }),
+
+      getTrace: (query) =>
+        Effect.gen(function*() {
+          const sourceExpr = query.target !== undefined
+            ? aplDataset(datasetForTarget(query.target))
+            : (() => {
+                const dsList = uniqueDatasets().map(aplDataset);
+                return dsList.length === 1 ? dsList[0]! : `union ${dsList.join(", ")}`;
+              })();
+          const filters = [`trace_id == ${aplString(query.traceId)}`];
+          if (query.service !== undefined) {
+            filters.push(`['service.name'] == ${aplString(query.service)}`);
+          }
+          const apl = `${sourceExpr} | where ${filters.join(" and ")} | sort by _time asc | limit 500`;
+          // Look back 7 days for trace lookups (covers prod + previews comfortably).
+          const matches = yield* runApl(apl, 7 * 86_400_000);
+          const spans: Array<TraceSpan> = [];
+          const logs: Array<LogEntry> = [];
+          for (const m of matches) {
+            const data = m.data ?? {};
+            const time = m._time ?? new Date().toISOString();
+            if (data.body !== undefined && data.name === undefined) {
+              logs.push(toLogEntry(time, data, query.service ?? "unknown"));
+            } else if (data.span_id !== undefined || data.name !== undefined) {
+              spans.push(toTraceSpan(time, data));
+            }
+          }
+          return { traceId: query.traceId, spans, logs };
+        }),
+    }),
+  );
+};

@@ -32,6 +32,7 @@ import { RouterDirectory } from "./router-directory.ts";
 import { loadRouterBindings } from "./router-bindings.ts";
 import { allocatePort, AppProcesses, waitForHealth } from "./processes.ts";
 import { isReservedAppName, RESERVED_APP_NAME } from "../reserved.ts";
+import { telemetryEnvForApp } from "../telemetry/tokens.ts";
 
 export interface ScaffoldRemoveOptions {
   /** When true (and the app is not a PR preview), also delete its source repository. Defaults to false. */
@@ -108,6 +109,10 @@ export interface ScaffoldOptions {
     readonly platformAudience: string;
   } | undefined;
   readonly githubActions?: { readonly workflowRef: string; readonly audience: string };
+  readonly telemetry?: {
+    readonly baseUrl: string;
+    readonly signingSecret: string;
+  } | undefined;
   readonly github?: {
     readonly appId: string;
     /** Path to a PEM file on disk (env mode). */
@@ -298,7 +303,10 @@ export class Scaffold extends Context.Service<Scaffold, {
       const templateRoot = join(workspaceRoot, "packages", "template-cloudflare");
       const deployer = options.cloudflare === undefined
         ? undefined
-        : new CloudflareDeployer(options.cloudflare);
+        : new CloudflareDeployer({
+            ...options.cloudflare,
+            telemetry: options.telemetry,
+          });
       const router = options.cloudflare?.routerNamespaceId
         ? {
           bindings: yield* loadRouterBindings(workspaceRoot, options.cloudflare.accountId),
@@ -407,6 +415,14 @@ export class Scaffold extends Context.Service<Scaffold, {
         const port = yield* attempt(() => allocatePort());
         const repo = yield* git.createRepo(name, generatedFiles(name));
         yield* linkWorkspaceTemplate(workspaceRoot, repo);
+        const localTelemetryEnv = options.telemetry === undefined
+          ? {}
+          : telemetryEnvForApp({
+              controlPlaneBaseUrl: options.telemetry.baseUrl,
+              signingSecret: options.telemetry.signingSecret,
+              app: name,
+              keyVersion: 1,
+            });
         const running = yield* Effect.try({
           try: () => processes.start(name, repo.directory, port, {
             ...process.env,
@@ -415,6 +431,7 @@ export class Scaffold extends Context.Service<Scaffold, {
             TERRARIUM_AUTH: "on",
             TERRARIUM_ISSUER: options.issuer!,
             TERRARIUM_AUDIENCE: audience,
+            ...localTelemetryEnv,
           }),
           catch: (cause) => asScaffoldError(cause),
         });
@@ -779,7 +796,9 @@ export class Scaffold extends Context.Service<Scaffold, {
         // Existing preview (PR synchronize): redeploy updated code to the existing
         // Worker without recreating its Casdoor OIDC client or registry row.
         if (Option.isSome(existing)) {
-          const deployment = yield* attempt(() => deployer.deploy(input.previewName, repo.directory));
+          const deployment = yield* attempt(() =>
+            deployer.deploy(input.previewName, repo.directory, undefined, [], false, existing.value.telemetryKeyVersion)
+          );
           const directoryEntry = yield* register(
             input.previewName,
             `${appUrl}/mcp`,
@@ -888,7 +907,9 @@ export class Scaffold extends Context.Service<Scaffold, {
           yield* input.onPhase("checkout", `Checked out ${input.headSha.slice(0, 7)}`);
         }
         const appUrl = `https://${input.appName}.${options.cloudflare.domain}`;
-        const deployment = yield* attempt(() => deployer.deploy(input.appName, repo.directory));
+        const deployment = yield* attempt(() =>
+          deployer.deploy(input.appName, repo.directory, undefined, [], false, existing.value.telemetryKeyVersion)
+        );
         if (input.onPhase !== undefined) {
           yield* input.onPhase("deploy", `Deployed ${deployment.hostname}`);
         }

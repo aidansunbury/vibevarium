@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { actionsStage } from "../deploys/local-state.ts";
+import { telemetryEnvForApp } from "../telemetry/tokens.ts";
 import { attempt, ScaffoldError } from "./errors.ts";
 import { teardownCloudflareResources, type CloudflareTeardownResult } from "./cloudflare-teardown.ts";
 import { r2BucketName } from "./template.ts";
@@ -19,6 +20,10 @@ export interface CloudflareDeployerOptions {
   /** Base domain app hostnames hang off of, e.g. `vibevarium.com`. */
   readonly domain: string;
   readonly packageManager?: "pnpm" | "symlink" | undefined;
+  readonly telemetry?: {
+    readonly baseUrl: string;
+    readonly signingSecret: string;
+  } | undefined;
 }
 
 export interface CloudflareDeployment {
@@ -45,7 +50,15 @@ export class CloudflareDeployer {
     this.#options = options;
   }
 
-  private env(name: string, identity?: AppIdentity, features: ReadonlyArray<string> = []) {
+  private env(name: string, identity?: AppIdentity, features: ReadonlyArray<string> = [], telemetryKeyVersion = 1) {
+    const telemetryEnv = this.#options.telemetry === undefined
+      ? {}
+      : telemetryEnvForApp({
+          controlPlaneBaseUrl: this.#options.telemetry.baseUrl,
+          signingSecret: this.#options.telemetry.signingSecret,
+          app: name,
+          keyVersion: telemetryKeyVersion,
+        });
     return {
       ...process.env,
       CASDOOR_PROVISIONER_CLIENT_ID: undefined,
@@ -77,6 +90,7 @@ export class CloudflareDeployer {
         TERRARIUM_M2M_CLIENT_ID: identity.m2m.clientId,
         TERRARIUM_M2M_CLIENT_SECRET: identity.m2m.clientSecret,
       }),
+      ...telemetryEnv,
     };
   }
 
@@ -86,11 +100,12 @@ export class CloudflareDeployer {
     identity?: AppIdentity,
     features: ReadonlyArray<string> = [],
     githubActions = false,
+    telemetryKeyVersion = 1,
   ) {
     if (this.#options.packageManager === "pnpm") {
       await execFileAsync("pnpm", ["install", "--frozen-lockfile=false"], {
         cwd: deployment.directory,
-        env: this.env(deployment.name, identity, features),
+        env: this.env(deployment.name, identity, features, telemetryKeyVersion),
         timeout: 3 * 60_000,
         maxBuffer: 4 * 1024 * 1024,
       });
@@ -107,7 +122,7 @@ export class CloudflareDeployer {
       try {
         return await execFileAsync(process.execPath, [alchemyCli, command, "--no-input", "--yes", ...(githubActions ? ["--stage", actionsStage] : [])], {
           cwd: deployment.directory,
-          env: this.env(deployment.name, identity, features),
+          env: this.env(deployment.name, identity, features, telemetryKeyVersion),
           timeout: 5 * 60_000,
           maxBuffer: 4 * 1024 * 1024,
         });
@@ -131,6 +146,7 @@ export class CloudflareDeployer {
     identity?: AppIdentity,
     features: ReadonlyArray<string> = [],
     githubActions = false,
+    telemetryKeyVersion = 1,
   ): Promise<CloudflareDeployment> {
     const deployment = {
       name,
@@ -141,7 +157,7 @@ export class CloudflareDeployer {
       databaseName: `${name}-data`,
       ...(features.includes("r2") ? { r2BucketName: r2BucketName(name) } : {}),
     };
-    await this.alchemy("deploy", deployment, identity, features, githubActions);
+    await this.alchemy("deploy", deployment, identity, features, githubActions, telemetryKeyVersion);
     return deployment;
   }
 

@@ -47,6 +47,11 @@ export const AWS_BOOT_SECRETS = {
   // Control-plane database (DB-SPIKE.md): the full postgres:// URL for RDS.
   // When unset the box falls back to embedded PGlite via DATABASE_PATH.
   DATABASE_URL: "DATABASE_URL",
+  // Observability / OTel (docs/observability.md): HMAC master key for per-app
+  // OTLP ingest tokens + backend credentials (Axiom reference provider).
+  TELEMETRY_SIGNING_SECRET: "TELEMETRY_SIGNING_SECRET",
+  AXIOM_API_TOKEN: "AXIOM_API_TOKEN",
+  AXIOM_INGEST_TOKEN: "AXIOM_INGEST_TOKEN",
 } as const;
 
 const hasAwsCredentials = () =>
