@@ -38,6 +38,11 @@ const INLINE_SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(?:sk_live|sk_test|rk_live|rk_test)_[A-Za-z0-9]{12,}/g, "[REDACTED_KEY]"],
   // Three-segment JWT (header.payload.signature)
   [/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]"],
+  // Sensitive OAuth/auth query string parameters (e.g. /auth/callback?code=...&state=...)
+  [
+    /([?&]|^)(code|state|token|access_token|id_token|refresh_token|secret|client_secret|api_key|apikey|password|sig|signature)=([^&\s#]+)/gi,
+    "$1$2=[REDACTED]",
+  ],
 ];
 
 export const scrubString = (input: string, maxLen = MAX_STRING_LEN): string => {
