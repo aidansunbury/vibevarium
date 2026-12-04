@@ -15,6 +15,7 @@
  * locally without making outbound HTTP calls.
  */
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
@@ -96,18 +97,28 @@ export const makeAppTelemetry = (config: OtelEnvConfig | undefined) =>
       serviceName: config.serviceName,
     };
 
+    // Flush-only mode (`Duration.infinity` + unbounded batch size):
+    // In Cloudflare Workers, any background fiber forked during isolate init
+    // captures the first request's AsyncLocalStorage context; waking it from a
+    // later request's `SpanImpl.end` throws "Cannot call this AsyncLocalStorage
+    // bound function outside of the request in which it was created."
+    // Disabling the periodic loop and mid-request batch fork guarantees every
+    // OTLP export runs exclusively inside the active request's `ctx.waitUntil`
+    // via `OtlpExporter.Flusher.flush`.
     const telemetryLayer = Layer.mergeAll(
       OtlpTracer.layer({
         url: `${config.endpoint}/v1/traces`,
         headers: config.headers,
         resource,
-        exportInterval: "5 seconds",
+        exportInterval: Duration.infinity,
+        maxBatchSize: Number.MAX_SAFE_INTEGER,
       }),
       OtlpLogger.layer({
         url: `${config.endpoint}/v1/logs`,
         headers: config.headers,
         resource,
-        exportInterval: "5 seconds",
+        exportInterval: Duration.infinity,
+        maxBatchSize: Number.MAX_SAFE_INTEGER,
         mergeWithExisting: true,
       }),
     ).pipe(

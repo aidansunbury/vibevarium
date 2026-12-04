@@ -138,6 +138,8 @@ describe("OTLP scrubber and identity stamper", () => {
       extraAttrs: [
         { key: "http.request.header.authorization", value: { stringValue: "Bearer secret" } },
         { key: "cookie", value: { stringValue: "sid=abc" } },
+        { key: "url.full", value: { stringValue: "https://app.vibevarium.com/auth/callback?code=abc123&state=xyz789&iss=https%3A%2F%2Fauth.vibevarium.com" } },
+        { key: "url.query", value: { stringValue: "code=abc123&state=xyz789&iss=https%3A%2F%2Fauth.vibevarium.com" } },
         { key: "safe.key", value: { stringValue: "ok" } },
       ],
     });
@@ -167,6 +169,12 @@ describe("OTLP scrubber and identity stamper", () => {
     const attrMap = Object.fromEntries(attrs.map((a) => [a.key, a.value.stringValue]));
     expect(attrMap["http.request.header.authorization"]).toBe("[REDACTED]");
     expect(attrMap["cookie"]).toBe("[REDACTED]");
+    expect(attrMap["url.full"]).toBe(
+      "https://app.vibevarium.com/auth/callback?code=[REDACTED]&state=[REDACTED]&iss=https%3A%2F%2Fauth.vibevarium.com",
+    );
+    expect(attrMap["url.query"]).toBe(
+      "code=[REDACTED]&state=[REDACTED]&iss=https%3A%2F%2Fauth.vibevarium.com",
+    );
     expect(attrMap["safe.key"]).toBe("ok");
   });
 });
