@@ -194,7 +194,7 @@ Run it: `node --experimental-strip-types packages/control-plane/scripts/connecti
 
 ## GUI
 
-`web/src/routes/connections.tsx` composes OAuth providers and grants, shared
+`web/src/routes/connections.ts` composes OAuth providers and grants, shared
 proxied-secret grants, and webhook sources/subscriptions on one page. OAuth
 connect full-page-redirects to the provider authorize URL. The consent screen
 itself is server-rendered HTML at `/grants/consent` (no React; requires the user's session).

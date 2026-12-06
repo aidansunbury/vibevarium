@@ -1,0 +1,209 @@
+/*
+ * vibevarium botanical-print design system (PR #2) — tokens inlined so the
+ * landing page keeps these tokens in the prerendered document. Keep in sync with
+ * packages/ui/src/styles/globals.css.
+ */
+:root {
+  --radius: 0rem;
+  --brand: oklch(0.42 0.11 152);
+  --brand-foreground: oklch(0.98 0.008 110);
+  --brand-secondary: oklch(0.5 0.1 60);
+  --brand-bracket: #c88439;
+
+  --background: oklch(0.975 0.008 110);
+  --foreground: oklch(0.27 0.03 130);
+  --card: oklch(0.99 0.006 110);
+  --muted-foreground: oklch(0.44 0.025 125);
+  --border: oklch(0.27 0.03 130 / 52%);
+  --hairline: oklch(0.27 0.03 130 / 24%);
+
+  --grain: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180"><filter id="p"><feTurbulence type="fractalNoise" baseFrequency="0.55" numOctaves="3"/><feColorMatrix type="saturate" values="0"/><feComponentTransfer><feFuncA type="linear" slope="0.07"/></feComponentTransfer></filter><rect width="180" height="180" filter="url(%23p)"/></svg>');
+
+  --font-display: "Fraunces", "Iowan Old Style", Georgia, serif;
+  --font-sans: "Source Sans 3", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.dark {
+  --brand: oklch(0.8 0.12 155);
+  --brand-foreground: oklch(0.2 0.03 160);
+  --brand-secondary: oklch(0.78 0.1 90);
+  --brand-bracket: #d89a54;
+
+  --background: oklch(0.235 0.006 240);
+  --foreground: oklch(0.94 0.008 140);
+  --card: oklch(0.28 0.008 240);
+  --muted-foreground: oklch(0.76 0.01 180);
+  --border: oklch(0.94 0.008 140 / 50%);
+  --hairline: oklch(0.94 0.008 140 / 20%);
+}
+
+* { box-sizing: border-box; margin: 0; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+/* laid-paper grain, under everything */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--grain);
+  mix-blend-mode: overlay;
+  opacity: 0.5;
+}
+
+h1, h2, h3 { font-family: var(--font-display); letter-spacing: 0.01em; }
+code, kbd, pre { font-family: var(--font-mono); }
+a { color: var(--brand); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.wrap { max-width: 72rem; margin-inline: auto; padding-inline: 1.5rem; }
+
+/* ── header ─────────────────────────────────────────────────────── */
+header.site {
+  border-bottom: 3px double var(--border);
+}
+header.site .wrap {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-block: 1rem;
+}
+.lockup { display: inline-flex; align-items: center; gap: 0.6rem; }
+.lockup svg { height: 2rem; width: auto; }
+.lockup .word { font-family: var(--font-display); font-weight: 600; font-size: 1.25rem; letter-spacing: 0.01em; }
+nav.site { display: flex; align-items: center; gap: 1.25rem; font-size: 0.95rem; }
+.theme-toggle {
+  background: none; border: 1px solid var(--border); color: var(--foreground);
+  font: inherit; font-size: 0.85rem; padding: 0.25rem 0.7rem; cursor: pointer;
+}
+.theme-toggle:hover { background: var(--hairline); }
+
+/* ── hero ───────────────────────────────────────────────────────── */
+.hero { text-align: center; padding-block: 5.5rem 4rem; }
+.hero .specimen {
+  font-family: var(--font-mono); font-size: 0.8rem; letter-spacing: 0.18em;
+  text-transform: uppercase; color: var(--muted-foreground);
+}
+.hero h1 {
+  font-size: clamp(2.75rem, 7vw, 5rem);
+  font-weight: 500; font-style: italic;
+  line-height: 1.05; margin-block: 1.25rem 1rem;
+}
+.hero h1 .bracket { color: var(--brand-bracket); font-style: normal; }
+.hero .tagline {
+  font-family: var(--font-display); font-size: clamp(1.15rem, 2.5vw, 1.5rem);
+  color: var(--muted-foreground); font-style: italic;
+}
+.hero .lede { max-width: 42rem; margin: 1.5rem auto 0; font-size: 1.08rem; }
+.hero .cta-row {
+  margin-top: 2.25rem; display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap;
+}
+.btn {
+  display: inline-block; padding: 0.7rem 1.5rem; font-size: 1rem;
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.btn:hover { text-decoration: none; }
+.btn.primary {
+  background: var(--brand); border-color: var(--brand); color: var(--brand-foreground);
+  font-weight: 600;
+}
+.btn.ghost { color: var(--foreground); }
+.btn.ghost:hover { background: var(--hairline); }
+.hero .jar { height: 7.5rem; width: auto; margin-bottom: 1rem; }
+.hero .jar .glass { stroke: var(--background); }
+
+/* ── rules ──────────────────────────────────────────────────────── */
+hr.botanical { border: none; border-top: 3px double var(--border); }
+.plate-label {
+  font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.2em;
+  text-transform: uppercase; color: var(--muted-foreground); text-align: center;
+  margin-bottom: 2.5rem;
+}
+.plate-label::before { content: "fig. "; font-style: italic; }
+
+section { padding-block: 4rem; }
+
+/* ── pipeline ───────────────────────────────────────────────────── */
+.steps { display: grid; gap: 0; border: 1px solid var(--border); }
+.step {
+  display: grid; grid-template-columns: 4.5rem 1fr; gap: 1.25rem;
+  padding: 1.5rem 1.75rem; align-items: start;
+}
+.step + .step { border-top: 1px solid var(--hairline); }
+.step .no {
+  font-family: var(--font-display); font-size: 2rem; font-style: italic;
+  color: var(--brand); line-height: 1.1; text-align: right;
+  border-right: 1px solid var(--border); padding-right: 1.1rem;
+}
+.step h3 { font-size: 1.2rem; font-weight: 600; margin-bottom: 0.25rem; }
+.step p { color: var(--muted-foreground); }
+.step p code {
+  font-size: 0.85em; color: var(--brand-bracket);
+  background: var(--hairline); padding: 0.1em 0.4em;
+}
+
+/* ── anatomy ────────────────────────────────────────────────────── */
+.anatomy { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.25rem; }
+.card {
+  border: 1px solid var(--border); background: var(--card);
+  padding: 1.5rem 1.4rem; position: relative;
+}
+.card .taxon {
+  font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--brand-bracket); margin-bottom: 0.6rem;
+}
+.card h3 { font-size: 1.25rem; margin-bottom: 0.4rem; }
+.card p { color: var(--muted-foreground); font-size: 0.98rem; }
+
+/* ── terminal ───────────────────────────────────────────────────── */
+.terminal {
+  border: 1px solid var(--border); background: var(--card);
+  max-width: 46rem; margin-inline: auto;
+  box-shadow: 0 0 0 4px var(--background), 0 0 0 5px var(--border);
+}
+.terminal .titlebar {
+  border-bottom: 1px solid var(--hairline); padding: 0.5rem 1rem;
+  font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted-foreground);
+  display: flex; justify-content: space-between;
+}
+.terminal pre {
+  padding: 1.4rem 1.6rem; font-size: 0.92rem; line-height: 1.75; overflow-x: auto;
+}
+.terminal .p { color: var(--brand-bracket); }        /* prompt */
+.terminal .c { color: var(--muted-foreground); }     /* comment */
+.terminal .g { color: var(--brand); }                /* grown */
+
+/* ── principles ─────────────────────────────────────────────────── */
+.principles { columns: 2; column-gap: 3rem; max-width: 56rem; margin-inline: auto; }
+@media (max-width: 48rem) { .principles { columns: 1; } }
+.principles li {
+  break-inside: avoid; list-style: none; margin-bottom: 1.5rem;
+  padding-left: 1.5rem; position: relative;
+}
+.principles li::before {
+  content: "❦"; position: absolute; left: 0; top: 0.1em;
+  color: var(--brand-bracket);
+}
+.principles strong { font-family: var(--font-display); font-size: 1.05rem; }
+
+/* ── footer ─────────────────────────────────────────────────────── */
+footer.site { border-top: 3px double var(--border); padding-block: 2.5rem; }
+footer.site .wrap {
+  display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: center; justify-content: space-between;
+  font-size: 0.9rem; color: var(--muted-foreground);
+}
+footer.site .links { display: flex; gap: 1.5rem; }
+.colophon { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.08em; }
+
+@media (max-width: 40rem) {
+  nav.site .hide-sm { display: none; }
+  .hero { padding-block: 3.5rem 3rem; }
+}

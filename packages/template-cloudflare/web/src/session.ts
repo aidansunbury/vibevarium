@@ -1,11 +1,9 @@
 /**
- * The auth gate, used by the root route's `beforeLoad` (replacing the old
- * boot `useEffect` bounce). Discovers the Worker's auth mode from the public
- * `/auth/status`; when auth is on it requires the session actor from
- * `/auth/me` and bounces to the hosted sign-in on a 401. There is no
- * logged-out UI state — a route either renders authed or the browser is
- * already on its way to the issuer.
+ * Resolves the auth mode and cookie-backed actor before the app mounts. A 401
+ * starts a full-page login navigation and never resolves, so no logged-out UI
+ * is rendered. The Worker owns tokens and the session cookie.
  */
+import { Effect } from "effect";
 import { api, isUnauthenticated, redirectToLogin } from "./client";
 
 export interface Session {
@@ -26,10 +24,14 @@ export const loadSession = async (): Promise<Session> => {
     return { authEnabled: true, actor: me.actor };
   } catch (error) {
     if (isUnauthenticated(error)) {
-      // Hard navigation away — never resolve the route unauthenticated.
       redirectToLogin();
       await new Promise<never>(() => {});
     }
     throw error;
   }
 };
+
+export const loadSessionEffect = Effect.tryPromise({
+  try: loadSession,
+  catch: (error) => error,
+});
