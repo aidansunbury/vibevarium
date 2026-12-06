@@ -191,6 +191,32 @@ export const GitHubAppProvider = {
             if (cause.status !== 404) throw cause;
           });
         }, 502),
+        upsertPrComment: ({ repo, prNumber, marker, body, updateOnly }) => attempt(async () => {
+          const comments = await octokit.paginate(octokit.rest.issues.listComments, {
+            owner: options.org,
+            repo,
+            issue_number: prNumber,
+            per_page: 100,
+          });
+          const existing = comments.find((comment) => comment.body?.includes(marker));
+          if (existing !== undefined) {
+            await octokit.rest.issues.updateComment({
+              owner: options.org,
+              repo,
+              comment_id: existing.id,
+              body,
+            });
+            return { commentId: existing.id, action: "updated" as const };
+          }
+          if (updateOnly) return undefined;
+          const created = await octokit.rest.issues.createComment({
+            owner: options.org,
+            repo,
+            issue_number: prNumber,
+            body,
+          });
+          return { commentId: created.data.id, action: "created" as const };
+        }, 502),
       };
       return Layer.succeed(GitProvider, GitProvider.of(shape));
     })),

@@ -16,6 +16,21 @@ export interface GitRepo {
   readonly repoUrl: string;
 }
 
+export interface UpsertPrCommentInput {
+  readonly repo: string;
+  readonly prNumber: number;
+  /** Unique HTML marker embedded in the comment body so repeat updates edit in-place. */
+  readonly marker: string;
+  readonly body: string;
+  /** When true, only update an existing comment matching `marker`; never create a new one. */
+  readonly updateOnly?: boolean | undefined;
+}
+
+export interface UpsertPrCommentResult {
+  readonly commentId: number;
+  readonly action: "created" | "updated";
+}
+
 export interface GitProviderShape {
   /** Whether this provider already owns a repository with this app name. */
   readonly repoExists?: (name: string) => Effect.Effect<boolean, ScaffoldError>;
@@ -45,6 +60,10 @@ export interface GitProviderShape {
   ) => Effect.Effect<void, ScaffoldError>;
   /** Revoke a collaborator from an app repository (idempotent if already absent). */
   readonly removeCollaborator?: (repo: string, username: string) => Effect.Effect<void, ScaffoldError>;
+  /** Create or update a sticky PR comment identified by `marker`. */
+  readonly upsertPrComment?: (
+    input: UpsertPrCommentInput,
+  ) => Effect.Effect<UpsertPrCommentResult | undefined, ScaffoldError>;
 }
 
 export class GitProvider extends Context.Service<GitProvider, GitProviderShape>()(
