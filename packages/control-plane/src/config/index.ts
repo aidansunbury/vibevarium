@@ -52,10 +52,14 @@ export type AuthProvider = typeof AuthProvider.Type;
 export const TelemetryProviderKind = Schema.Literals(["none", "axiom", "memory"]);
 export type TelemetryProviderKind = typeof TelemetryProviderKind.Type;
 
-/** Comma-separated env list decoded to trimmed non-empty strings, validated against `literals`. */
+/** Comma-separated env list decoded to trimmed non-empty strings, validated against `literals`. "none" yields []. */
 const csvLiterals = <L extends string>(literals: ReadonlyArray<L>, name: string) =>
   Config.String(name).pipe(
-    Config.map((raw) => raw.split(",").map((part) => part.trim()).filter((part) => part.length > 0)),
+    Config.map((raw) => {
+      const trimmed = raw.trim();
+      if (trimmed === "" || trimmed.toLowerCase() === "none") return [];
+      return trimmed.split(",").map((part) => part.trim()).filter((part) => part.length > 0);
+    }),
     Config.mapEffect((parts) => {
       const invalid = parts.filter((part) => !(literals as ReadonlyArray<string>).includes(part));
       return invalid.length === 0

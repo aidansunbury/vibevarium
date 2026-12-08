@@ -120,6 +120,12 @@ describe("configuration-dependent required secrets", () => {
     const error = await expectConfigError({ TERRARIUM_DEPLOY_TARGETS: "cloudflare", CLOUDFLARE_API_TOKEN: undefined });
     expect(error).toContain("Cloudflare deploy target");
     expect(error).toContain("CLOUDFLARE_API_TOKEN");
+
+    const disabled = await withEnv({ TERRARIUM_DEPLOY_TARGETS: "none", CLOUDFLARE_API_TOKEN: undefined }, load);
+    expect(disabled._tag).toBe("Success");
+    if (disabled._tag === "Success") {
+      expect(disabled.success.deployTargets).toEqual([]);
+    }
   });
 
   it("offers direct Cloudflare deployments without a router KV namespace", async () => {

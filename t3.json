@@ -8,6 +8,13 @@
       "icon": "configure",
       "runOnWorktreeCreate": true,
       "async": false
+    },
+    {
+      "name": "Dev",
+      "command": "pnpm dev",
+      "icon": "play",
+      "runOnWorktreeCreate": false,
+      "async": true
     }
   ]
 }

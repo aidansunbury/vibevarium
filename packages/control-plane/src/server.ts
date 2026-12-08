@@ -314,7 +314,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   // One validated static catalog drives OAuth, proxied secrets, and webhooks.
   const validatedConnectionsConfig = validateConnectionsConfig(options.connectionsConfig ?? defaultConnectionsConfig);
   const connectionsConfigLayer = ConnectionsConfigService.layer(validatedConnectionsConfig);
-  const connectionsBaseUrl = options.guiAuth?.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`;
+  const connectionsBaseUrl = options.guiAuth?.baseUrl ?? options.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`;
   const secretsLayer = Layer.unwrap(Effect.sync(SecretsProvider.layerFromEnv));
   const connectionsLayer = Connections.layer({ baseUrl: connectionsBaseUrl, refreshSkewMs: options.connectionsRefreshSkewMs }).pipe(
     Layer.provideMerge(databaseLayer),

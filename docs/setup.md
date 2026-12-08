@@ -33,18 +33,18 @@ No cloud accounts needed.
 git clone https://github.com/<you>/vibevarium.git
 cd vibevarium
 pnpm install
-pnpm --dir packages/control-plane dev
+pnpm dev
 ```
 
-That boots the control plane with:
+That boots the full local stack with zero cloud accounts:
 
-- **PGlite** (embedded Postgres) for state — zero setup, data in `.data/`
-- A **dev OIDC issuer** on `127.0.0.1:4010` that mints real RS256 JWTs
-- A **fake OAuth provider** so you can run the connections flow without
-  touching GitHub/Linear
+- **Vite HMR GUI + proxied control-plane API** at a worktree-scoped [Portless](https://portless.sh/) `.localhost` URL (for example `http://<branch>.vibevarium.localhost:1355`, or `https://<branch>.vibevarium.localhost` when the Portless HTTPS proxy is running)
+- **PGlite** (embedded Postgres) for state — zero setup, isolated per worktree in `packages/control-plane/.data/dev-control-plane`
+- A **local dev OIDC issuer** (fake Casdoor) at `<branch>.auth.vibevarium.localhost` that mints real RS256 JWTs and renders a 1-click persona picker (Super admin, Member, External, or custom user) on login
+- A sample **template app** (`tickets`) automatically registered and discovered by the gateway
+- In-memory **OpenTelemetry** (`TELEMETRY_PROVIDER=memory`) and auto-generated per-worktree local encryption keys in `.data/dev-secrets.json`
 
-The GUI is at `http://127.0.0.1:4100` (or the port it prints). Sign in with a
-dev token from `http://127.0.0.1:4010/dev/token?sub=you&name=You`.
+Set `PORTLESS=0` to bypass Portless and bind directly on ephemeral `127.0.0.1` ports.
 
 ### Prove the flows
 
@@ -56,40 +56,22 @@ pnpm --dir packages/control-plane connections:demo
 pnpm --dir packages/control-plane proxy:demo
 ```
 
-When configuring the real GUI OIDC login locally, also set a stable
-`SESSION_ENCRYPTION_KEY` in the repo-root `.env` (generate one with
-`openssl rand -base64 48`). It encrypts database-backed GUI credentials and must
-stay unchanged between restarts. Auth-disabled local development does not need it.
-
-To test real GitHub/Linear connections locally, create OAuth apps with callback
-`http://127.0.0.1:4100/connections/callback` and drop the credentials in a
-repo-root `.env` (`GITHUB_OAUTH_CLIENT_ID=…` etc.). Providers are enabled by
-their entries in `packages/control-plane/src/config/connections.config.ts` (see
-[customization.md](./customization.md#connections)).
-
 ### Parallel development with T3 Code
 
 The checked-in `t3.json` defaults new threads to isolated worktrees and defines
-a **Setup Worktree** action. Import the repository actions once in **Settings →
-Projects → Actions** if they are not already configured for your checkout. The
-setup action waits for completion before the agent starts and runs
-`scripts/setup-worktree.sh`, which:
+**Setup Worktree** and **Dev** actions. Import the repository actions once in
+**Settings → Projects → Actions** if they are not already configured for your
+checkout. The setup action runs `scripts/setup-worktree.sh`, which:
 
 - links the main checkout's root `.env` into the worktree when one exists,
-  without overwriting a worktree-specific file;
-- runs `pnpm install --frozen-lockfile`; and
-- builds the control-plane GUI, whose `dist/` output is not tracked by Git.
+  without overwriting a worktree-specific file; and
+- runs `pnpm install --frozen-lockfile`.
 
-Add future code generation, migrations, or other initialization to that script
-so every new worktree gets the same setup. Each worktree has its own
-`node_modules` and default PGlite data under `.data/`.
-
-Ports are still shared by every checkout on the machine. To run multiple dev
-servers concurrently, give each one a different set of ports, for example:
-
-```bash
-PORT=4110 OIDC_PORT=4111 APP_PORT=4310 pnpm --dir packages/control-plane dev
-```
+Each worktree has its own `node_modules`, PGlite database, local dev secrets
+under `packages/control-plane/.data/`, and ephemeral internal ports. Running
+`pnpm dev` in multiple worktrees concurrently gives every branch its own
+Portless `.localhost` subdomain with isolated cookies and browser storage — no
+manual port juggling required.
 
 ---
 
