@@ -6,6 +6,18 @@ import { Button } from "@vibevarium/ui/components/button";
 import { Shell, ShellBody, ShellHeader, ShellHeaderActions, ShellHeaderTitle } from "@vibevarium/ui/layout/shell";
 import { LogoLockup } from "@vibevarium/ui/components/logo";
 import { Badge } from "@vibevarium/ui/components/badge";
+import {
+  type Icon,
+  LayoutGridIcon,
+  LinkIcon,
+  MoonIcon,
+  PlugIcon,
+  PlusIcon,
+  ShieldIcon,
+  SunIcon,
+  TerminalIcon,
+  XIcon,
+} from "@vibevarium/ui/lib/icons";
 import { CliInstallDialog, McpConnectDialog } from "../components/setup-dialogs";
 import { logout } from "../api";
 import { AppRoute, Session } from "../routes";
@@ -50,8 +62,12 @@ const linkClass = (active: boolean): string =>
     active ? "bg-muted text-foreground" : "text-muted-foreground"
   }`;
 
-const navLink = <M,>(h: Html.H<M>, href: string, label: string, active: boolean) =>
-  h.a.attr("href", href).class(linkClass(active)).attr("aria-current", active ? "page" : undefined).children(label);
+const navLink = <M,>(h: Html.H<M>, href: string, label: string, navIcon: Icon, active: boolean) =>
+  h.a
+    .attr("href", href)
+    .class(linkClass(active))
+    .attr("aria-current", active ? "page" : undefined)
+    .children(navIcon(h).class("size-4"), label);
 
 const RootLayoutBase = Html.component({
   name: "ControlPlaneRoot",
@@ -148,10 +164,10 @@ const RootLayoutBase = Html.component({
                   menu.item({ element: h.div.class("cursor-default rounded-sm px-2 py-1.5 text-sm data-highlighted:bg-muted"), value: "profile" })
                     .children("Profile & connections"),
                   menu.separator(h.div.class("my-1 h-px bg-border")),
-                  menu.item({ element: h.div.class("cursor-default rounded-sm px-2 py-1.5 text-sm data-highlighted:bg-muted"), value: "cli" })
-                    .children("Install CLI"),
-                  menu.item({ element: h.div.class("cursor-default rounded-sm px-2 py-1.5 text-sm data-highlighted:bg-muted"), value: "mcp" })
-                    .children("Connect MCP"),
+                  menu.item({ element: h.div.class("flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm data-highlighted:bg-muted"), value: "cli" })
+                    .children(TerminalIcon(h).class("size-4"), "Install CLI"),
+                  menu.item({ element: h.div.class("flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm data-highlighted:bg-muted"), value: "mcp" })
+                    .children(PlugIcon(h).class("size-4"), "Connect MCP"),
                   menu.separator(h.div.class("my-1 h-px bg-border")),
                   menu.item({ element: h.div.class("cursor-default rounded-sm px-2 py-1.5 text-sm data-highlighted:bg-muted"), value: "logout" })
                     .children("Log out"),
@@ -165,10 +181,10 @@ const RootLayoutBase = Html.component({
               h.a.attr("href", AppRoute.Apps.href()).class("flex items-center").children(LogoLockup(h)),
             ),
             h.nav.class("hidden items-center gap-1 sm:flex").attr("aria-label", "Main").children(
-              navLink(h, AppRoute.Apps.href(), "Apps", route._tag === "Apps" || route._tag === "App"),
-              navLink(h, AppRoute.Scaffold.href(), "Provision", route._tag === "Scaffold"),
-              navLink(h, AppRoute.Connections.href(), "Connections", route._tag === "Connections"),
-              h.props.session.isSuperadmin && navLink(h, AppRoute.Admin.href(), "Admin", route._tag === "Admin"),
+              navLink(h, AppRoute.Apps.href(), "Apps", LayoutGridIcon, route._tag === "Apps" || route._tag === "App"),
+              navLink(h, AppRoute.Scaffold.href(), "Provision", PlusIcon, route._tag === "Scaffold"),
+              navLink(h, AppRoute.Connections.href(), "Connections", LinkIcon, route._tag === "Connections"),
+              h.props.session.isSuperadmin && navLink(h, AppRoute.Admin.href(), "Admin", ShieldIcon, route._tag === "Admin"),
             ),
             ShellHeaderActions(h).children(
               Button(h, {
@@ -177,16 +193,16 @@ const RootLayoutBase = Html.component({
               }).attrs({
                 "aria-label": model.theme === "dark" ? "Switch to light mode" : "Switch to dark mode",
                 title: model.theme === "dark" ? "Switch to light mode" : "Switch to dark mode",
-              }).children(model.theme === "dark" ? "☀" : "☾"),
+              }).children(model.theme === "dark" ? SunIcon(h).class("size-4") : MoonIcon(h).class("size-4")),
               !h.props.session.authOn && h.div.class("flex items-center gap-2").children(
                 Button(h, {
                   type: "button", variant: "ghost", size: "sm",
                   onPress: RootMessage.OpenedSetup({ dialog: "cli" }),
-                }).children("Install CLI"),
+                }).children(TerminalIcon(h).attr("data-icon", "inline-start"), "Install CLI"),
                 Button(h, {
                   type: "button", variant: "ghost", size: "sm",
                   onPress: RootMessage.OpenedSetup({ dialog: "mcp" }),
-                }).children("Connect MCP"),
+                }).children(PlugIcon(h).attr("data-icon", "inline-start"), "Connect MCP"),
                 Badge(h, { variant: "secondary" }).children("auth off"),
               ),
               accountMenu,
@@ -212,7 +228,8 @@ const RootLayoutBase = Html.component({
                       toastProvider.description({ element: h.p.class("mt-1 text-muted-foreground"), toast })
                         .children(toast.description),
                   ),
-                  toastProvider.close({ element: h.button.attr("aria-label", "Dismiss"), toast }).children("×"),
+                  toastProvider.close({ element: h.button.class("inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground").attr("aria-label", "Dismiss"), toast })
+                    .children(XIcon(h).class("size-3.5")),
                 ),
               )
             ),

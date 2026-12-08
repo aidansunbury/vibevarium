@@ -1,7 +1,9 @@
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { Button, Dialog, ToastProvider } from "effect/ui/kit";
+import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Effect, Schema } from "effect";
+import { Button } from "@vibevarium/ui/components/button";
+import { CheckIcon, CopyIcon, type Icon, PlugIcon, TerminalIcon, XIcon } from "@vibevarium/ui/lib/icons";
 import { API_ORIGIN } from "../api";
 
 const CLI_INSTALL_CMD = "curl -fsSL https://github.com/aidansunbury/vibevarium/releases/latest/download/install.sh | sh";
@@ -68,10 +70,14 @@ const CopyBlock = Html.component({
       h.div.class("relative rounded-md border bg-muted/50 p-3 pr-10 font-mono text-xs leading-relaxed").children(
         h.pre.class("overflow-x-auto whitespace-pre-wrap break-all").children(h.props.code),
         Button(h, {
-          element: h.button.class("absolute top-2 right-2"),
-          props: { type: "button" },
+          type: "button",
+          variant: "ghost",
+          size: "icon-xs",
+          className: "absolute top-2 right-2",
           onPress: CopyMessage.ClickedCopy(),
-        }).attr("aria-label", "Copy snippet").children(model.copied ? "✓" : "⧉"),
+        }).attr("aria-label", "Copy snippet").children(
+          model.copied ? CheckIcon(h).class("size-3.5") : CopyIcon(h).class("size-3.5"),
+        ),
       ),
     ),
 });
@@ -88,6 +94,7 @@ const dialogEvents = {
 const setupDialog = (
   name: string,
   title: string,
+  titleIcon: Icon,
   description: string,
   blocks: ReadonlyArray<{ readonly label: string; readonly code: string }>,
   footnote: string,
@@ -114,10 +121,13 @@ const setupDialog = (
                   "relative grid w-full max-w-lg gap-4 rounded-lg border bg-popover p-6 text-popover-foreground shadow-lg",
                 ),
               ).children(
-                dialog.close(h.button.class("absolute top-4 right-4 rounded-sm opacity-70 hover:opacity-100"))
-                  .attr("aria-label", "Close").children("×"),
+                dialog.close(h.button.class("absolute top-4 right-4 inline-flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-70 transition-colors hover:bg-muted hover:text-foreground hover:opacity-100"))
+                  .attr("aria-label", "Close").children(XIcon(h).class("size-4")),
                 h.div.class("flex flex-col gap-1.5 text-center sm:text-left").children(
-                  dialog.title(h.h2.class("text-lg leading-none font-semibold")).children(title),
+                  dialog.title(h.h2.class("flex items-center gap-2 text-lg leading-none font-semibold")).children(
+                    titleIcon(h).class("size-4 text-muted-foreground"),
+                    title,
+                  ),
                   dialog.description(h.p.class("text-sm text-muted-foreground")).children(description),
                 ),
                 h.div.class("flex flex-col gap-4").children(
@@ -133,6 +143,7 @@ const setupDialog = (
 export const CliInstallDialog = setupDialog(
   "CliInstallDialog",
   "Install the CLI",
+  TerminalIcon,
   "Download and install the vibevarium binary for macOS or Linux, then sign in with your platform account.",
   [
     { label: "1. Download and install", code: CLI_INSTALL_CMD },
@@ -144,6 +155,7 @@ export const CliInstallDialog = setupDialog(
 export const McpConnectDialog = setupDialog(
   "McpConnectDialog",
   "Connect to MCP",
+  PlugIcon,
   "Connect your AI client to the platform meta-MCP gateway to access every app's tools through one endpoint.",
   [
     { label: "MCP endpoint URL", code: getMcpUrl() },
