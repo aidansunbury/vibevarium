@@ -27,7 +27,7 @@
 One command (or one click) scaffolds a new app into the world: GitHub repo,
 Cloudflare Worker + D1 deploy, custom domain, registered OIDC client, and
 automatic discovery by the platform. Apps are grown from a single template —
-React SPA + typed Effect backend — so the contract never varies, only the
+Effect UI SPA + typed Effect backend — so the contract never varies, only the
 starting shape.
 
 - **Control plane** (`platform.$TERRARIUM_DOMAIN`) — provision, inspect, and

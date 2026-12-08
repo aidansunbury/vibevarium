@@ -86,6 +86,6 @@ export const materializeCloudflareTemplate = async (
   // Worker's assets.directory serves it and there's no web build on the box.
   // Override it so web/dist (and the built worker dist, rebuilt at deploy) is
   // not ignored in the app repo.
-  files["web/.gitignore"] = "node_modules/\n*.tsbuildinfo\nsrc/routeTree.gen.ts\n";
+  files["web/.gitignore"] = "node_modules/\n*.tsbuildinfo\n";
   return files;
 };

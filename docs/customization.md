@@ -194,7 +194,7 @@ so humans and agents share one interface. Rename the binary with
 
 ## Templates
 
-Every app grows from `packages/template-cloudflare/`: a React SPA + typed
+Every app grows from `packages/template-cloudflare/`: an Effect UI SPA + typed
 Effect backend on Cloudflare Worker + D1. Templates vary the **starting
 shape**, never the contract — a domain package, an Api declaration, auth
 middleware, a deploy stack. Options are feature flags inside a template, not

@@ -2,8 +2,8 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "allowImportingTsExtensions": true,
-    "types": ["node"],
+    "types": ["node", "vite/client", "effect/ui/html/HtmlServerViteDocument"],
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["src", "alchemy.run.ts"]
+  "include": ["src", "alchemy.run.ts", "vite.config.ts"]
 }

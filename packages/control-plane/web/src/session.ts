@@ -1,31 +1,33 @@
 /**
- * The auth gate, used by the root route's `beforeLoad`. Resolves the session
- * actor from `GET /auth/me` (cookie-first). Unlike the app template (which
- * hard-bounces on any 401), the control plane shows a sign-in card when auth
- * is on but there's no session — matching its existing UX — while auth-off
- * dev mode (`{ auth: "off" }`) renders straight through.
+ * Cookie-first session bootstrap. Run this Effect before BrowserHost.mount;
+ * the root App receives its result as the `session` prop.
  */
-import { api, isUnauthenticated } from "./api";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { ControlPlaneApi, Me } from "./api";
 
-export interface Session {
-  readonly authOn: boolean;
-  readonly actor: { readonly sub: string; readonly name?: string } | null;
-  readonly isSuperadmin: boolean;
-}
+export const Session = Schema.Struct({
+  authOn: Schema.Boolean,
+  actor: Schema.NullOr(Schema.Struct({ sub: Schema.String, name: Schema.optional(Schema.String) })),
+  isSuperadmin: Schema.Boolean,
+});
 
-export const loadSession = async (): Promise<Session> => {
-  try {
-    const me = await api.me();
-    const authOn = me.auth === "on";
-    return {
-      authOn,
-      actor: me.actor,
-      isSuperadmin: authOn ? Boolean(me.isSuperadmin) : true,
-    };
-  } catch (error) {
-    if (isUnauthenticated(error)) {
-      return { authOn: true, actor: null, isSuperadmin: false };
-    }
-    throw error;
-  }
+/** Keep this TypeScript shape for the root App's `{ route, session }` props. */
+export type Session = typeof Session.Type;
+
+const anonymous: Session = { authOn: true, actor: null, isSuperadmin: false };
+
+const sessionFromMe = (me: typeof Me.Type): Session => {
+  const authOn = me.auth === "on";
+  return {
+    authOn,
+    actor: me.actor,
+    isSuperadmin: authOn ? Boolean(me.isSuperadmin) : true,
+  };
 };
+
+/** A 401 is an anonymous session, not a bootstrap failure or a view-render redirect. */
+export const loadSessionEffect = Effect.flatMap(ControlPlaneApi, (api) => api.me).pipe(
+  Effect.map(sessionFromMe),
+  Effect.catchTag("UnauthenticatedError", () => Effect.succeed(anonymous)),
+);

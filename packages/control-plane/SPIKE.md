@@ -1,7 +1,7 @@
 # Meta-MCP gateway spike
 
 > See [SCAFFOLD-SPIKE.md](./SCAFFOLD-SPIKE.md) for generated apps, optional template OIDC auth, authenticated discovery, and the end-to-end authenticated gateway proof.
-> See [GUI-SPIKE.md](./GUI-SPIKE.md) for the React control-plane GUI and local dev orchestrator, and [PROXY-SPIKE.md](./PROXY-SPIKE.md) for the integration proxy (grants, env-var secrets, audit).
+> See [GUI-SPIKE.md](./GUI-SPIKE.md) for the Effect UI control-plane GUI and local dev orchestrator, and [PROXY-SPIKE.md](./PROXY-SPIKE.md) for the integration proxy (grants, env-var secrets, audit).
 
 ## Verdict
 

@@ -25,31 +25,43 @@ import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
+import * as Context from "effect/Context";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-/** The request was rejected as unauthenticated; the router bounces to /auth/login. */
-export class UnauthenticatedError extends Error {
-  readonly _tag = "UnauthenticatedError";
-}
+/** The request was rejected as unauthenticated; the auth boundary bounces to /auth/login. */
+export class UnauthenticatedError extends Schema.TaggedError<UnauthenticatedError>()(
+  "UnauthenticatedError",
+  { message: Schema.String },
+) {}
 
 export const isUnauthenticated = (error: unknown): error is UnauthenticatedError =>
   error instanceof UnauthenticatedError ||
   (typeof error === "object" && error !== null && (error as { _tag?: string })._tag === "UnauthenticatedError");
 
-/** An HTTP failure with the original status and any JSON error body. */
-export class ApiError extends Error {
-  readonly _tag = "ApiError";
-  constructor(
-    readonly status: number,
-    readonly body: unknown,
-  ) {
-    super(
-      typeof body === "object" && body !== null
-        ? serverErrorMessage(body) ?? `HTTP ${status}`
-        : `HTTP ${status}`,
-    );
+/** An HTTP failure with the original status and a JSON-safe error body. */
+export class ApiError extends Schema.TaggedError<ApiError>()("ApiError", {
+  status: Schema.Number,
+  body: Schema.Unknown,
+  message: Schema.String,
+}) {}
+
+/** A transport, response-decoding, or request-encoding failure. */
+export class ApiClientError extends Schema.TaggedError<ApiClientError>()("ApiClientError", {
+  message: Schema.String,
+}) {}
+
+export type ControlPlaneError = UnauthenticatedError | ApiError | ApiClientError;
+export const ControlPlaneError = Schema.Union([UnauthenticatedError, ApiError, ApiClientError]);
+
+const safeErrorBody = (body: unknown): unknown => {
+  try {
+    const encoded: unknown = JSON.parse(JSON.stringify(body ?? null));
+    return encoded;
+  } catch {
+    return null;
   }
-}
+};
 
 const serverErrorMessage = (body: object): string | undefined => {
   if ("error_description" in body && typeof body.error_description === "string") {
@@ -58,9 +70,21 @@ const serverErrorMessage = (body: object): string | undefined => {
   if ("error" in body && typeof body.error === "string") return body.error;
 };
 
+const apiError = (status: number, body: unknown): ApiError =>
+  new ApiError({
+    status,
+    body: safeErrorBody(body),
+    message: typeof body === "object" && body !== null
+      ? serverErrorMessage(body) ?? `HTTP ${status}`
+      : `HTTP ${status}`,
+  });
+
 export const errorMessage = (error: unknown): string => {
   if (error instanceof Error) return error.message;
-  if (typeof error === "object" && error !== null) return serverErrorMessage(error) ?? String(error);
+  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  if (typeof error === "object" && error !== null) return serverErrorMessage(error) ?? JSON.stringify(error);
   return String(error);
 };
 
@@ -384,6 +408,73 @@ export const DeleteAppResult = Schema.Struct({
 });
 export type DeleteAppResult = typeof DeleteAppResult.Type;
 
+export const Me = Schema.Struct({
+  actor: Schema.NullOr(Actor),
+  auth: Schema.Literals(["on", "off"]),
+  isSuperadmin: Schema.optional(Schema.Boolean),
+});
+export type Me = typeof Me.Type;
+
+export const AppsResponse = Schema.Struct({ apps: Schema.Array(AppRow) });
+export const DirectoryResponse = Schema.Struct({
+  apps: Schema.Array(AppRow),
+  tools: Schema.Array(DirectoryTool),
+});
+export const PreviewsResponse = Schema.Struct({ previews: Schema.Array(PreviewRow) });
+export const HistoryResponse = Schema.Struct({ history: Schema.Array(ProvisionStatus) });
+export const PlatformUsersResponse = Schema.Struct({ users: Schema.Array(PlatformUser) });
+export const IntegrationsResponse = Schema.Struct({ integrations: Schema.Array(IntegrationView) });
+export const IntegrationGrantsResponse = Schema.Struct({ grants: Schema.Array(GrantPair) });
+export const IntegrationAuditResponse = Schema.Struct({ audit: Schema.Array(AuditRow) });
+export const ProvidersResponse = Schema.Struct({ providers: Schema.Array(ProviderView) });
+export const ConnectionsResponse = Schema.Struct({ connections: Schema.Array(ConnectionView) });
+export const GrantsResponse = Schema.Struct({ grants: Schema.Array(GrantView) });
+export const EventSourcesResponse = Schema.Struct({ sources: Schema.Array(EventSourceView) });
+export const EventSubscriptionsResponse = Schema.Struct({ subscriptions: Schema.Array(EventSubscriptionView) });
+export const EventDeliveriesResponse = Schema.Struct({ deliveries: Schema.Array(EventDeliveryView) });
+export const SecretsResponse = Schema.Struct({ secrets: Schema.Array(SecretMeta), app: Schema.String });
+
+export const AppUser = Schema.Struct({
+  sub: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  email: Schema.NullOr(Schema.String),
+});
+export type AppUser = typeof AppUser.Type;
+export const UserSearchResponse = Schema.Struct({ users: Schema.Array(AppUser) });
+export const SyncAppAccessResponse = Schema.Struct({ app: Schema.String, queued: Schema.Boolean });
+export const JobStarted = Schema.Struct({ jobId: Schema.String });
+export type JobStarted = typeof JobStarted.Type;
+
+export type Visibility = "internal" | "restricted";
+export type AclRole = "admin" | "member";
+export interface AppSettingsPatch {
+  readonly autoPreviewDeploys?: boolean | undefined;
+  readonly autoPushDeploys?: boolean | undefined;
+}
+export interface AccountsPatch {
+  readonly githubUsername?: string | null | undefined;
+  readonly cloudflareEmail?: string | null | undefined;
+}
+export interface EventSubscriptionsFilter {
+  readonly app?: string | undefined;
+  readonly source?: string | undefined;
+}
+export interface EventDeliveriesFilter {
+  readonly subscriptionId?: string | undefined;
+  readonly status?: string | undefined;
+}
+export interface EventSubscriptionInput {
+  readonly app: string;
+  readonly source: string;
+  readonly eventTypes?: ReadonlyArray<string> | undefined;
+  readonly scopes?: ReadonlyArray<string> | undefined;
+}
+export interface SecretInput {
+  readonly reference: string;
+  readonly value: Redacted.Redacted<string>;
+  readonly app: string;
+}
+
 // --- the typed HttpApi surface -------------------------------------------------
 
 const OpsApi = HttpApi.make("ControlPlane")
@@ -595,7 +686,7 @@ const OpsApi = HttpApi.make("ControlPlane")
       .add(HttpApiEndpoint.put("putSecret", "/secrets", {
         payload: Schema.Struct({
           reference: Schema.String,
-          value: Schema.String,
+          value: Schema.RedactedFromValue(Schema.String),
           app: Schema.String,
         }),
         success: Schema.Unknown,
@@ -620,136 +711,143 @@ const OpsApi = HttpApi.make("ControlPlane")
  */
 export const API_ORIGIN: string = (import.meta.env?.VITE_API_ORIGIN as string | undefined) ?? "";
 
-const transport = FetchHttpClient.layer.pipe(
+export const transport = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { credentials: "include" })),
 );
 
-const clientPromise = Effect.runPromise(
-  Effect.gen(function*() {
-    const client = yield* HttpClient.HttpClient;
-    // Handle HTTP failures before endpoint decoding. Routers and upstream
-    // proxies can return errors that aren't part of an endpoint's contract.
-    const httpClient = HttpClient.transformResponse(client, (effect) =>
-      Effect.flatMap(effect, (response) =>
-        Effect.gen(function*() {
-          if (response.status >= 200 && response.status < 300) return response;
-          if (response.status === 401) {
-            return yield* Effect.fail(new UnauthenticatedError("the session is missing or expired"));
-          }
-          const body = yield* response.json.pipe(Effect.orElseSucceed(() => undefined));
-          return yield* Effect.fail(new ApiError(response.status, body));
-        }),
-      ),
-    );
-    return yield* HttpApiClient.makeWith(OpsApi, {
-      httpClient,
-      baseUrl: API_ORIGIN === "" ? undefined : API_ORIGIN,
-    });
-  }).pipe(Effect.provide(transport)),
-);
+const client = Effect.gen(function*() {
+  const fetchClient = yield* HttpClient.HttpClient;
+  // Handle HTTP failures before endpoint decoding. Routers and upstream
+  // proxies can return errors that aren't part of an endpoint's contract.
+  const httpClient = HttpClient.transformResponse(fetchClient, (effect) =>
+    Effect.flatMap(effect, (response) =>
+      Effect.gen(function*() {
+        if (response.status >= 200 && response.status < 300) return response;
+        if (response.status === 401) {
+          return yield* new UnauthenticatedError({ message: "the session is missing or expired" });
+        }
+        const body = yield* response.json.pipe(Effect.orElseSucceed(() => undefined));
+        return yield* apiError(response.status, body);
+      }),
+    ),
+  );
+  return yield* HttpApiClient.makeWith(OpsApi, {
+    httpClient,
+    baseUrl: API_ORIGIN === "" ? undefined : API_ORIGIN,
+  });
+});
 
-const run = <A>(effect: Effect.Effect<A, unknown>): Promise<A> => Effect.runPromise(effect);
+const clientError = (cause: unknown): ApiClientError =>
+  new ApiClientError({ message: errorMessage(cause) });
 
-export const api = {
-  me: () => clientPromise.then((client) => run(client.me())),
-  apps: () => clientPromise.then((client) => run(client.apps())),
-  directory: () => clientPromise.then((client) => run(client.directory())),
-  discover: () => clientPromise.then((client) => run(client.discover())),
-  deleteApp: (name: string, options?: { readonly deleteRepo?: boolean }) =>
-    clientPromise.then((client) =>
-      run(client.deleteApp({
+/** Cookie-authenticated, schema-validated control-plane operations. */
+export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
+  readonly me: Effect.Effect<typeof Me.Type, ControlPlaneError>;
+  readonly apps: Effect.Effect<typeof AppsResponse.Type, ControlPlaneError>;
+  readonly directory: Effect.Effect<typeof DirectoryResponse.Type, ControlPlaneError>;
+  readonly discover: Effect.Effect<unknown, ControlPlaneError>;
+  readonly deleteApp: (name: string, options?: { readonly deleteRepo?: boolean | undefined }) => Effect.Effect<DeleteAppResult, ControlPlaneError>;
+  readonly scaffold: (name: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly provisioningOptions: Effect.Effect<ProvisioningOptions, ControlPlaneError>;
+  readonly provision: (spec: ProvisionSpec) => Effect.Effect<{ readonly jobId: string }, ControlPlaneError>;
+  readonly provisionRequirements: (name: string) => Effect.Effect<ProvisionRequirements, ControlPlaneError>;
+  readonly provisionStatus: (jobId: string) => Effect.Effect<ProvisionStatus, ControlPlaneError>;
+  readonly createPreview: (name: string, pr: string) => Effect.Effect<{ readonly jobId: string }, ControlPlaneError>;
+  readonly previews: Effect.Effect<typeof PreviewsResponse.Type, ControlPlaneError>;
+  readonly appSettings: (name: string) => Effect.Effect<AppSettingsResponse, ControlPlaneError>;
+  readonly updateAppSettings: (name: string, patch: AppSettingsPatch) => Effect.Effect<AppSettingsResponse, ControlPlaneError>;
+  readonly appHistory: (name: string) => Effect.Effect<typeof HistoryResponse.Type, ControlPlaneError>;
+  readonly appAcl: (name: string) => Effect.Effect<AppAcl, ControlPlaneError>;
+  readonly setVisibility: (name: string, visibility: Visibility) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly addAclMember: (name: string, sub: string, role: AclRole) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly removeAclMember: (name: string, sub: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly syncAppAccess: (name: string) => Effect.Effect<typeof SyncAppAccessResponse.Type, ControlPlaneError>;
+  readonly searchAppUsers: (name: string, q: string) => Effect.Effect<typeof UserSearchResponse.Type, ControlPlaneError>;
+  readonly myAccounts: Effect.Effect<UserAccounts, ControlPlaneError>;
+  readonly updateMyAccounts: (patch: AccountsPatch) => Effect.Effect<UserAccounts, ControlPlaneError>;
+  readonly platformUsers: Effect.Effect<typeof PlatformUsersResponse.Type, ControlPlaneError>;
+  readonly updateUserAccounts: (sub: string, patch: AccountsPatch) => Effect.Effect<UserAccounts, ControlPlaneError>;
+  readonly grantSuperadmin: (sub: string) => Effect.Effect<{ readonly granted: string }, ControlPlaneError>;
+  readonly integrations: Effect.Effect<typeof IntegrationsResponse.Type, ControlPlaneError>;
+  readonly integrationGrants: Effect.Effect<typeof IntegrationGrantsResponse.Type, ControlPlaneError>;
+  readonly grantIntegration: (integration: string, app: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly revokeIntegration: (integration: string, app: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly integrationAudit: (integration: string) => Effect.Effect<typeof IntegrationAuditResponse.Type, ControlPlaneError>;
+  readonly providers: Effect.Effect<typeof ProvidersResponse.Type, ControlPlaneError>;
+  readonly connections: Effect.Effect<typeof ConnectionsResponse.Type, ControlPlaneError>;
+  readonly startConnection: (provider: string) => Effect.Effect<{ readonly authorization_url: string }, ControlPlaneError>;
+  readonly revokeConnection: (connectionId: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly grants: Effect.Effect<typeof GrantsResponse.Type, ControlPlaneError>;
+  readonly revokeGrant: (grantId: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly eventSources: Effect.Effect<typeof EventSourcesResponse.Type, ControlPlaneError>;
+  readonly eventSubscriptions: (options?: EventSubscriptionsFilter) => Effect.Effect<typeof EventSubscriptionsResponse.Type, ControlPlaneError>;
+  readonly subscribeEvent: (input: EventSubscriptionInput) => Effect.Effect<EventSubscriptionView, ControlPlaneError>;
+  readonly unsubscribeEvent: (id: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly eventDeliveries: (options?: EventDeliveriesFilter) => Effect.Effect<typeof EventDeliveriesResponse.Type, ControlPlaneError>;
+  readonly secrets: (app: string) => Effect.Effect<typeof SecretsResponse.Type, ControlPlaneError>;
+  readonly putSecret: (input: SecretInput) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly deleteSecret: (reference: string, app: string) => Effect.Effect<unknown, ControlPlaneError>;
+}>()("@vibevarium/control-plane-web/ControlPlaneApi") {
+  static readonly layer = Layer.effect(this, Effect.map(client, (client) => {
+    const call = <A>(effect: Effect.Effect<A, unknown>): Effect.Effect<A, ControlPlaneError> =>
+      effect.pipe(Effect.catch((cause) => {
+        if (isUnauthenticated(cause) || cause instanceof ApiError || cause instanceof ApiClientError) {
+          return Effect.fail(cause);
+        }
+        return Effect.fail(clientError(cause));
+      }));
+    return this.of({
+      me: call(client.me()),
+      apps: call(client.apps()),
+      directory: call(client.directory()),
+      discover: call(client.discover()),
+      deleteApp: (name, options) => call(client.deleteApp({
         params: { name },
         query: options?.deleteRepo === true ? { deleteRepo: "true" } : {},
-      }))
-    ),
-  scaffold: (name: string) => clientPromise.then((client) => run(client.scaffold({ payload: { name } }))),
-
-  provisioningOptions: () => clientPromise.then((client) => run(client.provisioningOptions())),
-  provision: (spec: ProvisionSpec) => clientPromise.then((client) => run(client.provision({ payload: spec }))),
-  provisionRequirements: (name: string) =>
-    clientPromise.then((client) => run(client.provisionRequirements({ params: { name } }))),
-  provisionStatus: (jobId: string) =>
-    clientPromise.then((client) => run(client.provisionStatus({ params: { jobId } }))),
-  createPreview: (name: string, pr: string) =>
-    clientPromise.then((client) => run(client.createPreview({ params: { name }, payload: { pr } }))),
-  previews: () => clientPromise.then((client) => run(client.previews())),
-  appSettings: (name: string) => clientPromise.then((client) => run(client.appSettings({ params: { name } }))),
-  updateAppSettings: (
-    name: string,
-    patch: { readonly autoPreviewDeploys?: boolean; readonly autoPushDeploys?: boolean },
-  ) => clientPromise.then((client) => run(client.updateAppSettings({ params: { name }, payload: patch }))),
-  appHistory: (name: string) => clientPromise.then((client) => run(client.appHistory({ params: { name } }))),
-
-  appAcl: (name: string) => clientPromise.then((client) => run(client.appAcl({ params: { name } }))),
-  setVisibility: (name: string, visibility: "internal" | "restricted") =>
-    clientPromise.then((client) => run(client.setVisibility({ params: { name }, payload: { visibility } }))),
-  addAclMember: (name: string, sub: string, role: "admin" | "member") =>
-    clientPromise.then((client) => run(client.addAclMember({ params: { name }, payload: { sub, role } }))),
-  removeAclMember: (name: string, sub: string) =>
-    clientPromise.then((client) => run(client.removeAclMember({ params: { name, sub } }))),
-  syncAppAccess: (name: string) =>
-    clientPromise.then((client) => run(client.syncAppAccess({ params: { name } }))),
-  myAccounts: () => clientPromise.then((client) => run(client.myAccounts())),
-  updateMyAccounts: (payload: { githubUsername?: string | null; cloudflareEmail?: string | null }) =>
-    clientPromise.then((client) => run(client.updateMyAccounts({ payload }))),
-  searchAppUsers: (name: string, q: string) =>
-    clientPromise.then((client) => run(client.searchAppUsers({ params: { name }, query: { q } }))),
-  platformUsers: () => clientPromise.then((client) => run(client.platformUsers())),
-  updateUserAccounts: (sub: string, payload: { githubUsername?: string | null; cloudflareEmail?: string | null }) =>
-    clientPromise.then((client) => run(client.updateUserAccounts({ params: { sub }, payload }))),
-  grantSuperadmin: (sub: string) =>
-    clientPromise.then((client) => run(client.grantSuperadmin({ payload: { sub } }))),
-
-  integrations: () => clientPromise.then((client) => run(client.integrations())),
-  integrationGrants: () => clientPromise.then((client) => run(client.integrationGrants())),
-  grantIntegration: (integration: string, app: string) =>
-    clientPromise.then((client) => run(client.grantIntegration({ params: { integration }, payload: { app } }))),
-  revokeIntegration: (integration: string, app: string) =>
-    clientPromise.then((client) => run(client.revokeIntegration({ params: { integration, app } }))),
-  integrationAudit: (integration: string) =>
-    clientPromise.then((client) => run(client.integrationAudit({ params: { integration } }))),
-
-  providers: () => clientPromise.then((client) => run(client.providers())),
-  connections: () => clientPromise.then((client) => run(client.connections())),
-  startConnection: (provider: string) =>
-    clientPromise.then((client) => run(client.startConnection({ payload: { provider } }))),
-  revokeConnection: (connectionId: string) =>
-    clientPromise.then((client) => run(client.revokeConnection({ payload: { connectionId } }))),
-  grants: () => clientPromise.then((client) => run(client.grants())),
-  revokeGrant: (grantId: string) =>
-    clientPromise.then((client) => run(client.revokeGrant({ payload: { grantId } }))),
-
-  eventSources: () => clientPromise.then((client) => run(client.eventSources())),
-  eventSubscriptions: (opts: { app?: string; source?: string } = {}) =>
-    clientPromise.then((client) =>
-      run(client.eventSubscriptions({
-        query: {
-          ...(opts.app === undefined ? {} : { app: opts.app }),
-          ...(opts.source === undefined ? {} : { source: opts.source }),
-        },
-      }))
-    ),
-  subscribeEvent: (input: { app: string; source: string; eventTypes?: Array<string>; scopes?: Array<string> }) =>
-    clientPromise.then((client) => run(client.subscribeEvent({ payload: input }))),
-  unsubscribeEvent: (id: string) =>
-    clientPromise.then((client) => run(client.unsubscribeEvent({ params: { id } }))),
-  eventDeliveries: (opts: { subscriptionId?: string; status?: string } = {}) =>
-    clientPromise.then((client) =>
-      run(client.eventDeliveries({
-        query: {
-          ...(opts.subscriptionId === undefined ? {} : { subscriptionId: opts.subscriptionId }),
-          ...(opts.status === undefined ? {} : { status: opts.status }),
-        },
-      }))
-    ),
-
-  secrets: (app: string) =>
-    clientPromise.then((client) => run(client.secrets({ query: { app } }))),
-  putSecret: (input: { reference: string; value: string; app: string }) =>
-    clientPromise.then((client) => run(client.putSecret({ payload: input }))),
-  deleteSecret: (reference: string, app: string) =>
-    clientPromise.then((client) => run(client.deleteSecret({ payload: { reference, app } }))),
-};
+      })),
+      scaffold: (name) => call(client.scaffold({ payload: { name } })),
+      provisioningOptions: call(client.provisioningOptions()),
+      provision: (spec) => call(client.provision({ payload: spec })),
+      provisionRequirements: (name) => call(client.provisionRequirements({ params: { name } })),
+      provisionStatus: (jobId) => call(client.provisionStatus({ params: { jobId } })),
+      createPreview: (name, pr) => call(client.createPreview({ params: { name }, payload: { pr } })),
+      previews: call(client.previews()),
+      appSettings: (name) => call(client.appSettings({ params: { name } })),
+      updateAppSettings: (name, patch) => call(client.updateAppSettings({ params: { name }, payload: patch })),
+      appHistory: (name) => call(client.appHistory({ params: { name } })),
+      appAcl: (name) => call(client.appAcl({ params: { name } })),
+      setVisibility: (name, visibility) => call(client.setVisibility({ params: { name }, payload: { visibility } })),
+      addAclMember: (name, sub, role) => call(client.addAclMember({ params: { name }, payload: { sub, role } })),
+      removeAclMember: (name, sub) => call(client.removeAclMember({ params: { name, sub } })),
+      syncAppAccess: (name) => call(client.syncAppAccess({ params: { name } })),
+      searchAppUsers: (name, q) => call(client.searchAppUsers({ params: { name }, query: { q } })),
+      myAccounts: call(client.myAccounts()),
+      updateMyAccounts: (patch) => call(client.updateMyAccounts({ payload: patch })),
+      platformUsers: call(client.platformUsers()),
+      updateUserAccounts: (sub, patch) => call(client.updateUserAccounts({ params: { sub }, payload: patch })),
+      grantSuperadmin: (sub) => call(client.grantSuperadmin({ payload: { sub } })),
+      integrations: call(client.integrations()),
+      integrationGrants: call(client.integrationGrants()),
+      grantIntegration: (integration, app) => call(client.grantIntegration({ params: { integration }, payload: { app } })),
+      revokeIntegration: (integration, app) => call(client.revokeIntegration({ params: { integration, app } })),
+      integrationAudit: (integration) => call(client.integrationAudit({ params: { integration } })),
+      providers: call(client.providers()),
+      connections: call(client.connections()),
+      startConnection: (provider) => call(client.startConnection({ payload: { provider } })),
+      revokeConnection: (connectionId) => call(client.revokeConnection({ payload: { connectionId } })),
+      grants: call(client.grants()),
+      revokeGrant: (grantId) => call(client.revokeGrant({ payload: { grantId } })),
+      eventSources: call(client.eventSources()),
+      eventSubscriptions: (options = {}) => call(client.eventSubscriptions({ query: options })),
+      subscribeEvent: (input) => call(client.subscribeEvent({ payload: input })),
+      unsubscribeEvent: (id) => call(client.unsubscribeEvent({ params: { id } })),
+      eventDeliveries: (options = {}) => call(client.eventDeliveries({ query: options })),
+      secrets: (app) => call(client.secrets({ query: { app } })),
+      putSecret: (input) => call(client.putSecret({ payload: input })),
+      deleteSecret: (reference, app) => call(client.deleteSecret({ payload: { reference, app } })),
+    });
+  }));
+}
 
 /** Start the login: full-page redirect to the API's /auth/login (which 302s to the issuer). */
 export const login = () => {
@@ -760,3 +858,12 @@ export const logout = async () => {
   await fetch(`${API_ORIGIN}/auth/logout`, { method: "POST", credentials: "include", redirect: "manual" });
   globalThis.location.assign("/");
 };
+
+/** The browser's auth boundary. Replaced in tests and non-browser hosts. */
+export class ControlPlaneAuthBoundary extends Context.Service<ControlPlaneAuthBoundary, {
+  readonly unauthenticated: (error: UnauthenticatedError) => Effect.Effect<void>;
+}>()("@vibevarium/control-plane-web/ControlPlaneAuthBoundary") {
+  static readonly layer = Layer.succeed(this, {
+    unauthenticated: () => Effect.sync(login),
+  });
+}
