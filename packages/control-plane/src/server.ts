@@ -353,15 +353,15 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       .map((part) => part.trim())
       .filter((part) => part.length > 0),
   }).pipe(Layer.provide(databaseLayer));
-  // Best-effort external access sync: GitHub repo collaborators + Cloudflare
-  // granular Worker IAM (admins only). Gracefully skips whichever provider is
-  // unconfigured in this environment.
-  const accessSyncGitLayer = options.scaffold?.github === undefined
+  // Shared GitHub App provider for access sync and PR preview comments.
+  // Absent (Layer.empty) in local dev when GitHub App credentials are unset.
+  const githubLayer = options.scaffold?.github === undefined
     ? Layer.empty
     : GitHubAppProvider.layer({
         ...options.scaffold.github,
         appsRoot: options.scaffold.appsRoot ?? "/tmp",
       });
+  const dashboardBaseUrl = (options.guiAuth?.guiOrigin ?? options.baseUrl)?.replace(/\/+$/, "");
   const accessSyncLayer = Layer.unwrap(Effect.gen(function*() {
     let cloudflare: { readonly accountId: string; readonly apiToken: string } | undefined = undefined;
     if (options.scaffold?.cloudflare !== undefined) {
@@ -378,7 +378,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   })).pipe(
     Layer.provide(secretsLayer),
     Layer.provide(aclLayer),
-    Layer.provide(accessSyncGitLayer),
+    Layer.provide(githubLayer),
   );
   const deployWorkflowRef = options.githubOidc?.allowedWorkflowRef ?? process.env.GITHUB_DEPLOY_WORKFLOW_REF ?? DEFAULT_ALLOWED_WORKFLOW_REF;
   const deployAudience = (options.githubOidc?.audience || options.baseUrl || "https://api.vibevarium.com").replace(/\/+$/, "");
@@ -443,8 +443,8 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     const provision = yield* provisionHandler;
     const deliverWebhook = yield* deliverWebhookHandler;
     const deployApp = yield* deployAppHandler;
-    const deployPreview = yield* deployPreviewHandler;
-    const teardownPreview = yield* teardownPreviewHandler;
+    const deployPreview = yield* deployPreviewHandler({ dashboardBaseUrl });
+    const teardownPreview = yield* teardownPreviewHandler({ dashboardBaseUrl });
     const syncAppAccess = yield* syncAppAccessHandler;
     return Layer.succeed(
       Handlers,
@@ -462,6 +462,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   })).pipe(
     Layer.provide(scaffoldLayer),
     Layer.provide(accessSyncLayer),
+    Layer.provide(githubLayer),
     Layer.provide(databaseLayer),
     Layer.provide(secretsLayer),
     Layer.provide(connectionsConfigLayer),
@@ -544,9 +545,11 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         },
       casdoor: options.scaffold?.casdoor,
       telemetry: telemetryDeployConfig,
+      dashboardBaseUrl,
     }).pipe(
       Layer.provide(databaseLayer),
       Layer.provide(secretsLayer),
+      Layer.provide(githubLayer),
     ),
     eventsRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
       Layer.provide(eventsLayer),

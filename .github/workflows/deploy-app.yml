@@ -53,6 +53,7 @@ jobs:
           from pathlib import Path
           import subprocess
           import sys
+          import time
           import urllib.error
           import urllib.parse
           import urllib.request
@@ -86,6 +87,26 @@ jobs:
                       return json.load(response)
               except urllib.error.HTTPError as error:
                   sys.exit(f"{path} returned HTTP {error.code}")
+
+          def wait_for_preview_ready(app_url, timeout_s=90, interval_s=2):
+              health_url = app_url.rstrip("/") + "/health"
+              deadline = time.monotonic() + timeout_s
+              while True:
+                  try:
+                      with opener.open(urllib.request.Request(health_url), timeout=10) as response:
+                          if response.status == 200:
+                              print(f"Preview is live at {app_url}", flush=True)
+                              return True
+                  except (urllib.error.URLError, TimeoutError, OSError):
+                      pass
+                  remaining = deadline - time.monotonic()
+                  if remaining <= 0:
+                      print(
+                          f"::warning::Preview health check did not return 200 at {health_url} within {timeout_s}s; completing deploy",
+                          flush=True,
+                      )
+                      return False
+                  time.sleep(min(interval_s, remaining))
 
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
           if os.environ["GITHUB_EVENT_NAME"] == "push":
@@ -135,6 +156,8 @@ jobs:
                       timeout=780,
                       check=True,
                   )
+              if mode == "preview" and begin.get("appUrl"):
+                  wait_for_preview_ready(begin["appUrl"])
               complete["status"] = "succeeded"
           except (OSError, ValueError, subprocess.SubprocessError) as error:
               complete["error"] = f"Alchemy {command} failed ({type(error).__name__}). See GitHub Actions logs."

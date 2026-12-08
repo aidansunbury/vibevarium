@@ -13,7 +13,9 @@ import { Discovery } from "../discovery/index.ts";
 import { SecretsProvider } from "../integrations/secrets.ts";
 import { r2BucketName } from "../scaffold/template.ts";
 import { previewNameForPr } from "../previews/webhook.ts";
+import { notifyPreviewLive, notifyPreviewTornDown } from "../previews/pr-comment.ts";
 import { Registry } from "../registry/index.ts";
+import { GitProvider } from "../scaffold/git-provider.ts";
 import {
   createM2mClient,
   createOidcClient,
@@ -48,6 +50,8 @@ export interface DeployRoutesOptions {
     readonly baseUrl: string;
     readonly signingSecret: string;
   } | undefined;
+  /** Public GUI origin (e.g. `https://platform.vibevarium.com`) used for links in PR preview comments. */
+  readonly dashboardBaseUrl?: string | undefined;
 }
 
 const BeginDeployBody = Schema.Struct({
@@ -90,6 +94,8 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
       const registry = yield* Registry;
       const discovery = yield* Discovery;
       const secrets = yield* SecretsProvider;
+      const git = Option.getOrUndefined(yield* Effect.serviceOption(GitProvider));
+      const dashboardBaseUrl = options.dashboardBaseUrl?.replace(/\/+$/, "");
       const getTokenBroker = deployTokenBroker(options.cloudflare).pipe(Effect.provideService(SecretsProvider, secrets));
       const verifyOidc = makeGitHubOidcVerifier(options.oidc);
 
@@ -448,6 +454,15 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
                 .set({ status: "succeeded", result: { previewName: body.targetName, deleted: true }, updatedAt: now })
                 .where(eq(jobs.id, body.deployId))
             );
+            if (body.prNumber !== undefined) {
+              yield* notifyPreviewTornDown({
+                repo: claims.repoName,
+                prNumber: body.prNumber,
+                previewName: body.targetName,
+                parentApp: claims.repoName,
+                dashboardUrl: dashboardBaseUrl === undefined ? undefined : `${dashboardBaseUrl}/apps/${claims.repoName}`,
+              }, git);
+            }
             return yield* HttpServerResponse.json({ ok: true, status: "succeeded", targetName: body.targetName, deleted: true });
           }
 
@@ -473,6 +488,19 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
               })
               .where(eq(jobs.id, body.deployId))
           );
+
+          if (body.mode === "preview" && body.prNumber !== undefined) {
+            yield* notifyPreviewLive({
+              repo: claims.repoName,
+              prNumber: body.prNumber,
+              previewName: body.targetName,
+              parentApp: claims.repoName,
+              url: appUrl,
+              headSha: claims.sha,
+              dashboardUrl: dashboardBaseUrl === undefined ? undefined : `${dashboardBaseUrl}/apps/${claims.repoName}`,
+              runUrl: claims.runUrl,
+            }, git);
+          }
 
           return yield* HttpServerResponse.json({ ok: true, status: "succeeded", targetName: body.targetName, url: appUrl });
         }).pipe(Effect.catch(handleError)),

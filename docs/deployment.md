@@ -48,7 +48,10 @@ GitHub issues the OIDC JWT automatically through the caller workflow's
 `id-token: write` permission. Enable Actions for the app organization, allow the
 reusable workflow and its setup actions if the organization restricts Actions,
 and grant the provisioning GitHub App **Workflows: write** on the installation
-so it can commit the caller. The control plane verifies GitHub's signature,
+so it can commit the caller. Grant **Pull requests: Read & write** (or
+**Issues: Read & write**) on the same GitHub App so the control plane can post
+and update the sticky preview-URL comment once a PR preview is live (and mark it
+torn down on PR close). The control plane verifies GitHub's signature,
 the audience, the app organization and repository, and the exact reusable
 workflow ref. The default is
 `aidansunbury/vibevarium/.github/workflows/deploy-app.yml@refs/heads/main`.
