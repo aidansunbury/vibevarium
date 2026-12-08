@@ -182,7 +182,7 @@ export const ScaffoldWizardNoDeps = Html.component({
     const statusValue = resultValue(status);
     const name = model.name.trim();
     const nameValid = dnsLabel.test(name);
-    const requirementsValid = requirementsValue?.available === true && !requirements.waiting;
+    const requirementsValid = AsyncResult.isSuccess(requirements) && requirements.value.available && !requirements.waiting;
     const report = optionsValue;
 
     if (h.props.route.search.job !== undefined) {

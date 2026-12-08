@@ -285,7 +285,6 @@ const accessPanel = AppDetailDef.fragment((
   acl: typeof AppAcl.Type,
   isAdmin: boolean,
   model: AppModel & { readonly users: AppUsers },
-  name: string,
 ) =>
   h.div.class("contents").children(
     h.div.class("flex flex-col gap-2").children(
@@ -433,7 +432,6 @@ const accessPanel = AppDetailDef.fragment((
       Button(h, { type: "submit", disabled: model.selectedUser === null || h.isRunning(AddAclMember) })
         .children(h.isRunning(AddAclMember) ? "Adding…" : "Add"),
     ),
-    isAdmin && h.div.class("contents").children(Separator(h), AppSecretsPanel(h, { props: { app: name } })),
   ));
 
 const infrastructure = <M>(h: Html.H<M>, name: string, links: NonNullable<typeof AppAcl.Type["cloudflareLinks"]>) => {
@@ -647,17 +645,18 @@ export const AppDetailPage = AppDetailDef.make({
                 ),
                 Separator(h),
                 AsyncResult.isInitial(h.queries.previews) && h.p.class("text-sm text-muted-foreground").children("Loading previews…"),
-                previews.length === 0 && !AsyncResult.isInitial(h.queries.previews)
+                AsyncResult.isFailure(h.queries.previews) && h.p.class("text-sm text-destructive").children(`⚠ ${errorMessage(Cause.squash(h.queries.previews.cause))}`),
+                AsyncResult.isSuccess(h.queries.previews) && (previews.length === 0
                   ? h.p.class("text-sm text-muted-foreground").children("No previews yet. A preview is a PR-scoped copy of this app — own Worker, D1, hostname, and OIDC client — torn down on PR close.")
-                  : h.ul.class("flex flex-col gap-2").children(previews.map((preview) => previewRow(h, preview, model.tearingDown !== null, model.tearingDown, (preview) => AppDetailMessage.ClickedTeardown({ preview })))),
+                  : h.ul.class("flex flex-col gap-2").children(previews.map((preview) => previewRow(h, preview, model.tearingDown !== null, model.tearingDown, (preview) => AppDetailMessage.ClickedTeardown({ preview }))))),
               ),
               section === "history" && h.div.class("contents").children(
                 app?.previewOf === null && settingRow(h, "Automatic deploys on push", "Automatically redeploy this app whenever commits are pushed to its default branch.", settings?.settings.autoPushDeploys !== false, settings === null || h.isRunning(UpdateAppSettings), AppDetailMessage.ToggledPushes()),
                 AsyncResult.isInitial(h.queries.history) && h.p.class("text-sm text-muted-foreground").children("Loading history…"),
-                AsyncResult.isFailure(h.queries.history) && h.p.class("text-sm text-destructive").children("Could not load deploy history."),
-                history.length === 0 && !AsyncResult.isInitial(h.queries.history)
+                AsyncResult.isFailure(h.queries.history) && h.p.class("text-sm text-destructive").children(`⚠ ${errorMessage(Cause.squash(h.queries.history.cause))}`),
+                AsyncResult.isSuccess(h.queries.history) && (history.length === 0
                   ? h.p.class("text-sm text-muted-foreground").children("No deploy jobs recorded for this app yet.")
-                  : h.ul.class("flex flex-col gap-3").children(history.map((job) => historyRow(h, job))),
+                  : h.ul.class("flex flex-col gap-3").children(history.map((job) => historyRow(h, job)))),
               ),
               section === "access" && AsyncResult.match(h.queries.acl, {
                 onInitial: () => h.p.class("text-sm text-muted-foreground").children("Loading access…"),
@@ -668,7 +667,8 @@ export const AppDetailPage = AppDetailDef.make({
                     h.a.attr("href", AppRoute.App.href({ params: { name: policyApp! }, search: { tab: "access" } })).class("underline").children(policyApp),
                     ".",
                   ),
-                  accessPanel(h, value, value.caller.isAdmin && !inherits && policyApp !== null, { ...model, users }, name),
+                  accessPanel(h, value, value.caller.isAdmin && !inherits && policyApp !== null, { ...model, users }),
+                  value.caller.isAdmin && h.div.class("contents").children(Separator(h), AppSecretsPanel(h, { props: { app: name } })),
                 ),
               }),
               section === "infrastructure" && showInfra && acl?.cloudflareLinks && infrastructure(h, name, acl.cloudflareLinks),
