@@ -347,11 +347,17 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   // ACL (docs/previews-and-acl.md Part 2): the control plane owns the policy.
   // TERRARIUM_SUPERADMINS seeds the env-based superadmin list; the
   // platform_roles table holds runtime grants. Both are checked.
+  // Gateway discovery M2M is included in systemSubs so restricted app Workers
+  // continue allowing scheduled MCP tool discovery.
+  const discoverySystemSubs = options.discoveryM2M === undefined
+    ? []
+    : [options.discoveryM2M.clientId, "admin/vibevarium-discovery"];
   const aclLayer = Acl.layer({
     superadmins: (process.env.TERRARIUM_SUPERADMINS ?? "")
       .split(",")
       .map((part) => part.trim())
       .filter((part) => part.length > 0),
+    systemSubs: discoverySystemSubs,
   }).pipe(Layer.provide(databaseLayer));
   // Shared GitHub App provider for access sync and PR preview comments.
   // Absent (Layer.empty) in local dev when GitHub App credentials are unset.
@@ -383,7 +389,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const deployWorkflowRef = options.githubOidc?.allowedWorkflowRef ?? process.env.GITHUB_DEPLOY_WORKFLOW_REF ?? DEFAULT_ALLOWED_WORKFLOW_REF;
   const deployAudience = (options.githubOidc?.audience || options.baseUrl || "https://api.vibevarium.com").replace(/\/+$/, "");
   const telemetrySigningSecret = options.telemetry?.signingSecret ?? process.env.TELEMETRY_SIGNING_SECRET;
-  const telemetryBaseUrl = (options.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`).replace(/\/+$/, "");
+  const controlPlaneBaseUrl = (options.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`).replace(/\/+$/, "");
   const telemetryProviderLayer: Layer.Layer<TelemetryProvider> =
     options.telemetry?.provider === "memory"
       ? TelemetryProvider.memoryLayer()
@@ -402,9 +408,10 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   });
   const telemetryDeployConfig = telemetrySigningSecret === undefined || telemetrySigningSecret.length === 0
     ? undefined
-    : { baseUrl: telemetryBaseUrl, signingSecret: telemetrySigningSecret };
+    : { baseUrl: controlPlaneBaseUrl, signingSecret: telemetrySigningSecret };
   const scaffoldLayer = Scaffold.layer({
     ...options.scaffold,
+    controlPlaneBaseUrl,
     githubActions: { workflowRef: deployWorkflowRef, audience: deployAudience },
     ...(telemetryDeployConfig === undefined ? {} : { telemetry: telemetryDeployConfig }),
   }).pipe(Layer.provide(Layer.mergeAll(secretsLayer, databaseLayer, accessSyncLayer)));
@@ -544,6 +551,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
           zoneId: options.scaffold.cloudflare.zoneId,
         },
       casdoor: options.scaffold?.casdoor,
+      controlPlaneBaseUrl,
       telemetry: telemetryDeployConfig,
       dashboardBaseUrl,
     }).pipe(
@@ -567,6 +575,8 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     ),
     aclRoutes(makeGated({ authEnabled, guiAuthEnabled }), {
       cloudflareAccountId: options.scaffold?.cloudflare?.accountId,
+      authEnabled,
+      appSecrets: options.appSecrets ?? {},
     }).pipe(
       Layer.provide(aclLayer),
       Layer.provide(jobRunnerLayer),

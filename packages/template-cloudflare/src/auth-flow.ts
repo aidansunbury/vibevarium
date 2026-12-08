@@ -28,6 +28,7 @@ import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Schema from "effect/Schema";
+import { AppAcl, forbiddenHtml } from "./acl.ts";
 
 export interface AuthFlowConfig {
   readonly issuer: string;
@@ -484,6 +485,30 @@ export const callbackRoute = Effect.gen(function*() {
     (claims.username as string | undefined) ??
     sub;
 
+  const aclOption = yield* Effect.serviceOption(AppAcl);
+  if (aclOption._tag === "Some") {
+    const checked = yield* Effect.result(aclOption.value.checkAccess(sub));
+    if (checked._tag === "Failure") {
+      return HttpServerResponse.text("Unable to verify app access policy. Please try again shortly.", {
+        status: 503,
+        headers: {
+          "set-cookie": `${PENDING_COOKIE}=; ${cookieOptions}; Max-Age=0`,
+          "cache-control": "no-store",
+        },
+      });
+    }
+    if (!checked.success) {
+      return HttpServerResponse.text(forbiddenHtml({ sub, name }), {
+        status: 403,
+        contentType: "text/html; charset=utf-8",
+        headers: {
+          "set-cookie": `${PENDING_COOKIE}=; ${cookieOptions}; Max-Age=0`,
+          "cache-control": "no-store",
+        },
+      });
+    }
+  }
+
   const expiresAt = Date.now() + (tokenResponse.expires_in ?? 3600) * 1000;
   const sessionCookie = yield* flow.createSession({
     sub,
@@ -533,6 +558,32 @@ export const meRoute = Effect.gen(function*() {
       { actor: null, auth: "on" },
       { status: 401, headers: { "cache-control": "no-store" } },
     );
+  }
+  const aclOption = yield* Effect.serviceOption(AppAcl);
+  if (aclOption._tag === "Some") {
+    const checked = yield* Effect.result(aclOption.value.checkAccess(session.sub));
+    if (checked._tag === "Failure") {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          error: "acl_unavailable",
+          error_description: "Could not verify app access policy",
+          actor: { sub: session.sub, name: session.name },
+          auth: "on",
+        },
+        { status: 503, headers: { "cache-control": "no-store" } },
+      );
+    }
+    if (!checked.success) {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          error: "forbidden",
+          error_description: "You do not have access to this app",
+          actor: { sub: session.sub, name: session.name },
+          auth: "on",
+        },
+        { status: 403, headers: { "cache-control": "no-store" } },
+      );
+    }
   }
   return yield* HttpServerResponse.json({
     actor: { sub: session.sub, name: session.name },

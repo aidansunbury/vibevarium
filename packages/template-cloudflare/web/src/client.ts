@@ -12,9 +12,24 @@ export class UnauthenticatedError extends Error {
   readonly _tag = "UnauthenticatedError";
 }
 
+/** The user is signed in, but this app is restricted and they are not a member. */
+export class ForbiddenError extends Error {
+  readonly _tag = "ForbiddenError";
+  readonly actor: { readonly sub: string; readonly name?: string } | null;
+
+  constructor(message: string, actor: { readonly sub: string; readonly name?: string } | null = null) {
+    super(message);
+    this.actor = actor;
+  }
+}
+
 export const isUnauthenticated = (error: unknown): error is UnauthenticatedError =>
   error instanceof UnauthenticatedError ||
   (typeof error === "object" && error !== null && (error as { _tag?: string })._tag === "UnauthenticatedError");
+
+export const isForbidden = (error: unknown): error is ForbiddenError =>
+  error instanceof ForbiddenError ||
+  (typeof error === "object" && error !== null && (error as { _tag?: string })._tag === "ForbiddenError");
 
 export const api = {
   auth: {
@@ -24,6 +39,13 @@ export const api = {
     me: (): Promise<{ actor: { sub: string; name?: string } | null; auth: "on" | "off" }> =>
       fetch("/auth/me", { credentials: "same-origin" }).then(async (response) => {
         if (response.status === 401) throw new UnauthenticatedError("no session");
+        if (response.status === 403) {
+          const body = (await response.json().catch(() => null)) as {
+            error_description?: string;
+            actor?: { sub: string; name?: string } | null;
+          } | null;
+          throw new ForbiddenError(body?.error_description ?? "You do not have access to this app", body?.actor ?? null);
+        }
         if (!response.ok) throw new Error(`GET /auth/me failed with ${response.status}`);
         return response.json();
       }),

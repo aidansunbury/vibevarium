@@ -70,9 +70,9 @@ const invalid = (description: string) =>
  * (no TERRARIUM_EVENTS_SECRET) so the worker falls through to its normal 404;
  * the app's `onEvent` receives the verified envelope.
  */
-export const platformHookRoute = (
+export const platformHookRoute = <R = never>(
   secret: string | undefined,
-  onEvent: (envelope: PlatformEventEnvelope) => Effect.Effect<void, never, never>,
+  onEvent: (envelope: PlatformEventEnvelope) => Effect.Effect<void, never, R>,
 ) =>
   Effect.gen(function*() {
     if (secret === undefined || secret.length === 0) {

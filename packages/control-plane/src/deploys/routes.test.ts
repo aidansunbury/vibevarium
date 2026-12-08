@@ -153,6 +153,7 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
       expect(response.alchemyState).toBe('{"AppWorker.json":"{}"}');
       expect(response.env.CLOUDFLARE_API_TOKEN).toBe("ephemeral-token");
       expect(response.env.TERRARIUM_M2M_CLIENT_SECRET).toBe("app-m2m");
+      expect(response.env.TERRARIUM_CONTROL_PLANE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
       expect(begin.headers.get("cache-control")).toBe("no-store");
       expect((await call("begin", { mode: "push" }, token)).status).toBe(409);
 

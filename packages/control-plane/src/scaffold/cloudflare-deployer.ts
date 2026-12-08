@@ -20,6 +20,8 @@ export interface CloudflareDeployerOptions {
   /** Base domain app hostnames hang off of, e.g. `vibevarium.com`. */
   readonly domain: string;
   readonly packageManager?: "pnpm" | "symlink" | undefined;
+  /** Public control-plane API origin (e.g. `https://api.vibevarium.com`) for app runtime ACL/platform calls. */
+  readonly controlPlaneBaseUrl?: string | undefined;
   readonly telemetry?: {
     readonly baseUrl: string;
     readonly signingSecret: string;
@@ -82,6 +84,9 @@ export class CloudflareDeployer {
       // Option B′: the app's own audience + the platform audience it also accepts.
       TERRARIUM_AUDIENCE: `${name}.${this.#options.domain}`,
       TERRARIUM_PLATFORM_AUDIENCE: `https://mcp.${this.#options.domain}`,
+      ...(this.#options.controlPlaneBaseUrl === undefined
+        ? {}
+        : { TERRARIUM_CONTROL_PLANE_URL: this.#options.controlPlaneBaseUrl.replace(/\/+$/, "") }),
       ...(identity === undefined ? {} : {
         TERRARIUM_ISSUER: identity.issuer,
         TERRARIUM_PLATFORM_AUDIENCE: identity.platformAudience,

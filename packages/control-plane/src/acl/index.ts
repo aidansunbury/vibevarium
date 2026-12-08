@@ -58,6 +58,18 @@ export interface AclView {
   readonly createdByEmail: string | null;
 }
 
+/** Runtime policy snapshot served to app Workers for edge ACL enforcement. */
+export interface RuntimeAclPolicy {
+  readonly app: string;
+  readonly policyApp: string;
+  readonly visibility: AppVisibility;
+  /** All user subs allowed to access the app when visibility is "restricted" (members + superadmins). */
+  readonly allowedSubs: ReadonlyArray<string>;
+  /** Platform system subs (e.g. discovery M2M) allowed to inspect/call the app even when restricted. */
+  readonly systemSubs: ReadonlyArray<string>;
+  readonly updatedAt: string;
+}
+
 export interface MemberView {
   readonly app: string;
   readonly userSub: string;
@@ -112,6 +124,8 @@ export class Acl extends Context.Service<Acl, {
   readonly policyApp: (app: string) => Effect.Effect<string | undefined>;
   /** Effective visibility and the requested app's own creator attribution. */
   readonly getAcl: (app: string) => Effect.Effect<Option.Option<AclView>>;
+  /** Runtime ACL policy snapshot for an app Worker (follows preview lineage, includes superadmins + system subs). */
+  readonly getRuntimePolicy: (app: string) => Effect.Effect<Option.Option<RuntimeAclPolicy>>;
   /** Create the ACL row if missing, then set visibility. */
   readonly setVisibility: (app: string, visibility: AppVisibility) => Effect.Effect<AclView, AclError>;
   readonly listMembers: (app: string) => Effect.Effect<ReadonlyArray<MemberView>>;
@@ -136,10 +150,15 @@ export class Acl extends Context.Service<Acl, {
     input: UpdateUserAccountsInput,
   ) => Effect.Effect<UpdateUserAccountsResult, AclError>;
 }>()("@vibevarium/control-plane/acl/Acl") {
-  static readonly layer = (options: { readonly superadmins?: ReadonlyArray<string> | undefined } = {}) =>
+  static readonly layer = (options: {
+    readonly superadmins?: ReadonlyArray<string> | undefined;
+    /** Platform system subs (e.g. gateway discovery M2M) permitted on restricted apps. */
+    readonly systemSubs?: ReadonlyArray<string> | undefined;
+  } = {}) =>
     Layer.effect(Acl)(Effect.gen(function*() {
       const { db } = yield* Database;
       const envSuperadmins = new Set(options.superadmins ?? []);
+      const systemSubs = Array.from(new Set((options.systemSubs ?? []).filter((sub) => sub.length > 0))).sort();
 
       const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -263,6 +282,31 @@ export class Acl extends Context.Service<Acl, {
           createdBy,
           createdByName: creator?.name ?? null,
           createdByEmail: creator?.email ?? null,
+        });
+      });
+
+      const getRuntimePolicy = Effect.fnUntraced(function*(app: string) {
+        const policy = yield* policyApp(app);
+        if (policy === undefined) return Option.none<RuntimeAclPolicy>();
+        const [row, memberRows, superadminRows] = yield* Effect.promise(() =>
+          Promise.all([
+            db.select().from(appAcl).where(eq(appAcl.app, policy)).limit(1).then((rows) => rows[0]),
+            db.select({ userSub: appAclMembers.userSub }).from(appAclMembers).where(eq(appAclMembers.app, policy)),
+            db.select({ userSub: platformRoles.userSub }).from(platformRoles).where(eq(platformRoles.role, "superadmin")),
+          ])
+        );
+        const allowed = new Set<string>();
+        for (const sub of envSuperadmins) allowed.add(sub);
+        for (const roleRow of superadminRows) allowed.add(roleRow.userSub);
+        for (const memberRow of memberRows) allowed.add(memberRow.userSub);
+        const updatedAt = row?.updatedAt ?? (yield* nowIso);
+        return Option.some<RuntimeAclPolicy>({
+          app,
+          policyApp: policy,
+          visibility: row?.visibility ?? "internal",
+          allowedSubs: Array.from(allowed).sort(),
+          systemSubs,
+          updatedAt,
         });
       });
 
@@ -680,6 +724,7 @@ export class Acl extends Context.Service<Acl, {
         searchUsers,
         policyApp,
         getAcl,
+        getRuntimePolicy,
         setVisibility,
         listMembers,
         addMember,

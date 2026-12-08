@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Acl, AclError } from "./index.ts";
+import { authenticatedApp } from "../app-auth.ts";
 import { JobRunner } from "../jobs/index.ts";
 import { Registry } from "../registry/index.ts";
 
@@ -66,7 +67,11 @@ type Gated = <E, R>(
 
 export const aclRoutes = (
   gated: Gated,
-  options: { readonly cloudflareAccountId?: string | undefined } = {},
+  options: {
+    readonly cloudflareAccountId?: string | undefined;
+    readonly authEnabled?: boolean | undefined;
+    readonly appSecrets?: Readonly<Record<string, string>> | undefined;
+  } = {},
 ) =>
   HttpRouter.use((router) =>
     Effect.gen(function*() {
@@ -91,6 +96,39 @@ export const aclRoutes = (
           Effect.ignore,
         );
       };
+
+      // Internal app-authenticated runtime ACL policy snapshot.
+      // The target app is derived exclusively from the caller's M2M credential
+      // (never a client-supplied app name), so an app can only fetch its own
+      // policy (preview apps transparently inherit their parent's policyApp).
+      yield* router.add("GET", "/internal/authz/policy", Effect.gen(function*() {
+        if (Option.isNone(registryOption)) {
+          return yield* HttpServerResponse.json(
+            { error: "registry_unavailable" },
+            { status: 503, headers: { "cache-control": "no-store" } },
+          );
+        }
+        const appName = yield* authenticatedApp(
+          { authEnabled: options.authEnabled ?? false, appSecrets: options.appSecrets ?? {} },
+          registryOption.value,
+        );
+        if (appName === undefined) {
+          return yield* HttpServerResponse.json(
+            { error: "unauthorized", error_description: "Expected valid app credentials" },
+            { status: 401, headers: { "cache-control": "no-store" } },
+          );
+        }
+        const policy = yield* acl.getRuntimePolicy(appName);
+        if (Option.isNone(policy)) {
+          return yield* HttpServerResponse.json(
+            { error: "app_not_found", error_description: `No ACL policy found for ${appName}` },
+            { status: 404, headers: { "cache-control": "no-store" } },
+          );
+        }
+        return yield* HttpServerResponse.json(policy.value, {
+          headers: { "cache-control": "no-store" },
+        });
+      }));
 
       yield* router.add("GET", "/apps/:name/acl", gated(Effect.gen(function*() {
         const params = yield* HttpRouter.params;

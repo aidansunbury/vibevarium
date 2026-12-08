@@ -4,11 +4,12 @@
  * is rendered. The Worker owns tokens and the session cookie.
  */
 import { Effect } from "effect";
-import { api, isUnauthenticated, redirectToLogin } from "./client";
+import { api, isForbidden, isUnauthenticated, redirectToLogin } from "./client";
 
 export interface Session {
   readonly authEnabled: boolean;
   readonly actor: { readonly sub: string; readonly name?: string } | null;
+  readonly forbidden?: boolean | undefined;
 }
 
 export const loadSession = async (): Promise<Session> => {
@@ -26,6 +27,9 @@ export const loadSession = async (): Promise<Session> => {
     if (isUnauthenticated(error)) {
       redirectToLogin();
       await new Promise<never>(() => {});
+    }
+    if (isForbidden(error)) {
+      return { authEnabled: true, actor: error.actor, forbidden: true };
     }
     throw error;
   }

@@ -23,4 +23,14 @@ describe("Effect UI app home", () => {
       scene.expect(Locator.text("Signed in as Ada (user-1).")).toExist()
         .expect(HtmlLocator.role("button", { name: "Log out" })).toExist();
     }));
+
+  it.effect("shows an access-denied message when forbidden", () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(HomePage, {
+        session: { authEnabled: true, actor: { sub: "user-2", name: "Bob" }, forbidden: true },
+      });
+      scene.expect(Locator.text("Access denied")).toExist()
+        .expect(Locator.text("Signed in as Bob (user-2).")).toExist()
+        .expect(HtmlLocator.role("button", { name: "Log out" })).toExist();
+    }));
 });

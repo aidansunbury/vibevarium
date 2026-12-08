@@ -11,6 +11,7 @@ import { redirectToLogout } from "../client";
 export const Session = Schema.Struct({
   authEnabled: Schema.Boolean,
   actor: Schema.NullOr(Schema.Struct({ sub: Schema.String, name: Schema.optional(Schema.String) })),
+  forbidden: Schema.optional(Schema.Boolean),
 });
 export type Session = typeof Session.Type;
 
@@ -27,7 +28,7 @@ export const HomePage = Html.component({
   init: () => null,
   update: { ClickedLogout: ($) => $.run(Logout.make({}).pipe(Command.asNoop)) },
   view: (h) => {
-    const { authEnabled, actor } = h.props.session;
+    const { authEnabled, actor, forbidden } = h.props.session;
     const displayName = actor?.name ?? actor?.sub;
     return Shell(h).children(
       ShellHeader(h).children(
@@ -49,19 +50,33 @@ export const HomePage = Html.component({
       ),
       ShellBody(h, {
         className: "max-w-3xl",
-        children: [Card(h).children(
-          CardHeader(h).children(
-            CardTitle(h).children("App is running"),
-            CardDescription(h).children(
-              "This placeholder app is wired up with Cloudflare Workers, a D1 database, OIDC authentication, and MCP.",
-            ),
-          ),
-          CardContent(h, { className: "text-sm text-muted-foreground" }).children(
-            authEnabled && actor !== null
-              ? `Signed in as ${displayName} (${actor.sub}).`
-              : "Start editing src/AppWorker.ts and web/src/routes/index.ts to build your app.",
-          ),
-        )],
+        children: [forbidden === true
+          ? Card(h).children(
+              CardHeader(h).children(
+                CardTitle(h).children("Access denied"),
+                CardDescription(h).children(
+                  "This app is restricted. Ask an app admin to add you as a member.",
+                ),
+              ),
+              CardContent(h, { className: "text-sm text-muted-foreground" }).children(
+                actor !== null
+                  ? `Signed in as ${displayName} (${actor.sub}).`
+                  : "Your account does not have permission to view this app.",
+              ),
+            )
+          : Card(h).children(
+              CardHeader(h).children(
+                CardTitle(h).children("App is running"),
+                CardDescription(h).children(
+                  "This placeholder app is wired up with Cloudflare Workers, a D1 database, OIDC authentication, and MCP.",
+                ),
+              ),
+              CardContent(h, { className: "text-sm text-muted-foreground" }).children(
+                authEnabled && actor !== null
+                  ? `Signed in as ${displayName} (${actor.sub}).`
+                  : "Start editing src/AppWorker.ts and web/src/routes/index.ts to build your app.",
+              ),
+            )],
       }),
     );
   },

@@ -8,6 +8,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { aclConfigFromEnv, AppAcl } from "./acl.ts";
 import { Auth, authConfigFromEnv, CurrentActor, requireAuth } from "./auth.ts";
 import {
   AuthFlow,
@@ -127,6 +128,16 @@ export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
           ...(process.env.TERRARIUM_M2M_CLIENT_SECRET === undefined
             ? {}
             : { TERRARIUM_M2M_CLIENT_SECRET: Redacted.make(process.env.TERRARIUM_M2M_CLIENT_SECRET) }),
+          // Control-plane API origin for runtime ACL policy fetches (Phase 1).
+          ...(process.env.TERRARIUM_CONTROL_PLANE_URL === undefined
+            ? {}
+            : { TERRARIUM_CONTROL_PLANE_URL: process.env.TERRARIUM_CONTROL_PLANE_URL }),
+          ...(process.env.TERRARIUM_ACL_CACHE_TTL_MS === undefined
+            ? {}
+            : { TERRARIUM_ACL_CACHE_TTL_MS: process.env.TERRARIUM_ACL_CACHE_TTL_MS }),
+          ...(process.env.TERRARIUM_ACL_STALE_MAX_MS === undefined
+            ? {}
+            : { TERRARIUM_ACL_STALE_MAX_MS: process.env.TERRARIUM_ACL_STALE_MAX_MS }),
           // Platform event delivery secret (docs/internal/events.md): the control plane
           // signs each /hooks/platform delivery with it. Provisioned by the
           // scaffold; unset → the events seam is off.
@@ -169,6 +180,12 @@ export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
     const flowConfig = authFlowConfigFromEnv(env as Record<string, unknown>);
     const flowService = flowConfig === undefined ? undefined : AuthFlow.make(flowConfig, database);
 
+    // Runtime ACL enforcement (Phase 1): checks restricted app membership
+    // against the control plane's /internal/authz/policy endpoint with short
+    // isolate + D1 caching and fail-closed semantics.
+    const aclConfig = aclConfigFromEnv(env as Record<string, unknown>);
+    const aclService = aclConfig === undefined ? undefined : AppAcl.make(aclConfig, database);
+
     // The events seam (docs/internal/events.md): /hooks/platform receives platform-
     // signed event deliveries when the app has subscriptions. Off unless the
     // scaffold provisioned TERRARIUM_EVENTS_SECRET.
@@ -180,23 +197,26 @@ export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
       otelConfigFromEnv(env as Record<string, unknown>, process.env.WORKER_NAME ?? "vibevarium-app"),
     );
 
+    const withAcl = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      aclService === undefined
+        ? effect
+        : (effect.pipe(Effect.provideService(AppAcl, aclService)) as Effect.Effect<A, E, R>);
+
     /**
      * Wrap an API surface with auth when it is on. requireAuth needs Auth (and
-     * optionally AuthFlow for session-cookie support) in the environment; the
-     * pre-built context provides them per request without re-fetching
-     * discovery.
+     * optionally AuthFlow for session-cookie support and AppAcl for restricted
+     * ACL enforcement) in the environment; the pre-built context provides them
+     * per request without re-fetching discovery.
      */
     const protect = <E, R, EX = never>(
       surface: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R | EX>,
     ): Effect.Effect<HttpServerResponse.HttpServerResponse, E, Exclude<R, CurrentActor> | EX> => {
       if (authContext === undefined) return surface as Effect.Effect<HttpServerResponse.HttpServerResponse, E, Exclude<R, CurrentActor> | EX>;
       const authed = requireAuth(surface);
-      const provided = flowService === undefined
-        ? authed.pipe(Effect.provide(authContext))
-        : authed.pipe(
-          Effect.provideService(AuthFlow, flowService),
-          Effect.provide(authContext),
-        );
+      const withFlow = flowService === undefined
+        ? authed
+        : authed.pipe(Effect.provideService(AuthFlow, flowService));
+      const provided = withAcl(withFlow).pipe(Effect.provide(authContext));
       return provided as Effect.Effect<HttpServerResponse.HttpServerResponse, E, Exclude<R, CurrentActor> | EX>;
     };
 
@@ -220,7 +240,11 @@ export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
           // user-auth — the signature authenticates the control plane. The app
           // authorizes what it does with each verified event.
           if (path === "/hooks/platform") {
-            return yield* platformHookRoute(eventsSecret, (_envelope) => Effect.void).pipe(Effect.orDie);
+            return yield* platformHookRoute(eventsSecret, (envelope) =>
+              aclService !== undefined && envelope.source === "platform" && envelope.type === "acl.updated"
+                ? aclService.invalidate()
+                : Effect.void
+            ).pipe(Effect.orDie);
           }
           if (path === "/auth/status") {
             return yield* HttpServerResponse.json({
@@ -241,12 +265,14 @@ export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
           if (flowService !== undefined) {
             if (path === "/auth/login") return yield* loginRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
             if (path === "/auth/callback") {
-              return yield* callbackRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
+              return yield* withAcl(callbackRoute.pipe(Effect.provideService(AuthFlow, flowService))).pipe(Effect.orDie);
             }
             if (path === "/auth/logout") {
               return yield* logoutRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
             }
-            if (path === "/auth/me") return yield* meRoute.pipe(Effect.provideService(AuthFlow, flowService), Effect.orDie);
+            if (path === "/auth/me") {
+              return yield* withAcl(meRoute.pipe(Effect.provideService(AuthFlow, flowService))).pipe(Effect.orDie);
+            }
           }
 
           if (path === "/whoami") return yield* protect(Effect.orDie(whoami));

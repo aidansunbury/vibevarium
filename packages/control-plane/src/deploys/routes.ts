@@ -46,6 +46,8 @@ export interface DeployRoutesOptions {
   readonly casdoor?: (CasdoorAdminOptions & {
     readonly platformAudience: string;
   }) | undefined;
+  /** Public control-plane API origin (e.g. `https://api.vibevarium.com`) for app runtime ACL/platform calls. */
+  readonly controlPlaneBaseUrl?: string | undefined;
   readonly telemetry?: {
     readonly baseUrl: string;
     readonly signingSecret: string;
@@ -326,6 +328,7 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
               APP_HOSTNAME: `${targetName}.${cloudflare.domain}`,
               TERRARIUM_AUDIENCE: `${targetName}.${cloudflare.domain}`,
               TERRARIUM_PLATFORM_AUDIENCE: options.casdoor?.platformAudience ?? `https://api.${cloudflare.domain}/mcp`,
+              ...(options.controlPlaneBaseUrl ? { TERRARIUM_CONTROL_PLANE_URL: options.controlPlaneBaseUrl.replace(/\/+$/, "") } : {}),
               ...(options.casdoor ? { TERRARIUM_ISSUER: options.casdoor.issuer } : {}),
               ...(oidcClientId ? { TERRARIUM_CLIENT_ID: oidcClientId } : {}),
               ...(oidcClientSecret ? { TERRARIUM_CLIENT_SECRET: oidcClientSecret } : {}),

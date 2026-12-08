@@ -109,6 +109,8 @@ export interface ScaffoldOptions {
     readonly platformAudience: string;
   } | undefined;
   readonly githubActions?: { readonly workflowRef: string; readonly audience: string };
+  /** Public control-plane API origin (e.g. `https://api.vibevarium.com`) for app runtime ACL/platform calls. */
+  readonly controlPlaneBaseUrl?: string | undefined;
   readonly telemetry?: {
     readonly baseUrl: string;
     readonly signingSecret: string;
@@ -305,6 +307,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         ? undefined
         : new CloudflareDeployer({
             ...options.cloudflare,
+            controlPlaneBaseUrl: options.controlPlaneBaseUrl,
             telemetry: options.telemetry,
           });
       const router = options.cloudflare?.routerNamespaceId

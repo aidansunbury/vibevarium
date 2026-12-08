@@ -21,6 +21,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { RemoteJWKSet } from "jose";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
+import { AppAcl, forbiddenHtml } from "./acl.ts";
 import { AuthFlow, SESSION_COOKIE, sessionFromCookie } from "./auth-flow.ts";
 
 export const Actor = Schema.Struct({
@@ -142,10 +143,62 @@ const unauthorized = (description: string) =>
     },
   );
 
+const forbidden = (request: HttpServerRequest, actor: Actor) =>
+  wantsHtml(request)
+    ? HttpServerResponse.text(forbiddenHtml(actor), {
+        status: 403,
+        contentType: "text/html; charset=utf-8",
+        headers: { "cache-control": "no-store" },
+      })
+    : HttpServerResponse.jsonUnsafe(
+        { error: "forbidden", error_description: "You do not have access to this app" },
+        {
+          status: 403,
+          headers: { "cache-control": "no-store" },
+        },
+      );
+
+const aclUnavailable = (request: HttpServerRequest) =>
+  wantsHtml(request)
+    ? HttpServerResponse.text("Unable to verify app access policy. Please try again shortly.", {
+        status: 503,
+        headers: { "cache-control": "no-store" },
+      })
+    : HttpServerResponse.jsonUnsafe(
+        { error: "acl_unavailable", error_description: "Could not verify app access policy" },
+        {
+          status: 503,
+          headers: { "cache-control": "no-store" },
+        },
+      );
+
 const wantsHtml = (request: HttpServerRequest) => {
   const accept = request.headers.accept;
   return typeof accept === "string" && accept.includes("text/html");
 };
+
+const authorizeActor = <E, R>(
+  request: HttpServerRequest,
+  actor: Actor,
+  handler: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+): Effect.Effect<
+  HttpServerResponse.HttpServerResponse,
+  E,
+  RuntimeContext | Exclude<R, CurrentActor>
+> =>
+  Effect.gen(function*() {
+    const aclOption = yield* Effect.serviceOption(AppAcl);
+    if (aclOption._tag === "Some") {
+      const checked = yield* Effect.result(aclOption.value.checkAccess(actor.sub));
+      if (checked._tag === "Failure") {
+        return aclUnavailable(request);
+      }
+      if (!checked.success) {
+        return forbidden(request, actor);
+      }
+    }
+    return yield* handler.pipe(Effect.provideService(CurrentActor, actor));
+  });
 
 /**
  * Verify the request and provide CurrentActor to the handler. Credentials,
@@ -181,7 +234,7 @@ export const requireAuth = <E, R>(
         Effect.matchEffect({
           onFailure: (error) =>
             Effect.succeed(unauthorized(error instanceof Error ? error.message : "Token verification failed")),
-          onSuccess: (actor) => handler.pipe(Effect.provideService(CurrentActor, actor)),
+          onSuccess: (actor) => authorizeActor(request, actor, handler),
         }),
       );
     }
@@ -193,9 +246,7 @@ export const requireAuth = <E, R>(
       if (session !== undefined) {
         const verified = yield* Effect.result(auth.verify(session.accessToken));
         if (verified._tag === "Success") {
-          return yield* handler.pipe(
-            Effect.provideService(CurrentActor, { sub: session.sub, name: session.name }),
-          );
+          return yield* authorizeActor(request, { sub: session.sub, name: session.name }, handler);
         }
         // Session token no longer verifies (rotated keys, audience change) —
         // fall through to unauthenticated handling.
