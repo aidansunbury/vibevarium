@@ -106,10 +106,17 @@ export interface UpdateUserAccountsResult {
 const githubUsernamePattern = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
 const simpleEmailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export interface AppPolicySummary {
+  readonly visibility: AppVisibility;
+  readonly memberCount: number;
+}
+
 export class Acl extends Context.Service<Acl, {
   /** Resolve a preview to the registered app that controls its ACL. */
   readonly searchUsers: (query: string) => Effect.Effect<ReadonlyArray<{ sub: string; name: string | null; email: string | null }>>;
   readonly policyApp: (app: string) => Effect.Effect<string | undefined>;
+  /** Batch summary of ACL visibility + member counts for gallery listing. */
+  readonly listPolicySummaries: () => Effect.Effect<ReadonlyMap<string, AppPolicySummary>>;
   /** Effective visibility and the requested app's own creator attribution. */
   readonly getAcl: (app: string) => Effect.Effect<Option.Option<AclView>>;
   /** Create the ACL row if missing, then set visibility. */
@@ -248,6 +255,32 @@ export class Acl extends Context.Service<Acl, {
           const [row] = await db.select().from(appAcl).where(eq(appAcl.app, app)).limit(1);
           return row;
         });
+
+      const listPolicySummaries = Effect.fnUntraced(function*() {
+        const [aclRows, memberRows] = yield* Effect.promise(() =>
+          Promise.all([
+            db.select({ app: appAcl.app, visibility: appAcl.visibility }).from(appAcl),
+            db.select({ app: appAclMembers.app }).from(appAclMembers),
+          ])
+        );
+        const counts = new Map<string, number>();
+        for (const row of memberRows) {
+          counts.set(row.app, (counts.get(row.app) ?? 0) + 1);
+        }
+        const summaries = new Map<string, AppPolicySummary>();
+        for (const row of aclRows) {
+          summaries.set(row.app, {
+            visibility: row.visibility,
+            memberCount: counts.get(row.app) ?? 0,
+          });
+        }
+        for (const [app, memberCount] of counts) {
+          if (!summaries.has(app)) {
+            summaries.set(app, { visibility: "internal", memberCount });
+          }
+        }
+        return summaries;
+      });
 
       const getAcl = Effect.fnUntraced(function*(app: string) {
         const policy = yield* policyApp(app);
@@ -679,6 +712,7 @@ export class Acl extends Context.Service<Acl, {
       return Acl.of({
         searchUsers,
         policyApp,
+        listPolicySummaries,
         getAcl,
         setVisibility,
         listMembers,

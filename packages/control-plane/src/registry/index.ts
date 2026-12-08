@@ -49,6 +49,16 @@ export interface CloudflareResourcesPatch {
   readonly cfUserGroupId?: string | null | undefined;
 }
 
+export interface AppMetadataPatch {
+  readonly displayTitle?: string | null | undefined;
+  readonly description?: string | null | undefined;
+  readonly iconData?: string | null | undefined;
+  readonly iconContentType?: string | null | undefined;
+  readonly iconHash?: string | null | undefined;
+  readonly iconSourceUrl?: string | null | undefined;
+  readonly metadataScrapedAt?: string | null | undefined;
+}
+
 type ProvisionedIdentity = {
   readonly m2mClientId: string;
   readonly oidcRegistrationToken: string;
@@ -69,6 +79,10 @@ export class Registry extends Context.Service<Registry, {
   readonly updateCloudflareResources: (
     name: string,
     patch: CloudflareResourcesPatch,
+  ) => Effect.Effect<Option.Option<AppRegistration>>;
+  readonly updateMetadata: (
+    name: string,
+    patch: AppMetadataPatch,
   ) => Effect.Effect<Option.Option<AppRegistration>>;
   /** Increment an app's telemetry HMAC key version, immediately invalidating older tokens. */
   readonly rotateTelemetryKeyVersion: (name: string) => Effect.Effect<Option.Option<number>>;
@@ -198,6 +212,22 @@ export class Registry extends Context.Service<Registry, {
       return Option.fromUndefinedOr(updated);
     });
 
+    const updateMetadata = Effect.fnUntraced(function*(name: string, patch: AppMetadataPatch) {
+      const updates: Partial<typeof apps.$inferInsert> = {};
+      if (patch.displayTitle !== undefined) updates.displayTitle = patch.displayTitle;
+      if (patch.description !== undefined) updates.description = patch.description;
+      if (patch.iconData !== undefined) updates.iconData = patch.iconData;
+      if (patch.iconContentType !== undefined) updates.iconContentType = patch.iconContentType;
+      if (patch.iconHash !== undefined) updates.iconHash = patch.iconHash;
+      if (patch.iconSourceUrl !== undefined) updates.iconSourceUrl = patch.iconSourceUrl;
+      if (patch.metadataScrapedAt !== undefined) updates.metadataScrapedAt = patch.metadataScrapedAt;
+      if (Object.keys(updates).length === 0) return yield* get(name);
+      const [updated] = yield* Effect.promise(() =>
+        db.update(apps).set(updates).where(eq(apps.name, name)).returning()
+      );
+      return Option.fromUndefinedOr(updated);
+    });
+
     const rotateTelemetryKeyVersion = Effect.fnUntraced(function*(name: string) {
       const [updated] = yield* Effect.promise(() =>
         db.update(apps)
@@ -221,6 +251,7 @@ export class Registry extends Context.Service<Registry, {
       setStatus,
       updateSettings,
       updateCloudflareResources,
+      updateMetadata,
       rotateTelemetryKeyVersion,
     });
   }));

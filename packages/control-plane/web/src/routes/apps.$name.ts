@@ -13,6 +13,7 @@ import {
   GlobeIcon,
   HistoryIcon,
   Loader2Icon,
+  LockIcon,
   RefreshCwIcon,
   Trash2Icon,
   UsersIcon,
@@ -26,6 +27,7 @@ import { Command, Component, Router, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Combobox, Dialog, Select, ToastProvider } from "effect/ui/kit";
 import {
+  API_ORIGIN,
   AppAcl,
   type AppRow,
   errorMessage,
@@ -597,8 +599,33 @@ export const AppDetailPage = AppDetailDef.make({
       ),
       Card(h).children(
         CardHeader(h).children(
-          CardTitle(h, { className: "flex items-center gap-2" }).children(
-            name, app?.previewOf !== null && app !== null && Badge(h, { variant: "secondary" }).children(`preview of ${app.previewOf}`),
+          h.div.class("flex items-start gap-3").children(
+            app?.iconUrl
+              ? h.div.class("flex size-10 shrink-0 items-center justify-center border border-border/70 bg-background p-1.5").children(
+                h.img.attrs({
+                  src: /^https?:\/\//i.test(app.iconUrl) || app.iconUrl.startsWith("data:") || API_ORIGIN === ""
+                    ? app.iconUrl
+                    : `${API_ORIGIN}${app.iconUrl}`,
+                  alt: `${app.displayTitle?.trim() || name} icon`,
+                  ...(API_ORIGIN !== "" && !app.iconUrl.startsWith("data:") ? { crossorigin: "use-credentials" } : {}),
+                }).class("size-6 object-contain"),
+              )
+              : null,
+            h.div.class("min-w-0 flex-1").children(
+              CardTitle(h, { className: "flex flex-wrap items-center gap-2" }).children(
+                app?.displayTitle?.trim() || name,
+                app?.displayTitle?.trim() && app.displayTitle.trim() !== name &&
+                  h.code.class("font-mono text-xs font-normal text-muted-foreground").children(name),
+                (acl?.visibility ?? app?.visibility) === "restricted"
+                  ? Badge(h, { variant: "outline", className: "border-amber-700/35 bg-amber-500/10 text-amber-900 dark:border-amber-400/35 dark:bg-amber-400/10 dark:text-amber-200" })
+                    .children(LockIcon(h).class("size-3"), "Private")
+                  : (acl !== null || app?.visibility !== undefined) &&
+                    Badge(h, { variant: "outline", className: "border-primary/35 bg-primary/8 text-primary" })
+                      .children(GlobeIcon(h).class("size-3"), "Public"),
+                app?.previewOf !== null && app !== null && Badge(h, { variant: "secondary" }).children(`preview of ${app.previewOf}`),
+              ),
+              app?.description && h.p.class("mt-1 text-sm text-muted-foreground").children(app.description),
+            ),
           ),
           acl !== null && h.p.class("text-sm text-muted-foreground").attr("title", acl.createdBy ?? undefined)
             .children(`Created by ${acl.createdByName?.trim() || acl.createdByEmail?.trim() || acl.createdBy || "Unknown"}`),

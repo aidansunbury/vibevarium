@@ -33,7 +33,7 @@ import { AppSecrets } from "./integrations/app-secrets.ts";
 import { Integrations } from "./integrations/service.ts";
 import { bootSecretsReport } from "./secrets/boot.ts";
 import { RegisterAppInput, Registry } from "./registry/index.ts";
-import { Acl } from "./acl/index.ts";
+import { Acl, type AppPolicySummary } from "./acl/index.ts";
 import { aclRoutes } from "./acl/routes.ts";
 import { AccessSync } from "./access-sync/index.ts";
 import { GitHubAppProvider, Scaffold, type ScaffoldOptions } from "./scaffold/index.ts";
@@ -180,14 +180,50 @@ const makeGated = (options: { readonly authEnabled: boolean; readonly guiAuthEna
 
 const appSiteUrl = (url: string): string => url.replace(/\/mcp\/?$/, "");
 
-const enrichApp = <T extends { readonly name: string; readonly url: string; readonly repoUrl: string | null; readonly previewOf: string | null }>(
+const resolvePolicyAppName = (
+  app: { readonly name: string; readonly previewOf: string | null },
+  byName: ReadonlyMap<string, { readonly previewOf: string | null }>,
+): string => {
+  const seen = new Set<string>();
+  let current = app.name;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const parent = byName.get(current)?.previewOf ?? null;
+    if (parent === null) return current;
+    current = parent;
+  }
+  return app.name;
+};
+
+const enrichApp = <
+  T extends {
+    readonly name: string;
+    readonly url: string;
+    readonly repoUrl: string | null;
+    readonly previewOf: string | null;
+    readonly iconData: string | null;
+    readonly iconHash: string | null;
+  },
+>(
   app: T,
-  githubOrg?: string,
-) => ({
-  ...app,
-  siteUrl: appSiteUrl(app.url),
-  repoUrl: app.repoUrl ?? (githubOrg === undefined ? null : `https://github.com/${githubOrg}/${app.previewOf ?? app.name}`),
-});
+  options: {
+    readonly githubOrg?: string | undefined;
+    readonly policy?: AppPolicySummary | undefined;
+    readonly toolCount?: number | undefined;
+  } = {},
+) => {
+  const { iconData, ...rest } = app;
+  const hasIcon = iconData !== null && app.iconHash !== null;
+  return {
+    ...rest,
+    siteUrl: appSiteUrl(app.url),
+    repoUrl: app.repoUrl ?? (options.githubOrg === undefined ? null : `https://github.com/${options.githubOrg}/${app.previewOf ?? app.name}`),
+    visibility: options.policy?.visibility ?? ("internal" as const),
+    memberCount: options.policy?.memberCount ?? 0,
+    toolCount: options.toolCount ?? 0,
+    iconUrl: hasIcon ? `/apps/${encodeURIComponent(app.name)}/icon?v=${encodeURIComponent(app.iconHash)}` : null,
+  };
+};
 
 const operationalRoutes = (options: {
   readonly authEnabled: boolean;
@@ -210,6 +246,25 @@ const operationalRoutes = (options: {
       );
       const discover = Effect.provideContext(runDiscoveryAndSync, context);
       const gated = makeGated(options);
+
+      const loadEnrichContext = Effect.fnUntraced(function*(
+        allApps: ReadonlyArray<{ readonly name: string; readonly previewOf: string | null }>,
+        tools?: ReadonlyArray<{ readonly appName: string; readonly stale: boolean }>,
+      ) {
+        const [policies, allTools] = yield* Effect.all([
+          Option.isSome(aclOption)
+            ? aclOption.value.listPolicySummaries()
+            : Effect.succeed(new Map<string, AppPolicySummary>()),
+          tools === undefined ? directory.list() : Effect.succeed(tools),
+        ]);
+        const byName = new Map(allApps.map((app) => [app.name, app]));
+        const toolCounts = new Map<string, number>();
+        for (const tool of allTools) {
+          if (tool.stale) continue;
+          toolCounts.set(tool.appName, (toolCounts.get(tool.appName) ?? 0) + 1);
+        }
+        return { policies, byName, toolCounts };
+      });
 
       yield* router.add("GET", "/whoami", gated(Effect.gen(function*() {
         const actor = yield* Effect.serviceOption(CurrentActor);
@@ -241,16 +296,72 @@ const operationalRoutes = (options: {
         const visibleApps = Option.isSome(actor) && Option.isSome(aclOption)
           ? yield* Effect.filter(allApps, (app) => aclOption.value.canAccess(app.name, actor.value.sub))
           : allApps;
-        const apps = visibleApps.map((app) => enrichApp(app, options.githubOrg));
+        const { policies, byName, toolCounts } = yield* loadEnrichContext(allApps);
+        const apps = visibleApps.map((app) =>
+          enrichApp(app, {
+            githubOrg: options.githubOrg,
+            policy: policies.get(resolvePolicyAppName(app, byName)),
+            toolCount: toolCounts.get(app.name) ?? 0,
+          })
+        );
         return yield* HttpServerResponse.json({ apps });
+      })));
+
+      yield* router.add("GET", "/apps/:name/icon", gated(Effect.gen(function*() {
+        const params = yield* HttpRouter.params;
+        const name = params.name ?? "";
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor) && Option.isSome(aclOption)) {
+          const allowed = yield* aclOption.value.canAccess(name, actor.value.sub);
+          if (!allowed) {
+            return HttpServerResponse.empty({ status: 404 });
+          }
+        }
+        const appOption = yield* registry.get(name);
+        if (Option.isNone(appOption)) {
+          return HttpServerResponse.empty({ status: 404 });
+        }
+        const app = appOption.value;
+        if (app.iconData === null || app.iconContentType === null) {
+          return HttpServerResponse.empty({ status: 404 });
+        }
+        const etag = app.iconHash === null ? undefined : `"${app.iconHash}"`;
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (etag !== undefined && request.headers["if-none-match"] === etag) {
+          return HttpServerResponse.empty({
+            status: 304,
+            headers: {
+              etag,
+              "cache-control": "private, max-age=3600",
+            },
+          });
+        }
+        const bytes = new Uint8Array(Buffer.from(app.iconData, "base64"));
+        return HttpServerResponse.uint8Array(bytes, {
+          status: 200,
+          headers: {
+            "content-type": app.iconContentType,
+            "cache-control": "private, max-age=3600",
+            "x-content-type-options": "nosniff",
+            "content-security-policy": "default-src 'none'; sandbox",
+            ...(etag === undefined ? {} : { etag }),
+          },
+        });
       })));
 
       yield* router.add("GET", "/directory", gated(Effect.gen(function*() {
         const actor = yield* Effect.serviceOption(CurrentActor);
         const [allApps, allTools] = yield* Effect.all([registry.list(), directory.list()]);
+        const { policies, byName, toolCounts } = yield* loadEnrichContext(allApps, allTools);
+        const enrich = (app: (typeof allApps)[number]) =>
+          enrichApp(app, {
+            githubOrg: options.githubOrg,
+            policy: policies.get(resolvePolicyAppName(app, byName)),
+            toolCount: toolCounts.get(app.name) ?? 0,
+          });
         if (Option.isNone(actor) || Option.isNone(aclOption)) {
           return yield* HttpServerResponse.json({
-            apps: allApps.map((app) => enrichApp(app, options.githubOrg)),
+            apps: allApps.map(enrich),
             tools: allTools,
           });
         }
@@ -261,7 +372,7 @@ const operationalRoutes = (options: {
           }
         }
         return yield* HttpServerResponse.json({
-          apps: allApps.filter((app) => allowed.has(app.name)).map((app) => enrichApp(app, options.githubOrg)),
+          apps: allApps.filter((app) => allowed.has(app.name)).map(enrich),
           tools: allTools.filter((tool) => allowed.has(tool.appName)),
         });
       })));
