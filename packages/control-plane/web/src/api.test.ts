@@ -1,4 +1,14 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import * as Query from "effect/ui/Query";
+
+const runApi = async <A>(use: (api: import("./api").ControlPlaneApi["Service"]) => Effect.Effect<A, unknown>) => {
+  const { ControlPlaneApi, transport } = await import("./api");
+  const program = Effect.flatMap(ControlPlaneApi, use);
+  return Effect.runPromise(program.pipe(Effect.provide(Layer.provide(ControlPlaneApi.layer, transport))));
+};
 
 const fetchMock = vi.fn<typeof fetch>();
 vi.stubGlobal("fetch", fetchMock);
@@ -19,9 +29,9 @@ describe("control-plane API", () => {
       error: "forbidden",
       error_description: "App secrets for tickets require an app admin or superadmin",
     }, { status: 403 }));
-    const { api, errorMessage } = await import("./api");
+    const { errorMessage } = await import("./api");
 
-    const error = await api.secrets("tickets").then(
+    const error = await runApi((api) => api.secrets("tickets")).then(
       () => { throw new Error("Expected the request to fail"); },
       (cause: unknown) => cause,
     );
@@ -39,9 +49,9 @@ describe("control-plane API", () => {
       configured: true,
     }];
     fetchMock.mockResolvedValue(Response.json({ providers }));
-    const { api } = await import("./api");
 
-    await expect(api.providers()).resolves.toEqual({ providers });
+
+    await expect(runApi((api) => api.providers)).resolves.toEqual({ providers });
   });
 
   it("decodes proxied-secret and webhook logos", async () => {
@@ -71,10 +81,10 @@ describe("control-plane API", () => {
     fetchMock
       .mockResolvedValueOnce(Response.json({ integrations }))
       .mockResolvedValueOnce(Response.json({ sources }));
-    const { api } = await import("./api");
 
-    await expect(api.integrations()).resolves.toEqual({ integrations });
-    await expect(api.eventSources()).resolves.toEqual({ sources });
+
+    await expect(runApi((api) => api.integrations)).resolves.toEqual({ integrations });
+    await expect(runApi((api) => api.eventSources)).resolves.toEqual({ sources });
   });
 
   it("surfaces missing webhook delivery mappings", async () => {
@@ -82,9 +92,9 @@ describe("control-plane API", () => {
       error: "delivery_credential_not_configured",
       error_description: "App tickets has no webhook delivery credential in connections.config.ts",
     }, { status: 400 }));
-    const { api, errorMessage } = await import("./api");
+    const { errorMessage } = await import("./api");
 
-    const error = await api.subscribeEvent({ app: "tickets", source: "github" }).then(
+    const error = await runApi((api) => api.subscribeEvent({ app: "tickets", source: "github" })).then(
       () => { throw new Error("Expected the request to fail"); },
       (cause: unknown) => cause,
     );
@@ -107,10 +117,10 @@ describe("control-plane API", () => {
     fetchMock
       .mockResolvedValueOnce(Response.json({ granted: true }, { status: 201 }))
       .mockResolvedValueOnce(Response.json(subscription, { status: 201 }));
-    const { api } = await import("./api");
 
-    await api.grantIntegration("openai", "tickets");
-    await expect(api.subscribeEvent({ app: "tickets", source: "github" })).resolves.toEqual(subscription);
+
+    await runApi((api) => api.grantIntegration("openai", "tickets"));
+    await expect(runApi((api) => api.subscribeEvent({ app: "tickets", source: "github" }))).resolves.toEqual(subscription);
   });
 
   it("accepts successful 201 app member and scaffold responses", async () => {
@@ -119,18 +129,18 @@ describe("control-plane API", () => {
     fetchMock
       .mockResolvedValueOnce(Response.json(member, { status: 201 }))
       .mockResolvedValueOnce(Response.json(scaffold, { status: 201 }));
-    const { api } = await import("./api");
 
-    await expect(api.addAclMember("tickets", "user-1", "member")).resolves.toEqual(member);
-    await expect(api.scaffold("tickets")).resolves.toEqual(scaffold);
+
+    await expect(runApi((api) => api.addAclMember("tickets", "user-1", "member"))).resolves.toEqual(member);
+    await expect(runApi((api) => api.scaffold("tickets"))).resolves.toEqual(scaffold);
   });
 
   it("preserves the message and status of API errors", async () => {
     const body = { error: "Preview access is managed on tickets" };
     fetchMock.mockResolvedValue(Response.json(body, { status: 409 }));
-    const { api } = await import("./api");
 
-    await expect(api.setVisibility("tickets-pr-1", "restricted")).rejects.toMatchObject({
+
+    await expect(runApi((api) => api.setVisibility("tickets-pr-1", "restricted"))).rejects.toMatchObject({
       status: 409,
       body,
       message: body.error,
@@ -139,16 +149,16 @@ describe("control-plane API", () => {
 
   it("handles a non-JSON gateway failure as an HTTP error", async () => {
     fetchMock.mockResolvedValue(new Response("<h1>Bad Gateway</h1>", { status: 502 }));
-    const { api } = await import("./api");
 
-    await expect(api.apps()).rejects.toMatchObject({ status: 502, message: "HTTP 502" });
+
+    await expect(runApi((api) => api.apps)).rejects.toMatchObject({ status: 502, message: "HTTP 502" });
   });
 
   it("maps a 401 to an expired session before decoding its body", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 401 }));
-    const { api, isUnauthenticated } = await import("./api");
+    const { isUnauthenticated } = await import("./api");
 
-    const error = await api.me().catch((cause: unknown) => cause);
+    const error = await runApi((api) => api.me).catch((cause: unknown) => cause);
     expect(isUnauthenticated(error)).toBe(true);
   });
 
@@ -165,10 +175,10 @@ describe("control-plane API", () => {
     fetchMock
       .mockResolvedValueOnce(Response.json({ users }))
       .mockResolvedValueOnce(Response.json({ granted: "user-1" }, { status: 201 }));
-    const { api } = await import("./api");
 
-    await expect(api.platformUsers()).resolves.toEqual({ users });
-    await expect(api.grantSuperadmin("user-1")).resolves.toEqual({ granted: "user-1" });
+
+    await expect(runApi((api) => api.platformUsers)).resolves.toEqual({ users });
+    await expect(runApi((api) => api.grantSuperadmin("user-1"))).resolves.toEqual({ granted: "user-1" });
   });
 
   it("decodes app siteUrl/repoUrl and ACL member display names", async () => {
@@ -204,9 +214,106 @@ describe("control-plane API", () => {
     fetchMock
       .mockResolvedValueOnce(Response.json({ apps }))
       .mockResolvedValueOnce(Response.json(acl));
-    const { api } = await import("./api");
 
-    await expect(api.apps()).resolves.toEqual({ apps });
-    await expect(api.appAcl("test10")).resolves.toEqual(acl);
+
+    await expect(runApi((api) => api.apps)).resolves.toEqual({ apps });
+    await expect(runApi((api) => api.appAcl("test10"))).resolves.toEqual(acl);
+  });
+
+  it("keeps the configured API origin and includes the session cookie", async () => {
+    fetchMock.mockResolvedValue(Response.json({ actor: null, auth: "on" }));
+    await runApi((api) => api.me);
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url instanceof URL ? url.href : url).toBe("http://api.test/auth/me");
+    expect(init?.credentials).toBe("include");
+  });
+
+  it("encodes Redacted secret values only at the HTTP boundary", async () => {
+    fetchMock.mockResolvedValue(Response.json({}));
+    const value = Redacted.make("do-not-log");
+    await runApi((api) => api.putSecret({ reference: "OPENAI_API_KEY", value, app: "tickets" }));
+
+    const request = fetchMock.mock.calls[0]![1]!;
+    const body = typeof request.body === "string"
+      ? request.body
+      : request.body instanceof Uint8Array
+      ? new TextDecoder().decode(request.body)
+      : "{}";
+    expect(JSON.parse(body)).toEqual({
+      reference: "OPENAI_API_KEY",
+      value: "do-not-log",
+      app: "tickets",
+    });
+    expect(Redacted.value(value)).toBe("do-not-log");
+  });
+
+  it("retries a query twice after non-401 failures", async () => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ error: "temporary" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ error: "temporary" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ apps: [] }));
+    const { ControlPlaneApi, ControlPlaneAuthBoundary, transport } = await import("./api");
+    const { Apps } = await import("./data/apps");
+    const dependencies = Layer.merge(ControlPlaneApi.layer, ControlPlaneAuthBoundary.layer).pipe(
+      Layer.provide(transport),
+    );
+    const layer = Layer.merge(Apps.layer, Query.layer()).pipe(Layer.provide(dependencies));
+
+    const result = await Effect.runPromise(Effect.scoped(Apps.get({}).pipe(Effect.provide(layer))));
+    expect(result).toEqual({ apps: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry a 401 and invokes the auth boundary", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 401 }));
+    const { ControlPlaneApi, ControlPlaneAuthBoundary, transport } = await import("./api");
+    const { Apps } = await import("./data/apps");
+    const unauthenticated = vi.fn(() => Effect.void);
+    const dependencies = Layer.merge(
+      ControlPlaneApi.layer,
+      Layer.succeed(ControlPlaneAuthBoundary, { unauthenticated }),
+    ).pipe(Layer.provide(transport));
+    const layer = Layer.merge(Apps.layer, Query.layer()).pipe(Layer.provide(dependencies));
+
+    const error = await Effect.runPromise(Effect.scoped(Apps.get({}).pipe(
+      Effect.provide(layer),
+      Effect.flip,
+    )));
+    expect(error._tag).toBe("UnauthenticatedError");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(unauthenticated).toHaveBeenCalledOnce();
+  });
+
+  it("bootstraps anonymous, authenticated, and auth-off sessions", async () => {
+    const { loadSessionEffect } = await import("./session");
+    const { ControlPlaneApi, transport } = await import("./api");
+    const provide = Layer.provide(ControlPlaneApi.layer, transport);
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    await expect(Effect.runPromise(loadSessionEffect.pipe(Effect.provide(provide)))).resolves.toEqual({
+      authOn: true,
+      actor: null,
+      isSuperadmin: false,
+    });
+
+    fetchMock.mockResolvedValueOnce(Response.json({
+      actor: { sub: "user-1", name: "Ada" },
+      auth: "on",
+      isSuperadmin: false,
+    }));
+    await expect(Effect.runPromise(loadSessionEffect.pipe(Effect.provide(provide)))).resolves.toEqual({
+      authOn: true,
+      actor: { sub: "user-1", name: "Ada" },
+      isSuperadmin: false,
+    });
+
+    fetchMock.mockResolvedValueOnce(Response.json({ actor: null, auth: "off" }));
+    await expect(Effect.runPromise(loadSessionEffect.pipe(Effect.provide(provide)))).resolves.toEqual({
+      authOn: false,
+      actor: null,
+      isSuperadmin: true,
+    });
   });
 });
