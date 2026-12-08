@@ -104,6 +104,13 @@ export const AppRow = Schema.Struct({
   lastError: Schema.NullOr(Schema.String),
   previewOf: Schema.NullOr(Schema.String),
   previewPr: Schema.NullOr(Schema.String),
+  visibility: Schema.optional(Schema.Literals(["internal", "restricted"])),
+  memberCount: Schema.optional(Schema.Number),
+  toolCount: Schema.optional(Schema.Number),
+  displayTitle: Schema.optional(Schema.NullOr(Schema.String)),
+  description: Schema.optional(Schema.NullOr(Schema.String)),
+  iconUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  metadataScrapedAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type AppRow = typeof AppRow.Type;
 

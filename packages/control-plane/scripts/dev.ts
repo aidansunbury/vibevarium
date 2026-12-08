@@ -20,6 +20,7 @@
  */
 import { DEFAULT_DEV_USERS, startDevIssuer } from "@vibevarium/dev-issuer";
 import assert from "node:assert/strict";
+import { SHOWCASE_APPS, startDevShowcase, type DevShowcaseHandle } from "./dev-showcase.ts";
 import { execFile as execFileCb, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -180,6 +181,7 @@ const ensurePortlessProxy = async (): Promise<{
 
 const children: Array<{ name: string; child: ChildProcess }> = [];
 let issuerHandle: { readonly close: () => Promise<void> } | undefined;
+let showcaseHandle: DevShowcaseHandle | undefined;
 let registeredAuthAlias: string | undefined;
 let shuttingDown = false;
 
@@ -201,6 +203,9 @@ const shutdown = async (signal: string) => {
   ));
   if (issuerHandle !== undefined) {
     await issuerHandle.close().catch(() => undefined);
+  }
+  if (showcaseHandle !== undefined) {
+    await showcaseHandle.close().catch(() => undefined);
   }
   if (registeredAuthAlias !== undefined) {
     await runPortless(["alias", "--remove", registeredAuthAlias]).catch(() => undefined);
@@ -444,6 +449,44 @@ const registered = await fetch(`${controlLocalUrl}/apps`, {
   body: JSON.stringify({ name: APP_NAME, url: `${appLocalUrl}/mcp` }),
 });
 assert.ok(registered.ok, `register failed: ${registered.status} ${await registered.text()}`);
+
+// Seed public + private showcase apps with real HTML + SVG favicons so discovery scrapes them live.
+if (process.env.SEED_GALLERY !== "0") {
+  const showcase = await startDevShowcase(SHOWCASE_APPS);
+  showcaseHandle = showcase;
+  for (const demo of SHOWCASE_APPS) {
+    const regRes = await fetch(`${controlLocalUrl}/apps`, {
+      method: "POST",
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: demo.name,
+        url: showcase.appMcpUrl(demo.name),
+        repoUrl: demo.repoUrl,
+        ...(demo.previewOf === undefined ? {} : { previewOf: demo.previewOf }),
+        ...(demo.previewPr === undefined ? {} : { previewPr: demo.previewPr }),
+      }),
+    });
+    assert.ok(regRes.ok, `seed register ${demo.name} failed: ${regRes.status}`);
+
+    if (demo.previewOf === undefined && demo.visibility === "restricted") {
+      await fetch(`${controlLocalUrl}/apps/${encodeURIComponent(demo.name)}/acl/visibility`, {
+        method: "PUT",
+        headers: adminHeaders,
+        body: JSON.stringify({ visibility: "restricted" }),
+      });
+    }
+    if (demo.previewOf === undefined && demo.members !== undefined) {
+      for (const member of demo.members) {
+        await fetch(`${controlLocalUrl}/apps/${encodeURIComponent(demo.name)}/acl/members`, {
+          method: "POST",
+          headers: adminHeaders,
+          body: JSON.stringify(member),
+        });
+      }
+    }
+  }
+  console.log(`[dev] showcase      ${showcaseHandle.baseUrl} (${SHOWCASE_APPS.length} seeded public/private apps)`);
+}
 
 const discovered = await fetch(`${controlLocalUrl}/discover`, {
   method: "POST",

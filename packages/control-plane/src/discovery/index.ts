@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import { describeClientError } from "../mcp.ts";
 import { Registry, type AppRegistration } from "../registry/index.ts";
 import { Directory } from "./directory.ts";
+import { scrapeSiteMetadata } from "./metadata.ts";
 
 export interface DiscoverySuccess {
   readonly name: string;
@@ -102,6 +103,30 @@ export class Discovery extends Context.Service<Discovery, {
         const discoveredAt = DateTime.formatIso(yield* DateTime.now);
         yield* directory.replaceForApp(app.name, remote.tools, discoveredAt);
         yield* registry.markUp(app.name, discoveredAt);
+
+        // Best-effort favicon + HTML title/description scrape; never fails discovery.
+        const siteUrl = app.url.replace(/\/mcp\/?$/, "");
+        const scraped = yield* scrapeSiteMetadata({
+          siteUrl,
+          timeoutMs: Math.min(options.timeoutMs, 3_000),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+
+        if (scraped.displayTitle !== null || scraped.description !== null || scraped.icon !== null) {
+          yield* registry.updateMetadata(app.name, {
+            ...(scraped.displayTitle === null ? {} : { displayTitle: scraped.displayTitle }),
+            ...(scraped.description === null ? {} : { description: scraped.description }),
+            ...(scraped.icon === null
+              ? {}
+              : {
+                iconData: scraped.icon.data,
+                iconContentType: scraped.icon.contentType,
+                iconHash: scraped.icon.hash,
+                iconSourceUrl: scraped.icon.sourceUrl,
+              }),
+            metadataScrapedAt: scraped.scrapedAt,
+          });
+        }
+
         return {
           name: app.name,
           status: "up",

@@ -36,6 +36,14 @@ export const apps = pgTable("registry_apps", {
   settings: jsonb("settings").$type<AppSettings>().notNull().default({}),
   /** Generation counter for HMAC-derived per-app OTLP ingest tokens (starts at 1; bump to rotate). */
   telemetryKeyVersion: integer("telemetry_key_version").notNull().default(1),
+  /** Scraped site metadata & cached favicon for the app gallery. */
+  displayTitle: text("display_title"),
+  description: text("description"),
+  iconData: text("icon_data"),
+  iconContentType: text("icon_content_type"),
+  iconHash: text("icon_hash"),
+  iconSourceUrl: text("icon_source_url"),
+  metadataScrapedAt: timestamp("metadata_scraped_at", { withTimezone: true, mode: "string" }),
 });
 
 export const appOidcRegistrations = pgTable("app_oidc_registrations", {
