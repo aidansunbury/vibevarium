@@ -103,4 +103,96 @@ describe("dev-issuer", () => {
       nonce: "nonce-123"
     })
   })
+
+  it("supports interactive user picker, dedicated client credentials, resource audience, refresh rotation, and logout", async () => {
+    const interactive = await startDevIssuer({
+      port: 0,
+      audiences: ["https://api.vibevarium.local/mcp"],
+      clients: [{ clientId: "vibevarium-gui", clientSecret: "gui-secret" }],
+      interactiveLogin: true
+    })
+    try {
+      const verifier = randomUUID().replaceAll("-", "").repeat(2)
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
+      const challenge = base64url.encode(new Uint8Array(digest))
+      const authUrl = new URL(`${interactive.issuer}/authorize`)
+      authUrl.searchParams.set("response_type", "code")
+      authUrl.searchParams.set("client_id", "vibevarium-gui")
+      authUrl.searchParams.set("redirect_uri", "http://127.0.0.1:4100/auth/callback")
+      authUrl.searchParams.set("scope", "openid profile email offline_access")
+      authUrl.searchParams.set("resource", "https://api.vibevarium.local/mcp")
+      authUrl.searchParams.set("code_challenge", challenge)
+      authUrl.searchParams.set("code_challenge_method", "S256")
+      authUrl.searchParams.set("state", "st-1")
+
+      const picker = await fetch(authUrl, { redirect: "manual" })
+      expect(picker.status).toBe(200)
+      const html = await picker.text()
+      expect(html).toContain("Ada Lovelace")
+      expect(html).toContain("Grace Hopper")
+
+      const submitted = await fetch(`${interactive.issuer}/authorize`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          ...Object.fromEntries(authUrl.searchParams.entries()),
+          selected_sub: "dev-admin"
+        }),
+        redirect: "manual"
+      })
+      expect(submitted.status).toBe(303)
+      const callback = new URL(submitted.headers.get("location")!)
+      expect(callback.searchParams.get("state")).toBe("st-1")
+
+      const tokenResponse = await fetch(`${interactive.issuer}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: callback.searchParams.get("code")!,
+          client_id: "vibevarium-gui",
+          client_secret: "gui-secret",
+          redirect_uri: "http://127.0.0.1:4100/auth/callback",
+          code_verifier: verifier,
+          resource: "https://api.vibevarium.local/mcp"
+        })
+      })
+      expect(tokenResponse.status).toBe(200)
+      const tokens = await tokenResponse.json() as {
+        access_token: string
+        id_token: string
+        refresh_token?: string
+      }
+      expect(tokens.refresh_token).toEqual(expect.any(String))
+      expect(decodeJwt(tokens.id_token)).toMatchObject({
+        sub: "dev-admin",
+        name: "Ada Lovelace",
+        email: "ada@vibevarium.local",
+        aud: "https://api.vibevarium.local/mcp"
+      })
+
+      const refreshed = await fetch(`${interactive.issuer}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: "vibevarium-gui",
+          client_secret: "gui-secret",
+          refresh_token: tokens.refresh_token!
+        })
+      })
+      expect(refreshed.status).toBe(200)
+      const refreshedTokens = await refreshed.json() as { refresh_token?: string }
+      expect(refreshedTokens.refresh_token).not.toBe(tokens.refresh_token)
+
+      const logout = await fetch(
+        `${interactive.issuer}/api/logout?post_logout_redirect_uri=${encodeURIComponent("http://127.0.0.1:4100/")}`,
+        { redirect: "manual" }
+      )
+      expect(logout.status).toBe(302)
+      expect(logout.headers.get("location")).toBe("http://127.0.0.1:4100/")
+    } finally {
+      await interactive.close()
+    }
+  })
 })

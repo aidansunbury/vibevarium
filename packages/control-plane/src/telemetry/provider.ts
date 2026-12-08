@@ -96,14 +96,18 @@ export interface TelemetryProviderInfo {
 
 export class TelemetryError extends Error {
   readonly _tag = "TelemetryError";
+  readonly status: number;
+  readonly code: string;
   constructor(
-    readonly status: number,
-    readonly code: string,
+    status: number,
+    code: string,
     message: string,
     options?: ErrorOptions,
   ) {
     super(message, options);
     this.name = "TelemetryError";
+    this.status = status;
+    this.code = code;
   }
 }
 

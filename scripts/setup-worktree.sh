@@ -49,7 +49,6 @@ fi
 
 pnpm install --frozen-lockfile
 
-# The dev server serves this build; dist/ is not present in a fresh worktree.
-pnpm --dir packages/control-plane gui:build
-
 # Add future worktree initialization (code generation, migrations, etc.) here.
+# Local dev (`pnpm dev`) serves the GUI via Vite HMR + Portless, so building
+# web/dist during worktree creation is no longer necessary.
