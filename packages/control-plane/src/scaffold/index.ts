@@ -320,6 +320,8 @@ export class Scaffold extends Context.Service<Scaffold, {
         }
         : undefined;
 
+      const reservedSubdomains = new Set(["api", "auth", "platform", "www", "router", "registry", "control"]);
+
       const requirements = Effect.fnUntraced(function*(name: string) {
         if (!dnsLabel.test(name)) {
           return yield* Effect.fail(new ScaffoldError(400, "Invalid DNS-label-safe app name"));
@@ -327,7 +329,9 @@ export class Scaffold extends Context.Service<Scaffold, {
         const registered = Option.isSome(yield* registry.get(name));
         const repositoryExists = git.repoExists === undefined ? false : yield* git.repoExists(name);
         const hostname = options.cloudflare === undefined ? undefined : `${name}.${options.cloudflare.domain}`;
-        const domainExists = hostname === undefined
+        const usesWildcardEdge = options.cloudflare?.dispatchNamespace !== undefined;
+        const reserved = reservedSubdomains.has(name);
+        const domainExists = hostname === undefined || usesWildcardEdge
           ? false
           : yield* Effect.tryPromise({
               try: async () => {
@@ -341,6 +345,7 @@ export class Scaffold extends Context.Service<Scaffold, {
               },
               catch: (cause) => new ScaffoldError(502, `Could not verify ${hostname}: ${String(cause)}`),
             });
+        const domainAvailable = !reserved && !domainExists;
         const checks: ReadonlyArray<ScaffoldRequirement> = [
           {
             id: "registry",
@@ -359,9 +364,13 @@ export class Scaffold extends Context.Service<Scaffold, {
           {
             id: "domain",
             label: "Domain",
-            available: !domainExists,
+            available: domainAvailable,
             detail: hostname === undefined
               ? "Custom domain is not used by this target"
+              : reserved
+              ? `Reserved platform hostname: ${hostname}`
+              : usesWildcardEdge
+              ? `Routed via Edge Gateway: ${hostname}`
               : domainExists ? `Domain already resolves: ${hostname}` : `Domain is available: ${hostname}`,
           },
         ];

@@ -390,10 +390,20 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
     return { kind: "app", name: label };
   };
 
-  const dispatchToApp = (appName: string, request: Request, actor?: VerifiedEdgeActor): Promise<Response> => {
+  const dispatchToApp = async (appName: string, request: Request, actor?: VerifiedEdgeActor): Promise<Response> => {
     const forwarded = sanitizeAndForward(request, appName, actor);
-    const worker = deps.dispatcher.get(appName, {}, { limits: { cpuMs: userWorkerCpuMs } });
-    return worker.fetch(forwarded);
+    try {
+      const worker = deps.dispatcher.get(appName, {}, { limits: { cpuMs: userWorkerCpuMs } });
+      return await worker.fetch(forwarded);
+    } catch (error) {
+      return jsonResponse(
+        {
+          error: "app_dispatch_failed",
+          error_description: `Could not dispatch to app '${appName}': ${error instanceof Error ? error.message : String(error)}`,
+        },
+        502,
+      );
+    }
   };
 
   return async (request: Request): Promise<Response> => {
