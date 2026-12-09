@@ -1,6 +1,6 @@
-# Terrarium control plane — node 22, pnpm workspace, tsx.
-# Build context MUST be the monorepo root (compose sets context: ../../).
-# NOTE: the control-plane GUI is served from Cloudflare at platform.<domain>,
+# Vibevarium control plane — node 22, pnpm workspace, tsx.
+# Build context MUST be the monorepo root (ECS infra passes packages/infra/../../..).
+# NOTE: the control-plane GUI is served from CloudFront at platform.<domain>,
 # NOT this image — only the app template's SPA is built here (for the scaffold).
 
 # ── Stage 1b: build the app template's SPA (shipped into generated apps by the
@@ -34,7 +34,6 @@ COPY packages/dev-issuer/package.json packages/dev-issuer/
 COPY packages/fake-oauth/package.json packages/fake-oauth/
 COPY packages/cli/package.json packages/cli/
 COPY packages/template-cloudflare/package.json packages/template-cloudflare/
-COPY packages/connections/package.json packages/connections/
 COPY packages/edge-gateway/package.json packages/edge-gateway/
 
 # Install all workspace deps (control-plane has heavy transitive deps)

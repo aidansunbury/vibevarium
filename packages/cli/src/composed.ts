@@ -1,3 +1,10 @@
+/**
+ * Workspace dev/test fixture: static CLI composition directly importing the
+ * local `@vibevarium/template` tickets fixture.
+ *
+ * NOT shipped in release binaries. The real published CLI is `src/dynamic.ts`,
+ * which discovers apps and MCP tools dynamically from the control plane.
+ */
 import type { Exposable } from "@alchemy.run/domain/Cli";
 import { toCli } from "@alchemy.run/domain/Cli";
 import { TicketsApi } from "@vibevarium/template/TicketsApi.api";

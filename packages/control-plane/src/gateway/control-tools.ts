@@ -23,7 +23,6 @@ import { AppSecrets } from "../integrations/app-secrets.ts";
 import { Provisioning, ProvisionSpec } from "../provisioning/index.ts";
 import { Registry } from "../registry/index.ts";
 import { RESERVED_APP_NAME } from "../reserved.ts";
-import { Scaffold } from "../scaffold/index.ts";
 import {
   queryAppErrors,
   queryAppLogs,
@@ -100,7 +99,6 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
   // runtime). Option so a server build without the Acl/Auth/Telemetry layer still answers.
   const aclOption = yield* Effect.serviceOption(Acl);
   const authOption = yield* Effect.serviceOption(Auth);
-  const scaffoldOption = yield* Effect.serviceOption(Scaffold);
   const telemetryOption = yield* Effect.serviceOption(TelemetryProvider);
   const relayCacheOption = yield* Effect.serviceOption(TelemetryRelayCache);
   const appSecretsOption = yield* Effect.serviceOption(AppSecrets);
@@ -204,7 +202,7 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
     tool: new McpSchema.Tool({
       name: CONTROL_DELETE_APP,
       description:
-        "Delete a registered app or PR preview: tears down its Cloudflare resources (Worker, custom domain, D1 database, optional R2 bucket), Casdoor credentials, any child previews, and its control-plane registry entry. Optionally deletes the source repository when `deleteRepo` is true (defaults to false; previews never delete the parent repository).",
+        "Enqueue durable, resumable teardown of a registered app or PR preview across Cloudflare resources (Worker, custom domain, D1 database, optional R2 bucket), Casdoor credentials, any child previews, and its control-plane registry entry. Optionally deletes the source repository when `deleteRepo` is true (defaults to false; previews never delete the parent repository). Poll progress with `control_job_status`.",
       inputSchema: {
         type: "object",
         properties: {
@@ -228,9 +226,6 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
             deleteRepo: Schema.optional(Schema.Boolean),
           }),
         )(payload).pipe(Effect.mapError(invalidArguments));
-        if (Option.isNone(scaffoldOption)) {
-          return errorResult("Scaffold service is not available on this control plane");
-        }
         const access = yield* resolveCallerAccess(authOption);
         if (Option.isSome(aclOption) && access._tag === "actor") {
           const existing = yield* registry.get(name);
@@ -238,8 +233,8 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
           const isAdmin = yield* aclOption.value.isAdmin(aclTarget, access.sub);
           if (!isAdmin) return errorResult(`Admin access required to delete ${name}`);
         }
-        return yield* scaffoldOption.value.remove(name, { deleteRepo: deleteRepo === true }).pipe(
-          Effect.map((removed) => jsonResult(removed)),
+        return yield* provisioning.startTeardown(name, { deleteRepo: deleteRepo === true }).pipe(
+          Effect.map((started) => jsonResult(started)),
           Effect.catch((error) => Effect.succeed(errorResult(error.message))),
         );
       }),
@@ -248,10 +243,10 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: CONTROL_JOB_STATUS,
-      description: "Get a provision job's status and step states by jobId.",
+      description: "Get a provision, deploy, or teardown job's status and step states by jobId.",
       inputSchema: {
         type: "object",
-        properties: { jobId: { type: "string", description: "Job id from control_provision_app." } },
+        properties: { jobId: { type: "string", description: "Job id from control_provision_app or control_delete_app." } },
         required: ["jobId"],
         additionalProperties: false,
       },
@@ -263,7 +258,7 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
         const { jobId } = yield* Schema.decodeUnknownEffect(Schema.Struct({ jobId: Schema.String }))(
           payload,
         ).pipe(Effect.mapError(invalidArguments));
-        return yield* provisioning.get(jobId).pipe(
+        return yield* provisioning.getJob(jobId).pipe(
           Effect.map((status) => jsonResult(status)),
           Effect.catch((error) => Effect.succeed(errorResult(error.message))),
         );

@@ -58,6 +58,7 @@ import {
   deployPreviewHandler,
   provisionHandler,
   syncAppAccessHandler,
+  teardownAppHandler,
   teardownPreviewHandler,
 } from "./jobs/handlers.ts";
 import { previewWebhookRoutes } from "./previews/webhook.ts";
@@ -125,7 +126,7 @@ export interface ControlPlaneOptions {
    */
   readonly telemetry?: Partial<PlatformConfig["telemetry"]> | undefined;
   /**
-   * Real GUI login (Logto auth-code + PKCE, cookie session). When set, the
+   * Real GUI login (OIDC auth-code + PKCE, cookie session). When set, the
    * /auth/* routes are mounted and ops endpoints accept the GUI session cookie
    * in addition to bearer tokens.
    */
@@ -441,15 +442,15 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     databasePath: options.databasePath,
   });
   // ACL (docs/previews-and-acl.md Part 2): the control plane owns the policy.
-  // TERRARIUM_SUPERADMINS seeds the env-based superadmin list; the
-  // platform_roles table holds runtime grants. Both are checked.
+  // VIBEVARIUM_SUPERADMINS (legacy alias: TERRARIUM_SUPERADMINS) seeds the
+  // env-based superadmin list; the platform_roles table holds runtime grants.
   // Gateway discovery M2M is included in systemSubs so restricted app Workers
   // continue allowing scheduled MCP tool & authz manifest discovery.
   const discoverySystemSubs = options.discoveryM2M === undefined
     ? []
     : [options.discoveryM2M.clientId, "admin/vibevarium-discovery"];
   const aclLayer = Acl.layer({
-    superadmins: (process.env.TERRARIUM_SUPERADMINS ?? "")
+    superadmins: (process.env.VIBEVARIUM_SUPERADMINS ?? process.env.TERRARIUM_SUPERADMINS ?? "")
       .split(",")
       .map((part) => part.trim())
       .filter((part) => part.length > 0),
@@ -505,13 +506,11 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         Layer.provide(secretsLayer),
       );
 
-  // Provisioning (docs/internal/provisioning.md): the config service + job engine. The
+  // Provisioning + durable teardown: the config service + job engine. The
   // config layer parses env (Effect Config) once; provisioning consumes it,
   // the store, the scaffold pipeline, and the SecretsProvider for capability
-  // validation. One shared scaffold layer serves both the legacy /scaffold
-  // routes and the new /provisioning routes (Scaffold.layer needs the
-  // registry/directory/discovery/proxy/McpServer services, which the outer
-  // `routes` provideMerge already supplies at runtime).
+  // validation. All provisioning (POST /provisioning) and app teardown
+  // (DELETE /apps/:name) run durably on JobRunner.
   const configLayer = PlatformConfigService.layer;
   const credentialsLayer = Credentials.layer.pipe(
     Layer.provide(Layer.mergeAll(databaseLayer, aclLayer)),
@@ -520,7 +519,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const controlPlaneBaseUrl = (options.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`).replace(/\/+$/, "");
   const oauthBrokerLayer = OAuthBroker.layer({
     issuer: controlPlaneBaseUrl,
-    defaultResource: options.oidc?.audience ?? `https://api.vibevarium.com/mcp`,
+    defaultResource: options.oidc?.audience ?? `${controlPlaneBaseUrl}/mcp`,
     signingSecret:
       options.oauthBrokerSigningSecret ??
       process.env.OAUTH_BROKER_SIGNING_KEY ??
@@ -559,7 +558,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     Layer.provide(githubLayer),
   );
   const deployWorkflowRef = options.githubOidc?.allowedWorkflowRef ?? process.env.GITHUB_DEPLOY_WORKFLOW_REF ?? DEFAULT_ALLOWED_WORKFLOW_REF;
-  const deployAudience = (options.githubOidc?.audience || options.baseUrl || "https://api.vibevarium.com").replace(/\/+$/, "");
+  const deployAudience = (options.githubOidc?.audience || controlPlaneBaseUrl).replace(/\/+$/, "");
   const telemetrySigningSecret = options.telemetry?.signingSecret ?? process.env.TELEMETRY_SIGNING_SECRET;
   const telemetryBaseUrl = controlPlaneBaseUrl;
   const telemetryProviderLayer: Layer.Layer<TelemetryProvider> =
@@ -624,6 +623,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     const deployApp = yield* deployAppHandler;
     const deployPreview = yield* deployPreviewHandler({ dashboardBaseUrl });
     const teardownPreview = yield* teardownPreviewHandler({ dashboardBaseUrl });
+    const teardownApp = yield* teardownAppHandler;
     const syncAppAccess = yield* syncAppAccessHandler;
     return Layer.succeed(
       Handlers,
@@ -634,6 +634,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
           deploy_app: deployApp,
           deploy_preview: deployPreview,
           teardown_preview: teardownPreview,
+          teardown_app: teardownApp,
           sync_app_access: syncAppAccess,
         },
       }),
@@ -712,7 +713,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     deployRoutes({
       oidc: options.githubOidc ?? {
         audience: deployAudience,
-        repositoryOwner: options.scaffold?.github?.org ?? process.env.GITHUB_ORG ?? "terrarium-sandbox",
+        repositoryOwner: options.scaffold?.github?.org ?? process.env.GITHUB_ORG ?? "",
         allowedWorkflowRef: deployWorkflowRef,
       },
       cloudflare: options.scaffold?.cloudflare === undefined
@@ -739,7 +740,6 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     ),
     jobRunnerWorkerLayer,
     authFlowRoutes(authEnabled).pipe(Layer.provide(aclLayer)),
-    Scaffold.routes(makeGated({ authEnabled, guiAuthEnabled })).pipe(Layer.provide(scaffoldLayer)),
     Provisioning.routes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
       Layer.provide(aclLayer),
       Layer.provide(provisioningLayer),
@@ -773,7 +773,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       // The unified /proxy/:target/* dispatches to provider connections when
       // the target is a registered provider.
       Layer.provide(connectionsLayer),
-      // SECRETS_PROVIDER=aws|env (default env) — see SECRETS-SPIKE.md
+      // SECRETS_PROVIDER=aws|env (default env)
       Layer.provide(Layer.unwrap(Effect.sync(SecretsProvider.layerFromEnv))),
     ),
     connectionRoutes({
@@ -806,7 +806,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
 
   const mcpGate = mcpGateRoutes({
     baseUrl: controlPlaneBaseUrl,
-    resource: options.oidc?.audience ?? `https://api.vibevarium.com/mcp`,
+    resource: options.oidc?.audience ?? `${controlPlaneBaseUrl}/mcp`,
     authEnabled,
     issuer: options.oidc?.issuer,
     advertiseBroker: options.advertiseOAuthBroker ?? guiAuthEnabled,
@@ -819,10 +819,9 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     HttpRouter.add("GET", "/health", HttpServerResponse.text("ok")),
     // Config provenance for ops/debugging — key NAMES and providers only,
     // never values. Ungated intentionally (same trust level as /health).
-    // See SECRETS-SPIKE.md.
     HttpRouter.add("GET", "/config-check", Effect.gen(function*() {
       const keys = [
-        ["TERRARIUM_ISSUER", process.env.TERRARIUM_ISSUER],
+        ["VIBEVARIUM_ISSUER", process.env.VIBEVARIUM_ISSUER ?? process.env.TERRARIUM_ISSUER],
         ["CONTROL_PLANE_ISSUER", process.env.CONTROL_PLANE_ISSUER],
         ["CONTROL_PLANE_AUDIENCE", process.env.CONTROL_PLANE_AUDIENCE],
         ["GIT_PROVIDER", process.env.GIT_PROVIDER],
@@ -835,7 +834,6 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         ["CLOUDFLARE_ZONE_ID", process.env.CLOUDFLARE_ZONE_ID],
         ["CLOUDFLARE_WORKERS_SUBDOMAIN", process.env.CLOUDFLARE_WORKERS_SUBDOMAIN],
         ["CLOUDFLARE_DISPATCH_NAMESPACE", process.env.CLOUDFLARE_DISPATCH_NAMESPACE],
-        ["ROUTER_KV_NAMESPACE_ID", process.env.ROUTER_KV_NAMESPACE_ID],
         ["EDGE_GATEWAY_SECRET", process.env.EDGE_GATEWAY_SECRET],
         ["OAUTH_BROKER_SIGNING_KEY", process.env.OAUTH_BROKER_SIGNING_KEY],
         ["CASDOOR_ISSUER", process.env.CASDOOR_ISSUER],

@@ -60,51 +60,55 @@ const registerPlaceholderTools = Layer.effectDiscard(
   }),
 );
 
+const resolveDomain = () => {
+  if (dispatchNamespace !== undefined) return { namespace: dispatchNamespace, domain: null };
+  if (process.env.APP_HOSTNAME === undefined) return { domain: null };
+  const zoneId = process.env.CLOUDFLARE_ZONE_ID?.trim();
+  if (!zoneId) {
+    throw new Error("APP_HOSTNAME requires CLOUDFLARE_ZONE_ID when not deploying to a dispatch namespace");
+  }
+  return {
+    domain: {
+      name: process.env.APP_HOSTNAME,
+      zoneId,
+    },
+  };
+};
+
+const envValue = (primary: string, legacy: string): string | undefined =>
+  process.env[primary] ?? process.env[legacy];
+
+const edgeMode = envValue("VIBEVARIUM_EDGE_MODE", "TERRARIUM_EDGE_MODE");
+const issuer = envValue("VIBEVARIUM_ISSUER", "TERRARIUM_ISSUER");
+const platformAudience = envValue("VIBEVARIUM_PLATFORM_AUDIENCE", "TERRARIUM_PLATFORM_AUDIENCE");
+const m2mClientId = envValue("VIBEVARIUM_M2M_CLIENT_ID", "TERRARIUM_M2M_CLIENT_ID");
+const m2mClientSecret = envValue("VIBEVARIUM_M2M_CLIENT_SECRET", "TERRARIUM_M2M_CLIENT_SECRET");
+const eventsSecretEnv = envValue("VIBEVARIUM_EVENTS_SECRET", "TERRARIUM_EVENTS_SECRET");
+
 export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
   "AppWorker",
   {
     name: process.env.WORKER_NAME ?? "vibevarium-app",
     main: import.meta.url,
-    ...(dispatchNamespace !== undefined
-      ? { namespace: dispatchNamespace, domain: null }
-      : {
-          domain: process.env.APP_HOSTNAME === undefined
-            ? null
-            : {
-                name: process.env.APP_HOSTNAME,
-                zoneId: process.env.CLOUDFLARE_ZONE_ID ?? "c6ae3b555628f3c6c0fb3883c479dcc4",
-              },
-        }),
+    ...resolveDomain(),
     assets: {
       directory: "./web/dist",
       runWorkerFirst: workerFirstPaths,
       notFoundHandling: "single-page-application",
     },
     env: {
-      ...(process.env.TERRARIUM_EDGE_MODE === undefined
-        ? {}
-        : { TERRARIUM_EDGE_MODE: process.env.TERRARIUM_EDGE_MODE }),
+      ...(edgeMode === undefined ? {} : { VIBEVARIUM_EDGE_MODE: edgeMode }),
       ...(process.env.OTEL_EXPORTER_OTLP_ENDPOINT === undefined
         ? {}
         : { OTEL_EXPORTER_OTLP_ENDPOINT: process.env.OTEL_EXPORTER_OTLP_ENDPOINT }),
       ...(process.env.OTEL_EXPORTER_OTLP_HEADERS === undefined
         ? {}
         : { OTEL_EXPORTER_OTLP_HEADERS: Redacted.make(process.env.OTEL_EXPORTER_OTLP_HEADERS) }),
-      ...(process.env.TERRARIUM_ISSUER === undefined
-        ? {}
-        : { TERRARIUM_ISSUER: process.env.TERRARIUM_ISSUER }),
-      ...(process.env.TERRARIUM_PLATFORM_AUDIENCE === undefined
-        ? {}
-        : { TERRARIUM_PLATFORM_AUDIENCE: process.env.TERRARIUM_PLATFORM_AUDIENCE }),
-      ...(process.env.TERRARIUM_M2M_CLIENT_ID === undefined
-        ? {}
-        : { TERRARIUM_M2M_CLIENT_ID: process.env.TERRARIUM_M2M_CLIENT_ID }),
-      ...(process.env.TERRARIUM_M2M_CLIENT_SECRET === undefined
-        ? {}
-        : { TERRARIUM_M2M_CLIENT_SECRET: Redacted.make(process.env.TERRARIUM_M2M_CLIENT_SECRET) }),
-      ...(process.env.TERRARIUM_EVENTS_SECRET === undefined
-        ? {}
-        : { TERRARIUM_EVENTS_SECRET: process.env.TERRARIUM_EVENTS_SECRET }),
+      ...(issuer === undefined ? {} : { VIBEVARIUM_ISSUER: issuer }),
+      ...(platformAudience === undefined ? {} : { VIBEVARIUM_PLATFORM_AUDIENCE: platformAudience }),
+      ...(m2mClientId === undefined ? {} : { VIBEVARIUM_M2M_CLIENT_ID: m2mClientId }),
+      ...(m2mClientSecret === undefined ? {} : { VIBEVARIUM_M2M_CLIENT_SECRET: Redacted.make(m2mClientSecret) }),
+      ...(eventsSecretEnv === undefined ? {} : { VIBEVARIUM_EVENTS_SECRET: eventsSecretEnv }),
     },
   },
   Effect.gen(function*() {

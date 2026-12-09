@@ -22,7 +22,7 @@ case "${arch}" in
   arm64 | aarch64) target_arch="arm64" ;;
   *) echo "Unsupported architecture: ${arch}" >&2; exit 1 ;;
 esac
-cli_name="${TERRARIUM_CLI_NAME:-vibevarium}"
+cli_name="${VIBEVARIUM_CLI_NAME:-${TERRARIUM_CLI_NAME:-vibevarium}}"
 artifact="${cli_name}-${target_os}-${target_arch}"
 
 if ! command -v gh > /dev/null 2>&1; then

@@ -12,7 +12,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { allocatePort } from "../src/scaffold/processes.ts";
-import type { ScaffoldResult } from "../src/scaffold/index.ts";
 
 const execFileAsync = promisify(execFile);
 const delay = promisify(setTimeout);
@@ -117,8 +116,8 @@ try {
         DISCOVERY_TIMEOUT_MS: "10000",
         CALL_TIMEOUT_MS: "10000",
         DISCOVERY_TOKEN: discoveryToken,
-        TERRARIUM_ISSUER: issuer.issuer,
-        TERRARIUM_APPS_ROOT: appsRoot,
+        VIBEVARIUM_ISSUER: issuer.issuer,
+        VIBEVARIUM_APPS_ROOT: appsRoot,
       },
       stdio: ["ignore", log, log],
     });
@@ -127,14 +126,25 @@ try {
   }
   await waitForControlPlane(controlPlaneUrl, controlPlane);
 
-  const scaffoldResponse = await postJson(`${controlPlaneUrl}/scaffold`, { name: "expenses" });
-  assert.equal(scaffoldResponse.response.status, 201, JSON.stringify(scaffoldResponse.json));
-  const scaffold = scaffoldResponse.json as ScaffoldResult;
-  generatedProcessId = scaffold.processId;
+  const provisionResponse = await postJson(`${controlPlaneUrl}/provisioning`, { name: "expenses" });
+  assert.equal(provisionResponse.response.status, 202, JSON.stringify(provisionResponse.json));
+  const { jobId } = provisionResponse.json as { jobId: string };
+  let jobStatus: { status: string; result?: { name: string; url: string; repoUrl: string }; error?: string } | undefined;
+  for (let i = 0; i < 60; i++) {
+    const res = await fetch(`${controlPlaneUrl}/provisioning/${encodeURIComponent(jobId)}`);
+    jobStatus = await res.json() as typeof jobStatus;
+    if (jobStatus?.status === "succeeded" || jobStatus?.status === "failed" || jobStatus?.status === "dead") break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  assert.equal(jobStatus?.status, "succeeded", JSON.stringify(jobStatus));
+  const scaffold = {
+    name: jobStatus!.result!.name,
+    url: jobStatus!.result!.url,
+    repoUrl: jobStatus!.result!.repoUrl,
+    audience,
+    processId: 0,
+  };
   assert.equal(scaffold.name, "expenses");
-  assert.equal(scaffold.audience, audience);
-  assert.equal(scaffold.directoryEntry.tools.length, 4);
-  assert.equal(scaffold.directoryEntry.app.status, "up");
 
   const initialCommit = await execFileAsync("git", [
     "-C",
@@ -202,7 +212,6 @@ try {
       processId: scaffold.processId,
       initialCommit: initialCommit.stdout.trim(),
       directoryEntry: {
-        app: scaffold.directoryEntry.app,
         tools: expensesTools.map((tool) => ({
           remoteName: tool.remoteName,
           gatewayName: tool.gatewayName,

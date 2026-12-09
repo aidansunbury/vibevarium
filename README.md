@@ -30,7 +30,7 @@ automatic discovery by the platform. Apps are grown from a single template —
 Effect UI SPA + typed Effect backend — so the contract never varies, only the
 starting shape.
 
-- **Control plane** (`platform.$TERRARIUM_DOMAIN`) — provision, inspect, and
+- **Control plane** (`platform.$VIBEVARIUM_DOMAIN`) — provision, inspect, and
   prune apps; the meta-MCP aggregates every app's tools into one gateway.
 - **Auth** — OIDC-only boundary; one platform token opens the gateway and
   every app, with per-app grants revocable in the control plane. Swap the
@@ -45,10 +45,11 @@ starting shape.
 There is no vibevarium cloud. The software is the product: fork the repo,
 bring your own AWS + Cloudflare + GitHub, and deploy.
 
-- **[docs/setup.md](./docs/setup.md)** — three paths: local dev
-  (zero-infrastructure, emulators prove every flow), AWS production (EC2 + RDS
-  + Secrets Manager, one `deploy.sh`), and an experimental Cloudflare-hosted
-  control plane.
+- **[docs/setup.md](./docs/setup.md)** — local dev (zero-infrastructure,
+  emulators prove every flow) and AWS production (ECS Fargate + RDS +
+  CloudFront + Secrets Manager via Alchemy).
+- **[docs/deployment.md](./docs/deployment.md)** — production stack layout,
+  CI/CD, database rotation, and verification.
 - **[docs/customization.md](./docs/customization.md)** — the domain knob,
   auth-provider swaps, connections, secrets, theming, templates.
 
@@ -69,12 +70,14 @@ the mark is a glass apothecary jar whose sprout leaves are `</>` — see
 ```
 apps/                  grown + in-progress app instances
 packages/
-  control-plane/       the gardener: provisioning, registry, gateway, MCP
-  template-cloudflare/ the starter seed every app grows from
+  control-plane/       the gardener: provisioning, registry, gateway, MCP, connections
+  edge-gateway/        Cloudflare Workers for Platforms edge dispatch worker
+  template-cloudflare/ the production starter seed every app grows from
+  template/            local Node test/dev fixture (used by pnpm dev & integration tests)
   ui/                  design system (botanical-print theme, components)
-  cli/                 the vibevarium binary
-  infra/               AWS infrastructure (Alchemy)
-  auth, connections/   platform services
+  cli/                 the vibevarium binary (dynamic CLI + local dev composed fixture)
+  infra/               AWS ECS Fargate + Cloudflare infrastructure (Alchemy)
+  auth/                OIDC auth & JWT verification middleware
 docs/                  public guides (setup, customization)
 docs/internal/         working notes (git-ignored — stays local, not public)
 assets/branding/       the brand spec + logo (tracked, public)

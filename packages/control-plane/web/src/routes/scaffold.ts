@@ -285,7 +285,7 @@ export const ScaffoldWizardNoDeps = Html.component({
             onChange: (checked) => ScaffoldMessage.ChangedFeature({ feature: "hyperdrive", checked }),
           }),
           !report.features.r2.enabled && !report.features.hyperdrive.enabled && h.p.class("text-xs text-muted-foreground").children(
-            "No optional features are enabled in the platform config. Set TERRARIUM_FEATURES to offer more.",
+            "No optional features are enabled in the platform config. Set VIBEVARIUM_FEATURES to offer more.",
           ),
         ),
         model.step === 4 && h.div.class("grid gap-2 text-sm").children(

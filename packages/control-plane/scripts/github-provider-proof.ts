@@ -20,11 +20,13 @@ const required = (key: string) => {
   return value;
 };
 const name = process.env.PROOF_REPO_NAME ?? `vibevarium-git-proof-${process.pid}`;
-const org = "vibevarium-sandbox";
+const org = required("GITHUB_ORG");
+const installationId = Number.parseInt(required("GITHUB_APP_INSTALLATION_ID"), 10);
+if (Number.isNaN(installationId)) throw new Error("GITHUB_APP_INSTALLATION_ID must be a number");
 const options = {
   appId: required("GITHUB_APP_ID"),
   privateKeyPath: resolve(root, required("GITHUB_APP_PRIVATE_KEY_PATH")),
-  installationId: 184285119,
+  installationId,
   org,
   appsRoot: join(root, "apps"),
 };

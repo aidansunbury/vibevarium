@@ -60,7 +60,6 @@ export const CommandsLive = Layer.mergeAll(
   Platform.UpdateUserAccounts.layer,
   Platform.GrantSuperadmin.layer,
   Provisioning.Provision.layer,
-  Provisioning.Scaffold.layer,
   Provisioning.UpdateAppSettings.layer,
   Provisioning.CreatePreview.layer,
   Connections.StartConnection.layer,

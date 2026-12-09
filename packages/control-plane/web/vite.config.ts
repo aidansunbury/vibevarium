@@ -12,7 +12,6 @@ const target = process.env.CONTROL_PLANE_TARGET || "http://127.0.0.1:4100";
  */
 const SPA_DOCUMENT_ROUTES = [
   /^\/apps\/[^/]+\/?$/,
-  /^\/scaffold\/?$/,
   /^\/connections\/?$/,
 ];
 
@@ -25,7 +24,7 @@ export default defineConfig({
     allowedHosts: [".localhost", "127.0.0.1"],
     proxy: {
       // Dev mode: the SPA calls the control plane's API through the Vite proxy.
-      "^/(apps|directory|discover|scaffold|integrations|connections|grants|proxy|whoami|mcp|health|auth|events|platform|provisioning|previews|secrets|me|telemetry|otel|config-check|\\.well-known|deploys)(/|$)": {
+      "^/(apps|directory|discover|integrations|connections|grants|proxy|whoami|mcp|health|auth|events|jobs|platform|provisioning|previews|secrets|me|telemetry|otel|config-check|\\.well-known|deploys)(/|$)": {
         target,
         changeOrigin: false,
         bypass(req) {

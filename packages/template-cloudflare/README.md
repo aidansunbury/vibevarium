@@ -38,8 +38,9 @@ compact signed session ID.
 
 ## Optional auth seam
 
-Auth is off by default. Set `TERRARIUM_ISSUER` (and optionally
-`TERRARIUM_AUDIENCE`, default `<app>.vibevarium.local`) at deploy/dev time and
+Auth is off by default. Set `VIBEVARIUM_EDGE_MODE=on` (or `VIBEVARIUM_ISSUER`
+and optionally `VIBEVARIUM_AUDIENCE`, default `<app>.vibevarium.local`; legacy
+`TERRARIUM_*` aliases are also accepted) at deploy/dev time and
 every API surface requires a bearer token from that issuer — verified against
 its OIDC discovery document + JWKS. `/health` and `/auth/status` stay public;
 the SPA reads `/auth/status` to decide whether the session applies (the root

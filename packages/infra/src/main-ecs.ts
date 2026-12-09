@@ -8,19 +8,30 @@ import EdgeGatewayWorker, { AppsDispatchNamespace } from "@vibevarium/edge-gatew
 import { EcsInfra } from "./ecs.ts";
 
 // ECS Fargate stack for the Vibevarium auth server + control plane.
-// Deploy alongside the EC2 stack, verify healthy, cut DNS over, retire EC2.
 //
-//   TERRARIUM_DOMAIN       — root domain (e.g. vibevarium.com)
-//   ACM_CERTIFICATE_ARN    — ACM cert covering api.<domain> + auth.<domain>
-//   CASDOOR_ADMIN_PASSWORD_ARN — full SM ARN of the casdoor admin password secret
-//   AWS_PROFILE            — AWS CLI profile (e.g. givefront-dev)
-//   AWS_REGION             — AWS region (e.g. us-east-1)
+// Required env vars:
+//   VIBEVARIUM_DOMAIN            — root domain (legacy alias: TERRARIUM_DOMAIN)
+//   CLOUDFLARE_ACCOUNT_ID        — Cloudflare account ID
+//   CLOUDFLARE_ZONE_ID           — Cloudflare zone ID for the root domain
+//   CLOUDFLARE_WORKERS_SUBDOMAIN — Cloudflare workers.dev subdomain
+//   GITHUB_ORG                   — GitHub organization for provisioned app repos
+//   GITHUB_APP_INSTALLATION_ID   — GitHub App installation ID for the org
+//   ACM_CERTIFICATE_ARN          — ACM cert covering api.<domain> + auth.<domain>
+//   CASDOOR_ADMIN_PASSWORD_ARN   — full SM ARN of the casdoor admin password secret
+//   CLOUDFLARE_API_TOKEN_ARN     — full SM ARN of the Cloudflare API token secret
+//   SECRETS_POLICY_ARN           — IAM managed policy ARN for Secrets Manager access
+//   AWS_REGION                   — AWS region (default us-east-1)
+//
+// Optional env vars:
+//   CLOUDFLARE_DISPATCH_NAMESPACE — WfP dispatch namespace (default vibevarium-apps)
+//   SECRETS_PREFIX                — Secrets Manager prefix (default /vibevarium/prod/)
 
-const requireEnv = (name: string) =>
+const requireEnv = (name: string, fallbackName?: string) =>
   Effect.gen(function* () {
-    const value = process.env[name];
+    const value = process.env[name] || (fallbackName ? process.env[fallbackName] : undefined);
     if (!value) {
-      return yield* Effect.die(new Error(`Missing required env var: ${name}`));
+      const label = fallbackName ? `${name} (or ${fallbackName})` : name;
+      return yield* Effect.die(new Error(`Missing required env var: ${label}`));
     }
     return value;
   });
@@ -32,8 +43,15 @@ export default Alchemy.Stack(
     state: AWS.state(),
   },
   Effect.gen(function* () {
-    const domain = yield* requireEnv("TERRARIUM_DOMAIN");
+    const domain = yield* requireEnv("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN");
+    const cloudflareAccountId = yield* requireEnv("CLOUDFLARE_ACCOUNT_ID");
     const zoneId = yield* requireEnv("CLOUDFLARE_ZONE_ID");
+    const cloudflareWorkersSubdomain = yield* requireEnv("CLOUDFLARE_WORKERS_SUBDOMAIN");
+    const githubOrg = yield* requireEnv("GITHUB_ORG", "VIBEVARIUM_GITHUB_ORG");
+    const githubAppInstallationId = yield* requireEnv(
+      "GITHUB_APP_INSTALLATION_ID",
+      "VIBEVARIUM_GITHUB_APP_INSTALLATION_ID",
+    );
     const certificateArn = yield* requireEnv("ACM_CERTIFICATE_ARN");
 
     // The monorepo root is the Docker build context (the control-plane
@@ -44,12 +62,22 @@ export default Alchemy.Stack(
     const casdoorAdminPasswordArn = yield* requireEnv("CASDOOR_ADMIN_PASSWORD_ARN");
     const cloudflareApiTokenArn = yield* requireEnv("CLOUDFLARE_API_TOKEN_ARN");
     const secretsPolicyArn = yield* requireEnv("SECRETS_POLICY_ARN");
+    const awsRegion = process.env.AWS_REGION || "us-east-1";
 
     const ecs = yield* EcsInfra({
       controlPlaneContext,
       controlPlaneDockerfile,
       domain,
+      cloudflareAccountId,
       zoneId,
+      cloudflareWorkersSubdomain,
+      ...(process.env.CLOUDFLARE_DISPATCH_NAMESPACE
+        ? { cloudflareDispatchNamespace: process.env.CLOUDFLARE_DISPATCH_NAMESPACE }
+        : {}),
+      githubAppInstallationId,
+      githubOrg,
+      awsRegion,
+      ...(process.env.SECRETS_PREFIX ? { secretsPrefix: process.env.SECRETS_PREFIX } : {}),
       certificateArn,
       casdoorAdminPasswordArn,
       cloudflareApiTokenArn,

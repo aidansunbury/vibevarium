@@ -73,7 +73,8 @@ export const materializeCloudflareTemplate = async (
     include: ["src", "alchemy.run.ts"],
   }, null, 2)}\n`;
   files[".env.example"] = [
-    "CLOUDFLARE_ACCOUNT_ID=7bbaa8f97d6ababf1a5e29eb79491ce3",
+    "CLOUDFLARE_ACCOUNT_ID=",
+    "CLOUDFLARE_ZONE_ID=",
     `WORKER_NAME=${name}`,
     `D1_DATABASE_NAME=${name}-data`,
     `STACK_NAME=vibevarium-${name}`,

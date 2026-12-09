@@ -19,9 +19,8 @@ if (process.env.RDS_HOST !== undefined) {
 }
 
 // SECRETS_PROVIDER=aws: resolve runtime config (GITHUB_APP_*, CLOUDFLARE_API_TOKEN,
-// LOGTO_*, DATABASE_URL) from Secrets Manager into process.env before the
-// config layer parses it. No-op for env mode (default) — local dev is
-// unchanged. See SECRETS-SPIKE.md + DB-SPIKE.md.
+// GUI_APP_*, DATABASE_URL, …) from Secrets Manager into process.env before the
+// config layer parses it. No-op for env mode (default) — local dev is unchanged.
 await loadBootSecrets();
 // Validate static connection metadata and all credential slug references before
 // environment/capability parsing or any server layer is started.
@@ -42,7 +41,7 @@ const server = Layer.effectDiscard(HttpServer.logAddress).pipe(
     host: config.host,
     baseUrl: config.baseUrl,
     // DATABASE_URL (prod: RDS postgres://…, injected from SM at boot) wins;
-    // DATABASE_PATH remains the PGlite local-dev fallback. See DB-SPIKE.md.
+    // DATABASE_PATH remains the PGlite local-dev fallback.
     databaseUrl: config.databaseUrl,
     databasePath: config.databasePath,
     discoveryIntervalMs: config.discoveryIntervalMs,
@@ -86,7 +85,6 @@ const server = Layer.effectDiscard(HttpServer.logAddress).pipe(
               workersSubdomain: config.cloudflare.workersSubdomain,
               domain: config.domain,
               dispatchNamespace: config.cloudflare.dispatchNamespace,
-              routerNamespaceId: config.cloudflare.routerNamespaceId,
               zoneId: config.cloudflare.zoneId,
             },
           }),

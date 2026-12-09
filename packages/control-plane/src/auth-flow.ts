@@ -1,7 +1,7 @@
 /**
  * Authorization-code + PKCE login for the control-plane GUI against the
  * configured OIDC issuer (Casdoor by default; WorkOS AuthKit under
- * `TERRARIUM_AUTH_PROVIDER=workos`). The browser only holds an opaque, signed
+ * `VIBEVARIUM_AUTH_PROVIDER=workos`). The browser only holds an opaque, signed
  * httpOnly cookie. Sessions and pending logins are durable database rows;
  * tokens and PKCE verifiers are encrypted with SESSION_ENCRYPTION_KEY.
  *

@@ -9,17 +9,31 @@ export interface EcsInfraOptions {
   readonly controlPlaneContext: string;
   /** Absolute path to the control-plane Dockerfile (dockerfile resolves cwd-relative). */
   readonly controlPlaneDockerfile: string;
-  /** The domain (e.g. vibevarium.com) — drives the api./auth. hostnames. */
+  /** The domain (e.g. internal.example.com) — drives the api./auth./platform. hostnames. */
   readonly domain: string;
+  /** Cloudflare account ID for app deployments. */
+  readonly cloudflareAccountId: string;
   /** Cloudflare zone that owns the API and auth records. */
   readonly zoneId: string;
+  /** Cloudflare workers.dev subdomain for app deployments. */
+  readonly cloudflareWorkersSubdomain: string;
+  /** Cloudflare Workers for Platforms Dispatch Namespace for user Workers. */
+  readonly cloudflareDispatchNamespace?: string;
+  /** GitHub App installation ID for provisioning app repositories. */
+  readonly githubAppInstallationId: string;
+  /** GitHub organization where provisioned app repositories are created. */
+  readonly githubOrg: string;
+  /** AWS region for Secrets Manager reads. */
+  readonly awsRegion: string;
+  /** AWS Secrets Manager prefix (default `/vibevarium/prod/`). */
+  readonly secretsPrefix?: string;
   /** ACM certificate ARN for the shared 443 listener (covers api. + auth.). */
   readonly certificateArn: string;
   /** Full SM ARN of the casdoor admin password secret. */
   readonly casdoorAdminPasswordArn: string;
   /** Full SM ARN of the Cloudflare API token. */
   readonly cloudflareApiTokenArn: string;
-  /** Managed policy ARN granting the task role SM read+write on /vibevarium/prod/*. */
+  /** Managed policy ARN granting the task role SM read+write on the configured prefix. */
   readonly secretsPolicyArn: string;
   /** Commit SHA reported by the control plane for deployment verification. */
   readonly deployedGitSha: string;
@@ -28,18 +42,15 @@ export interface EcsInfraOptions {
 }
 
 /**
- * ECS Fargate infrastructure for the Vibevarium auth server + control plane.
- *
- * Replaces the single-EC2 docker-compose stack:
+ * ECS Fargate infrastructure for the Vibevarium auth server + control plane:
  * - One VPC (2 AZs, public + private subnets, no NAT).
  * - One RDS Postgres in the private subnets (control_plane + casdoor DBs).
  * - One ECS Fargate cluster. Two services, each a pre-built registry image:
  *     - casdoor (casbin/casdoor image) → auth.<domain>
  *     - control-plane (our ECR image)   → api.<domain>
  * - A stack-owned shared public ALB with a 443/HTTPS listener (ACM cert);
- *   each service attaches a host rule for its domain. TLS terminates at the
- *   ALB — the EC2 stack's Caddy is dropped.
- * - A task IAM role with Secrets Manager read+write on /vibevarium/prod/*.
+ *   each service attaches a host rule for its domain and terminates TLS at the ALB.
+ * - A task IAM role with Secrets Manager read+write on the configured secrets prefix.
  * - The RDS SG allows Postgres from the ECS tasks' SG.
  */
 export const EcsInfra = (options: EcsInfraOptions) =>
@@ -235,26 +246,26 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         PORT: "4100",
         RDS_HOST: db.endpointAddress,
         HOST: "0.0.0.0",
-        TERRARIUM_AUTH_PROVIDER: "casdoor",
-        TERRARIUM_FEATURES: "r2",
-        TERRARIUM_ISSUER: `https://auth.${options.domain}/orgs/vibevarium`,
+        VIBEVARIUM_AUTH_PROVIDER: "casdoor",
+        VIBEVARIUM_FEATURES: "r2",
+        VIBEVARIUM_ISSUER: `https://auth.${options.domain}/orgs/vibevarium`,
         CASDOOR_ISSUER: `https://auth.${options.domain}/orgs/vibevarium`,
         CONTROL_PLANE_BASE_URL: `https://api.${options.domain}`,
         GUI_ORIGIN: `https://platform.${options.domain}`,
         COOKIE_DOMAIN: `.${options.domain}`,
         PLATFORM_OIDC_AUDIENCE: `https://api.${options.domain}/mcp`,
         GIT_PROVIDER: "github",
-        GITHUB_APP_INSTALLATION_ID: "184285119",
-        GITHUB_ORG: "terrarium-sandbox",
-        CLOUDFLARE_ACCOUNT_ID: "7bbaa8f97d6ababf1a5e29eb79491ce3",
-        CLOUDFLARE_WORKERS_SUBDOMAIN: "modal-opencode-test",
-        CLOUDFLARE_ZONE_ID: "c6ae3b555628f3c6c0fb3883c479dcc4",
-        CLOUDFLARE_DISPATCH_NAMESPACE: "vibevarium-apps",
+        GITHUB_APP_INSTALLATION_ID: options.githubAppInstallationId,
+        GITHUB_ORG: options.githubOrg,
+        CLOUDFLARE_ACCOUNT_ID: options.cloudflareAccountId,
+        CLOUDFLARE_WORKERS_SUBDOMAIN: options.cloudflareWorkersSubdomain,
+        CLOUDFLARE_ZONE_ID: options.zoneId,
+        CLOUDFLARE_DISPATCH_NAMESPACE: options.cloudflareDispatchNamespace ?? "vibevarium-apps",
         ALCHEMY_HOME: "/data/alchemy-home",
-        TERRARIUM_DOMAIN: options.domain,
+        VIBEVARIUM_DOMAIN: options.domain,
         SECRETS_PROVIDER: "aws",
-        AWS_REGION: "us-east-1",
-        SECRETS_PREFIX: "/vibevarium/prod/",
+        AWS_REGION: options.awsRegion,
+        SECRETS_PREFIX: options.secretsPrefix ?? "/vibevarium/prod/",
         DISCOVERY_INTERVAL_MS: "30000",
         DEPLOYED_GIT_SHA: options.deployedGitSha,
       },

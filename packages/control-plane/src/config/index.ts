@@ -52,9 +52,33 @@ export type AuthProvider = typeof AuthProvider.Type;
 export const TelemetryProviderKind = Schema.Literals(["none", "axiom", "memory"]);
 export type TelemetryProviderKind = typeof TelemetryProviderKind.Type;
 
+/** Read `primary` (`VIBEVARIUM_*`), falling back to `legacy` (`TERRARIUM_*`) only when `primary` is unset. */
+const envString = (primary: string, legacy: string) =>
+  Config.String(primary).pipe(Config.orElse(() => Config.String(legacy)));
+
+/** Read non-empty `primary`, falling back to `legacy` when `primary` is unset or empty. */
+const envNonEmpty = (primary: string, legacy: string) =>
+  Config.NonEmptyString(primary).pipe(Config.orElse(() => Config.NonEmptyString(legacy)));
+
+/** Decode a schema from `primary` (falling back to `legacy` only when `primary` is unset). */
+const envSchema = <A>(schema: Schema.Decoder<A>, primary: string, legacy: string) =>
+  envString(primary, legacy).pipe(
+    Config.mapEffect((raw) =>
+      Schema.decodeUnknownEffect(schema)(raw).pipe(
+        Effect.mapError((cause) =>
+          new Config.ConfigError({
+            _tag: "InvalidData",
+            path: [primary],
+            description: cause.message,
+          } as never),
+        ),
+      ),
+    ),
+  );
+
 /** Comma-separated env list decoded to trimmed non-empty strings, validated against `literals`. "none" yields []. */
-const csvLiterals = <L extends string>(literals: ReadonlyArray<L>, name: string) =>
-  Config.String(name).pipe(
+const csvLiterals = <L extends string>(literals: ReadonlyArray<L>, primary: string, legacy: string) =>
+  envString(primary, legacy).pipe(
     Config.map((raw) => {
       const trimmed = raw.trim();
       if (trimmed === "" || trimmed.toLowerCase() === "none") return [];
@@ -67,7 +91,7 @@ const csvLiterals = <L extends string>(literals: ReadonlyArray<L>, name: string)
         : Effect.fail(
             new Config.ConfigError({
               _tag: "InvalidData",
-              path: [name],
+              path: [primary],
               description: `invalid value(s): ${invalid.join(", ")} (expected ${literals.join(" | ")})`,
             } as never),
           );
@@ -82,11 +106,11 @@ const flatConfig = Config.all({
   port: Config.Int("PORT").pipe(Config.withDefault(4100)),
   host: Config.String("HOST").pipe(Config.withDefault("127.0.0.1")),
   baseUrl: Config.String("CONTROL_PLANE_BASE_URL").pipe(Config.withDefault("")),
-  domain: Config.String("TERRARIUM_DOMAIN").pipe(Config.withDefault("vibevarium.com")),
+  domain: envNonEmpty("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN").pipe(Config.withDefault("vibevarium.local")),
   guiDir: Config.option(Config.NonEmptyString("GUI_DIR")),
-  /** Public GUI origin when it differs from the API origin (SPA on Cloudflare). Unset → same origin. */
+  /** Public GUI origin when it differs from the API origin (SPA on CloudFront). Unset → same origin. */
   guiOrigin: Config.option(Config.NonEmptyString("GUI_ORIGIN")),
-  /** Cookie domain scope for the session cookie, e.g. `.vibevarium.com` (cross-subdomain). Unset → host-only. */
+  /** Cookie domain scope for the session cookie, e.g. `.example.com` (cross-subdomain). Unset → host-only. */
   cookieDomain: Config.option(Config.NonEmptyString("COOKIE_DOMAIN")),
 
   databaseUrl: Config.option(Config.NonEmptyString("DATABASE_URL")),
@@ -97,22 +121,22 @@ const flatConfig = Config.all({
   callTimeoutMs: Config.Int("CALL_TIMEOUT_MS").pipe(Config.withDefault(3_000)),
   discoveryToken: Config.option(Config.NonEmptyString("DISCOVERY_TOKEN")),
 
-  deployTargets: csvLiterals(["cloudflare", "aws"], "TERRARIUM_DEPLOY_TARGETS").pipe(
+  deployTargets: csvLiterals(["cloudflare", "aws"], "VIBEVARIUM_DEPLOY_TARGETS", "TERRARIUM_DEPLOY_TARGETS").pipe(
     Config.withDefault(["cloudflare"] as Array<DeployTarget>),
   ),
-  database: Config.schema(DatabaseOption, "TERRARIUM_DATABASE").pipe(
+  database: envSchema(DatabaseOption, "VIBEVARIUM_DATABASE", "TERRARIUM_DATABASE").pipe(
     Config.withDefault("cf-d1" as DatabaseOption),
   ),
-  features: csvLiterals(["r2", "hyperdrive"], "TERRARIUM_FEATURES").pipe(
+  features: csvLiterals(["r2", "hyperdrive"], "VIBEVARIUM_FEATURES", "TERRARIUM_FEATURES").pipe(
     Config.withDefault([] as Array<Feature>),
   ),
-  authProvider: Config.schema(AuthProvider, "TERRARIUM_AUTH_PROVIDER").pipe(
+  authProvider: envSchema(AuthProvider, "VIBEVARIUM_AUTH_PROVIDER", "TERRARIUM_AUTH_PROVIDER").pipe(
     Config.withDefault("casdoor" as AuthProvider),
   ),
 
   startupTimeoutMs: Config.Int("APP_START_TIMEOUT_MS").pipe(Config.withDefault(20_000)),
-  appsRoot: Config.option(Config.NonEmptyString("TERRARIUM_APPS_ROOT")),
-  issuer: Config.option(Config.NonEmptyString("TERRARIUM_ISSUER")),
+  appsRoot: Config.option(envNonEmpty("VIBEVARIUM_APPS_ROOT", "TERRARIUM_APPS_ROOT")),
+  issuer: Config.option(envNonEmpty("VIBEVARIUM_ISSUER", "TERRARIUM_ISSUER")),
   connectionsRefreshSkewMs: Config.option(Config.Int("CONNECTIONS_REFRESH_SKEW_MS")),
   guiSessionTtlMs: Config.Int("GUI_SESSION_TTL_MS").pipe(Config.withDefault(7 * 24 * 60 * 60_000)),
   guiSessionRefreshSkewMs: Config.Int("GUI_SESSION_REFRESH_SKEW_MS").pipe(Config.withDefault(60_000)),
@@ -133,7 +157,6 @@ const flatConfig = Config.all({
   cloudflareZoneId: Config.option(Config.NonEmptyString("CLOUDFLARE_ZONE_ID")),
   cloudflareWorkersSubdomain: Config.option(Config.NonEmptyString("CLOUDFLARE_WORKERS_SUBDOMAIN")),
   cloudflareDispatchNamespace: Config.option(Config.NonEmptyString("CLOUDFLARE_DISPATCH_NAMESPACE")),
-  routerKvNamespaceId: Config.option(Config.NonEmptyString("ROUTER_KV_NAMESPACE_ID")),
   edgeGatewaySecret: Config.option(Config.NonEmptyString("EDGE_GATEWAY_SECRET")),
   oauthBrokerSigningKey: Config.option(Config.NonEmptyString("OAUTH_BROKER_SIGNING_KEY")),
   alchemyHome: Config.option(Config.NonEmptyString("ALCHEMY_HOME")),
@@ -150,7 +173,7 @@ const flatConfig = Config.all({
   githubAppPrivateKeyPath: Config.option(Config.NonEmptyString("GITHUB_APP_PRIVATE_KEY_PATH")),
   githubAppPrivateKey: Config.option(Config.NonEmptyString("GITHUB_APP_PRIVATE_KEY")),
   githubAppInstallationId: Config.option(Config.Int("GITHUB_APP_INSTALLATION_ID")),
-  githubOrg: Config.String("GITHUB_ORG").pipe(Config.withDefault("terrarium-sandbox")),
+  githubOrg: Config.option(Config.NonEmptyString("GITHUB_ORG")),
 
   workosClientId: Config.option(Config.NonEmptyString("WORKOS_CLIENT_ID")),
   workosApiKey: Config.option(Config.NonEmptyString("WORKOS_API_KEY")),
@@ -242,7 +265,6 @@ export interface PlatformConfig {
         readonly alchemyHome: string;
         readonly workersSubdomain: string;
         readonly dispatchNamespace?: string | undefined;
-        readonly routerNamespaceId?: string | undefined;
         readonly zoneId: string;
       }
     | undefined;
@@ -330,9 +352,6 @@ export interface PlatformConfig {
 }
 
 const normalizeIssuer = (issuer: string) => issuer.replace(/\/+$/, "");
-// Casdoor's issuer is the origin root (no path): discovery at
-// <issuer>/.well-known/openid-configuration, DCR at <issuer>/api/oauth/register.
-const DEFAULT_ISSUER = "https://auth.vibevarium.com";
 
 const hasAwsCredentials = () =>
   process.env.AWS_ACCESS_KEY_ID !== undefined ||
@@ -391,7 +410,7 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
   const issuer =
     authProvider === "workos"
       ? workosIssuer
-      : normalizeIssuer(flat.casdoorIssuer !== "" ? flat.casdoorIssuer : DEFAULT_ISSUER);
+      : normalizeIssuer(flat.casdoorIssuer !== "" ? flat.casdoorIssuer : `https://auth.${domain}`);
   const platformAudience = get(flat.platformAudience) ?? `https://mcp.${domain}`;
 
   const guiAppSecret = get(flat.guiAppSecret);
@@ -462,7 +481,6 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
           alchemyHome: get(flat.alchemyHome) ?? "",
           workersSubdomain: get(flat.cloudflareWorkersSubdomain) ?? "",
           dispatchNamespace: get(flat.cloudflareDispatchNamespace),
-          routerNamespaceId: get(flat.routerKvNamespaceId),
           zoneId: get(flat.cloudflareZoneId) ?? "",
         };
 
@@ -481,15 +499,16 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
         };
 
   const githubAppId = get(flat.githubAppId);
+  const githubOrg = get(flat.githubOrg);
   const github =
-    flat.gitProvider !== "github" || githubAppId === undefined
+    flat.gitProvider !== "github" || githubAppId === undefined || githubOrg === undefined
       ? undefined
       : {
           appId: githubAppId,
           privateKeyPath: get(flat.githubAppPrivateKeyPath),
           privateKey: get(flat.githubAppPrivateKey),
           installationId: get(flat.githubAppInstallationId) ?? 0,
-          org: flat.githubOrg,
+          org: githubOrg,
         };
 
   // Casdoor per-app OIDC client registration uses Dynamic Client Registration
@@ -780,7 +799,7 @@ export const requiredSecretsForConfig = (flat: FlatConfig, env: NodeJS.ProcessEn
 
   if (flat.gitProvider === "github") {
     requirements.push(
-      allOf("GitHub App provisioning", "GITHUB_APP_ID"),
+      allOf("GitHub App provisioning", "GITHUB_APP_ID", "GITHUB_ORG"),
       anyOf("GitHub App provisioning", "GITHUB_APP_PRIVATE_KEY", "GITHUB_APP_PRIVATE_KEY_PATH"),
     );
   }

@@ -58,7 +58,7 @@ void describe("template-cloudflare slim edge auth & progressive RBAC", () => {
     assert.deepEqual((ok.body as { actor: Actor }).actor, actor);
   });
 
-  void it("Level 0 local dev: provides local-dev admin fallback when TERRARIUM_EDGE_MODE is off", async () => {
+  void it("Level 0 local dev: provides local-dev admin fallback when VIBEVARIUM_EDGE_MODE is off", async () => {
     const handler = requireAuth(
       Effect.map(CurrentActor, (actor) => HttpServerResponse.jsonUnsafe({ actor })),
       {},
@@ -74,7 +74,7 @@ void describe("template-cloudflare slim edge auth & progressive RBAC", () => {
   void it("Level 1: requireAppAdmin allows admin/superadmin and blocks member with 403", async () => {
     const handler = requireAuth(
       requireAppAdmin(Effect.succeed(HttpServerResponse.jsonUnsafe({ ok: true }))),
-      { TERRARIUM_EDGE_MODE: "on" },
+      { VIBEVARIUM_EDGE_MODE: "on" },
     );
 
     const memberRes = await runHandler(handler, {

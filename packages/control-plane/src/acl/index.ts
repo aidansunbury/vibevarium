@@ -17,7 +17,7 @@
  *   check and gates sensitive platform ops.
  *
  * Superadmin has two sources, either suffices:
- * - the `TERRARIUM_SUPERADMINS` env var (comma-separated subs), and
+ * - the `VIBEVARIUM_SUPERADMINS` env var (comma-separated subs; legacy alias: `TERRARIUM_SUPERADMINS`), and
  * - the `platform_roles` table (runtime grants).
  */
 import { randomBytes } from "node:crypto";
@@ -189,7 +189,7 @@ export class Acl extends Context.Service<Acl, {
   readonly canAccess: (app: string, userSub: string) => Effect.Effect<boolean>;
   /** Superadmin OR an admin member row (the creator seed is an admin row too). */
   readonly isAdmin: (app: string, userSub: string) => Effect.Effect<boolean>;
-  /** Env seed (TERRARIUM_SUPERADMINS) OR a platform_roles row. */
+  /** Env seed (VIBEVARIUM_SUPERADMINS / TERRARIUM_SUPERADMINS) OR a platform_roles row. */
   readonly isSuperadmin: (userSub: string) => Effect.Effect<boolean>;
   /** Grant a platform superadmin role (superadmin-gated at the route). */
   readonly grantSuperadmin: (sub: string) => Effect.Effect<void>;

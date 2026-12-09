@@ -7,7 +7,11 @@ import { promisify } from "node:util";
 import { actionsStage } from "../deploys/local-state.ts";
 import { telemetryEnvForApp } from "../telemetry/tokens.ts";
 import { attempt, ScaffoldError } from "./errors.ts";
-import { teardownCloudflareResources, type CloudflareTeardownResult } from "./cloudflare-teardown.ts";
+import {
+  teardownCloudflareResources,
+  type CloudflareTeardownResult,
+  type CloudflareTeardownStepHooks,
+} from "./cloudflare-teardown.ts";
 import { r2BucketName } from "./template.ts";
 
 const execFileAsync = promisify(execFile);
@@ -19,6 +23,8 @@ export interface CloudflareDeployerOptions {
   readonly workersSubdomain: string;
   /** Base domain app hostnames hang off of, e.g. `vibevarium.com`. */
   readonly domain: string;
+  /** Cloudflare zone ID for custom domain attachments (when not using WfP). */
+  readonly zoneId?: string | undefined;
   /** Workers for Platforms Dispatch Namespace for user Workers (e.g. `vibevarium-apps`). */
   readonly dispatchNamespace?: string | undefined;
   readonly packageManager?: "pnpm" | "symlink" | undefined;
@@ -76,6 +82,7 @@ export class CloudflareDeployer {
       CI: "1",
       ALCHEMY_HOME: this.#options.alchemyHome,
       CLOUDFLARE_ACCOUNT_ID: this.#options.accountId,
+      ...(this.#options.zoneId === undefined ? {} : { CLOUDFLARE_ZONE_ID: this.#options.zoneId }),
       STACK_NAME: `vibevarium-${name}`,
       WORKER_NAME: name,
       D1_DATABASE_NAME: `${name}-data`,
@@ -84,13 +91,23 @@ export class CloudflareDeployer {
         ? {}
         : {
             CLOUDFLARE_DISPATCH_NAMESPACE: this.#options.dispatchNamespace,
+            VIBEVARIUM_EDGE_MODE: "on",
             TERRARIUM_EDGE_MODE: "on",
           }),
       R2_BUCKET_NAME: features.includes("r2") ? r2BucketName(name) : undefined,
       // Option B′: the app's own audience + the platform audience it also accepts.
+      // Emit VIBEVARIUM_* alongside legacy TERRARIUM_* aliases during transition.
+      VIBEVARIUM_AUDIENCE: `${name}.${this.#options.domain}`,
+      VIBEVARIUM_PLATFORM_AUDIENCE: `https://mcp.${this.#options.domain}`,
       TERRARIUM_AUDIENCE: `${name}.${this.#options.domain}`,
       TERRARIUM_PLATFORM_AUDIENCE: `https://mcp.${this.#options.domain}`,
       ...(identity === undefined ? {} : {
+        VIBEVARIUM_ISSUER: identity.issuer,
+        VIBEVARIUM_PLATFORM_AUDIENCE: identity.platformAudience,
+        VIBEVARIUM_CLIENT_ID: identity.oidc.clientId,
+        VIBEVARIUM_CLIENT_SECRET: identity.oidc.clientSecret,
+        VIBEVARIUM_M2M_CLIENT_ID: identity.m2m.clientId,
+        VIBEVARIUM_M2M_CLIENT_SECRET: identity.m2m.clientSecret,
         TERRARIUM_ISSUER: identity.issuer,
         TERRARIUM_PLATFORM_AUDIENCE: identity.platformAudience,
         TERRARIUM_CLIENT_ID: identity.oidc.clientId,
@@ -169,7 +186,11 @@ export class CloudflareDeployer {
     return deployment;
   }
 
-  async destroy(name: string, directory?: string): Promise<CloudflareTeardownResult> {
+  async destroy(
+    name: string,
+    directory?: string,
+    hooks?: CloudflareTeardownStepHooks,
+  ): Promise<CloudflareTeardownResult> {
     return await teardownCloudflareResources(
       {
         accountId: this.#options.accountId,
@@ -181,6 +202,7 @@ export class CloudflareDeployer {
         name,
         ...(directory === undefined ? {} : { directory }),
       },
+      hooks,
     );
   }
 }

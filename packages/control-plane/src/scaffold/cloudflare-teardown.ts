@@ -43,6 +43,17 @@ export interface CloudflareTeardownTarget {
   readonly directory?: string | undefined;
 }
 
+export type CloudflareTeardownStep = "worker" | "d1" | "r2";
+
+export interface CloudflareTeardownStepHooks {
+  /** Return true when a step already completed in an earlier attempt and should be skipped. */
+  readonly isDone?: (step: CloudflareTeardownStep) => boolean;
+  /** Called right before a resource teardown step starts. */
+  readonly onStart?: (step: CloudflareTeardownStep) => Promise<void>;
+  /** Called right after a resource teardown step finishes. */
+  readonly onDone?: (step: CloudflareTeardownStep, detail: string) => Promise<void>;
+}
+
 export interface CloudflareTeardownResult {
   readonly name: string;
   readonly customDomainsDeleted: number;
@@ -113,6 +124,7 @@ const isNotFoundEnvelope = (status: number, body: CfEnvelope<unknown> | null): b
 export const teardownCloudflareResources = async (
   options: CloudflareTeardownOptions,
   target: CloudflareTeardownTarget,
+  hooks?: CloudflareTeardownStepHooks,
 ): Promise<CloudflareTeardownResult> => {
   const token = await resolveCloudflareToken(options);
   const fetchImpl = options.fetch ?? globalThis.fetch;
@@ -169,79 +181,102 @@ export const teardownCloudflareResources = async (
     return { status: response.status, notFound: false, conflict: false, forbidden: false, body, text };
   };
 
-  // 1. Delete Worker Custom Domains matching this hostname or service.
+  // 1 & 2. Delete Worker Custom Domains + Worker script.
   let customDomainsDeleted = 0;
-  const domainsResponse = await cfRequest<ReadonlyArray<CfWorkerDomain>>(
-    "GET",
-    `/accounts/${encodeURIComponent(accountId)}/workers/domains?hostname=${encodeURIComponent(hostname)}`,
-    { allow404: true },
-  );
-  const matchingDomains = (domainsResponse.body?.result ?? []).filter(
-    (record) => record.hostname === hostname || record.service === name,
-  );
-  for (const record of matchingDomains) {
-    const deleted = await cfRequest<unknown>(
-      "DELETE",
-      `/accounts/${encodeURIComponent(accountId)}/workers/domains/${encodeURIComponent(record.id)}`,
+  let workerDeleted = false;
+  if (!hooks?.isDone?.("worker")) {
+    await hooks?.onStart?.("worker");
+    const domainsResponse = await cfRequest<ReadonlyArray<CfWorkerDomain>>(
+      "GET",
+      `/accounts/${encodeURIComponent(accountId)}/workers/domains?hostname=${encodeURIComponent(hostname)}`,
       { allow404: true },
     );
-    if (!deleted.notFound) customDomainsDeleted += 1;
-  }
+    const matchingDomains = (domainsResponse.body?.result ?? []).filter(
+      (record) => record.hostname === hostname || record.service === name,
+    );
+    for (const record of matchingDomains) {
+      const deleted = await cfRequest<unknown>(
+        "DELETE",
+        `/accounts/${encodeURIComponent(accountId)}/workers/domains/${encodeURIComponent(record.id)}`,
+        { allow404: true },
+      );
+      if (!deleted.notFound) customDomainsDeleted += 1;
+    }
 
-  // 2. Delete the Worker script (dispatch namespace when WfP is enabled, plus legacy fallback).
-  const workerPath = options.dispatchNamespace !== undefined
-    ? `/accounts/${encodeURIComponent(accountId)}/workers/dispatch/namespaces/${encodeURIComponent(options.dispatchNamespace)}/scripts/${encodeURIComponent(name)}?force=true`
-    : `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(name)}?force=true`;
-  const workerResponse = await cfRequest<unknown>(
-    "DELETE",
-    workerPath,
-    { allow404: true },
-  );
-  const workerDeleted = !workerResponse.notFound;
+    const workerPath = options.dispatchNamespace !== undefined
+      ? `/accounts/${encodeURIComponent(accountId)}/workers/dispatch/namespaces/${encodeURIComponent(options.dispatchNamespace)}/scripts/${encodeURIComponent(name)}?force=true`
+      : `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(name)}?force=true`;
+    const workerResponse = await cfRequest<unknown>(
+      "DELETE",
+      workerPath,
+      { allow404: true },
+    );
+    workerDeleted = !workerResponse.notFound;
+    await hooks?.onDone?.(
+      "worker",
+      workerDeleted
+        ? `Deleted worker ${name}${customDomainsDeleted > 0 ? ` (${customDomainsDeleted} custom domain(s))` : ""}`
+        : `Worker ${name} already absent`,
+    );
+  }
 
   // 3. Delete the per-app D1 database (`<name>-data`).
   let d1Deleted = false;
-  const d1ListResponse = await cfRequest<ReadonlyArray<CfD1Database>>(
-    "GET",
-    `/accounts/${encodeURIComponent(accountId)}/d1/database?name=${encodeURIComponent(databaseName)}`,
-    { allow404: true },
-  );
-  const matchingDatabases = (d1ListResponse.body?.result ?? []).filter((db) => db.name === databaseName);
-  for (const db of matchingDatabases) {
-    const deleted = await cfRequest<unknown>(
-      "DELETE",
-      `/accounts/${encodeURIComponent(accountId)}/d1/database/${encodeURIComponent(db.uuid)}`,
+  if (!hooks?.isDone?.("d1")) {
+    await hooks?.onStart?.("d1");
+    const d1ListResponse = await cfRequest<ReadonlyArray<CfD1Database>>(
+      "GET",
+      `/accounts/${encodeURIComponent(accountId)}/d1/database?name=${encodeURIComponent(databaseName)}`,
       { allow404: true },
     );
-    if (!deleted.notFound) d1Deleted = true;
+    const matchingDatabases = (d1ListResponse.body?.result ?? []).filter((db) => db.name === databaseName);
+    for (const db of matchingDatabases) {
+      const deleted = await cfRequest<unknown>(
+        "DELETE",
+        `/accounts/${encodeURIComponent(accountId)}/d1/database/${encodeURIComponent(db.uuid)}`,
+        { allow404: true },
+      );
+      if (!deleted.notFound) d1Deleted = true;
+    }
+    await hooks?.onDone?.("d1", d1Deleted ? `Deleted D1 ${databaseName}` : `D1 ${databaseName} already absent`);
   }
 
   // 4. Delete the optional per-app R2 bucket (`r2BucketName(<name>)`) if present.
   // Some deployments run with a Workers+D1-only token (no R2 permission), so
   // 403 on the optional R2 probe is recorded as a warning rather than fatal.
   let r2Deleted = false;
-  const r2Check = await cfRequest<unknown>(
-    "GET",
-    `/accounts/${encodeURIComponent(accountId)}/r2/buckets/${encodeURIComponent(bucketName)}`,
-    { allow404: true, allowForbidden: true },
-  );
-  if (r2Check.forbidden) {
-    warnings.push(`Skipped R2 bucket check for ${bucketName} (token lacks R2 permission)`);
-  } else if (!r2Check.notFound) {
-    const r2Delete = await cfRequest<unknown>(
-      "DELETE",
+  if (!hooks?.isDone?.("r2")) {
+    await hooks?.onStart?.("r2");
+    let r2Detail = `R2 ${bucketName} already absent`;
+    const r2Check = await cfRequest<unknown>(
+      "GET",
       `/accounts/${encodeURIComponent(accountId)}/r2/buckets/${encodeURIComponent(bucketName)}`,
-      { allow404: true, allowConflict: true, allowForbidden: true },
+      { allow404: true, allowForbidden: true },
     );
-    if (r2Delete.conflict) {
-      warnings.push(
-        `R2 bucket ${bucketName} is not empty and was not deleted (${formatCfErrors(r2Delete.body, "409 Conflict")})`,
+    if (r2Check.forbidden) {
+      const warning = `Skipped R2 bucket check for ${bucketName} (token lacks R2 permission)`;
+      warnings.push(warning);
+      r2Detail = warning;
+    } else if (!r2Check.notFound) {
+      const r2Delete = await cfRequest<unknown>(
+        "DELETE",
+        `/accounts/${encodeURIComponent(accountId)}/r2/buckets/${encodeURIComponent(bucketName)}`,
+        { allow404: true, allowConflict: true, allowForbidden: true },
       );
-    } else if (r2Delete.forbidden) {
-      warnings.push(`R2 bucket ${bucketName} could not be deleted (token lacks R2 write permission)`);
-    } else if (!r2Delete.notFound) {
-      r2Deleted = true;
+      if (r2Delete.conflict) {
+        const warning = `R2 bucket ${bucketName} is not empty and was not deleted (${formatCfErrors(r2Delete.body, "409 Conflict")})`;
+        warnings.push(warning);
+        r2Detail = warning;
+      } else if (r2Delete.forbidden) {
+        const warning = `R2 bucket ${bucketName} could not be deleted (token lacks R2 write permission)`;
+        warnings.push(warning);
+        r2Detail = warning;
+      } else if (!r2Delete.notFound) {
+        r2Deleted = true;
+        r2Detail = `Deleted R2 ${bucketName}`;
+      }
     }
+    await hooks?.onDone?.("r2", r2Detail);
   }
 
   // 5. Clean up local checkout directory if present on disk.

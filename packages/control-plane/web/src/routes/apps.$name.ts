@@ -544,7 +544,12 @@ export const AppDetailPage = AppDetailDef.make({
     },
     ClickedTeardown: ($, { preview }) => $.evolve({ tearingDown: preview }).run(
       DeleteApp.make({ name: preview, deleteRepo: false }).pipe(Command.match({
-        onSuccess: (result) => AppDetailMessage.SucceededTeardown({ preview, warnings: result.warnings ?? [] }),
+        onSuccess: (result) => AppDetailMessage.SucceededTeardown({
+          preview,
+          warnings: result.pending
+            ? [`Teardown for ${preview} is still running in the background (job ${result.jobId})`]
+            : (result.warnings ?? []),
+        }),
         onFailure: (error) => failed("teardown", error),
       })),
     ),
@@ -596,7 +601,12 @@ export const AppDetailPage = AppDetailDef.make({
     SubmittedDelete: ($) => $.model.deleting || $.model.confirmation.trim() !== $.props.route.params.name
       ? $.model
       : $.evolve({ deleting: true }).run(DeleteApp.make({ name: $.props.route.params.name, deleteRepo: $.model.deleteRepo }).pipe(Command.match({
-        onSuccess: (result) => AppDetailMessage.SucceededDelete({ repoDeleted: result.repoDeleted === true, warnings: result.warnings ?? [] }),
+        onSuccess: (result) => AppDetailMessage.SucceededDelete({
+          repoDeleted: result.repoDeleted === true,
+          warnings: result.pending
+            ? [`Teardown is continuing in the background (job ${result.jobId})`]
+            : (result.warnings ?? []),
+        }),
         onFailure: (error) => failed("delete", error),
       }))),
     SucceededUpdateSettings: ($, { field, enabled }) => $.send(ToastProvider, notify(

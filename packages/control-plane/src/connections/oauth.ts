@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as Schema from "effect/Schema";
 import type { OAuthProviderRow, OAuthSessionRow } from "../store/schema.ts";
 
-// Ported from the proven spike (packages/connections/src/oauth.ts): real PKCE,
+// Real PKCE, state/nonce, code exchange, refresh, and provider-adapter logic.
 // real authorization-code exchange, real refresh-token rotation.
 
 export const OAUTH_SESSION_TTL_MS = 15 * 60_000;

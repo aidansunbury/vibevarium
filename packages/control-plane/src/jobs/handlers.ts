@@ -21,7 +21,7 @@ import { eq } from "drizzle-orm";
 import { Database } from "../store/database.ts";
 import { SecretsProvider } from "../integrations/secrets.ts";
 import { ConnectionsConfigService } from "../config/connections-schema.ts";
-import { Scaffold } from "../scaffold/index.ts";
+import { Scaffold, type TeardownStepId } from "../scaffold/index.ts";
 import { GitProvider } from "../scaffold/git-provider.ts";
 import { asScaffoldError } from "../scaffold/errors.ts";
 import { AccessSync } from "../access-sync/index.ts";
@@ -56,6 +56,13 @@ export interface DeliverWebhookPayload {
 export interface SyncAppAccessPayload {
   readonly app: string;
   readonly revokeGithubUsernames?: ReadonlyArray<string> | undefined;
+}
+
+export interface TeardownAppPayload {
+  readonly name: string;
+  readonly deleteRepo: boolean;
+  readonly isPreview: boolean;
+  readonly previewOf?: string | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +446,104 @@ export const teardownPreviewHandler = (options: { readonly dashboardBaseUrl?: st
 
     return handler;
   });
+
+// ---------------------------------------------------------------------------
+// teardown_app (durable, resumable DELETE /apps/:name across all resources)
+// ---------------------------------------------------------------------------
+
+export const teardownStepPlan = (spec: {
+  readonly isPreview: boolean;
+  readonly deleteRepo: boolean;
+}): ReadonlyArray<{ readonly stepId: TeardownStepId; readonly label: string }> => {
+  const steps: Array<{ stepId: TeardownStepId; label: string }> = [];
+  if (!spec.isPreview) {
+    steps.push({ stepId: "previews", label: "Tear down child previews" });
+  }
+  steps.push(
+    { stepId: "casdoor", label: "Delete Casdoor credentials" },
+    { stepId: "worker", label: "Delete Worker & domains" },
+    { stepId: "d1", label: "Delete D1 database" },
+    { stepId: "r2", label: "Delete R2 bucket" },
+  );
+  if (!spec.isPreview && spec.deleteRepo) {
+    steps.push({ stepId: "github", label: "Delete GitHub repository" });
+  }
+  steps.push({ stepId: "registry", label: "Remove from registry" });
+  return steps;
+};
+
+export const teardownAppHandler = Effect.gen(function*() {
+  const scaffold = yield* Scaffold;
+
+  const handler: JobHandler = ({ job, steps, markStep }) =>
+    Effect.gen(function*() {
+      const payload = job.payload as unknown as TeardownAppPayload;
+      const done = new Set(
+        steps
+          .filter((step) => step.state === "done" || step.state === "skipped")
+          .map((step) => step.stepId),
+      );
+      let activeStepId: TeardownStepId | undefined;
+
+      const checkpoint = {
+        isDone: (stepId: TeardownStepId) => done.has(stepId),
+        onStart: (stepId: TeardownStepId) =>
+          Effect.gen(function*() {
+            activeStepId = stepId;
+            yield* markStep(stepId, "running");
+          }),
+        onDone: (stepId: TeardownStepId, detail?: string) =>
+          Effect.gen(function*() {
+            yield* markStep(stepId, "done", detail);
+            done.add(stepId);
+            if (activeStepId === stepId) activeStepId = undefined;
+          }),
+        onSkip: (stepId: TeardownStepId, detail?: string) =>
+          Effect.gen(function*() {
+            yield* markStep(stepId, "skipped", detail);
+            done.add(stepId);
+            if (activeStepId === stepId) activeStepId = undefined;
+          }),
+      };
+
+      return yield* scaffold.removeTracked(
+        payload.name,
+        { deleteRepo: payload.deleteRepo },
+        checkpoint,
+      ).pipe(
+        Effect.map((removed) =>
+          ({
+            kind: "done",
+            result: removed as unknown as Record<string, unknown>,
+          }) satisfies Outcome
+        ),
+        Effect.catch((error): Effect.Effect<Outcome> => {
+          const e = asScaffoldError(error);
+          // Already removed on an earlier attempt → idempotent success.
+          if (e.status === 404) {
+            return Effect.forEach(
+              steps.filter((step) => !done.has(step.stepId)),
+              (step) => markStep(step.stepId, "skipped", "Already removed"),
+              { discard: true },
+            ).pipe(
+              Effect.as({
+                kind: "done",
+                result: { name: payload.name, deleted: true, repoDeleted: false },
+              } satisfies Outcome),
+            );
+          }
+          const outcome: Outcome = e.status >= 500
+            ? { kind: "retry", error: e.message }
+            : { kind: "dead", error: e.message };
+          return (activeStepId === undefined ? Effect.void : markStep(activeStepId, "failed", e.message)).pipe(
+            Effect.as(outcome),
+          );
+        }),
+      );
+    });
+
+  return handler;
+});
 
 // ---------------------------------------------------------------------------
 // sync_app_access (best-effort GitHub repo + Cloudflare granular Worker IAM)

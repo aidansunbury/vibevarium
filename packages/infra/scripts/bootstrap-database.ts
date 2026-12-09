@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const stage = process.env.ALCHEMY_STAGE ?? "live_aidan";
+const stage = process.env.ALCHEMY_STAGE;
+if (!stage) throw new Error("Set ALCHEMY_STAGE (e.g. prod)");
 const stack = process.env.ALCHEMY_STACK_NAME ?? "VibevariumEcs";
 const config = process.env.ALCHEMY_CONFIG ?? "packages/infra/src/main-ecs.ts";
 const alchemy = process.env.ALCHEMY_BIN ?? "packages/infra/node_modules/alchemy/bin/alchemy.js";

@@ -4,13 +4,13 @@ import { attempt, ScaffoldError } from "./errors.ts";
 
 /**
  * Per-app OIDC client registration in Casdoor via Dynamic Client Registration
- * (RFC 7591) + registration management (RFC 7592). This replaces the Logto M2M
- * Management-API adapter (logto.ts): Casdoor's DCR endpoint is unauthenticated
- * (gated per-organization by `dcrPolicy: open`), so per-app OIDC clients are
- * created with a single POST. Dedicated machine clients use the management API.
+ * (RFC 7591) + registration management (RFC 7592). Casdoor's DCR endpoint is
+ * unauthenticated (gated per-organization by `dcrPolicy: open`), so per-app
+ * OIDC clients are created with a single POST. Dedicated machine clients use
+ * the management API.
  *
  * Why Casdoor: DCR covers today's MCP path; Casdoor also supports CIMD, so the
- * same server covers the MCP spec's forward path. See docs/redeployment-plan.md §1.
+ * same server covers the MCP spec's forward path.
  */
 export interface CasdoorAdminOptions {
   /** Casdoor issuer origin, e.g. `https://auth.vibevarium.com` (no trailing slash). */

@@ -65,17 +65,6 @@ export class Provision extends Command.Service<Provision>()("control-plane/Provi
   ));
 }
 
-export class Scaffold extends Command.Service<Scaffold>()("control-plane/Scaffold", {
-  args: { name: Schema.String },
-  success: Schema.Unknown,
-  error: ControlPlaneError,
-  invalidates: () => [AppsTag, DirectoryTag],
-}) {
-  static readonly layer = this.toLayer(Effect.map(useApi, ({ api, boundary }) => ({ name }) =>
-    withAuthBoundary(api.scaffold(name), boundary)
-  ));
-}
-
 export class AppSettings extends Query.Service<AppSettings>()("control-plane/AppSettings", {
   args: { name: Schema.String },
   success: AppSettingsResponse,

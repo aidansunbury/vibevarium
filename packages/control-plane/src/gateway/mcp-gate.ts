@@ -10,8 +10,8 @@
  *     (RFC 9728) — this is what arbitrary MCP clients (Claude, Cursor,
  *     Executor) follow to discover the authorization server.
  *   - Valid bearer (verified by the control plane's `Auth` service: JWKS from
- *     the configured issuer — Casdoor under `TERRARIUM_AUTH_PROVIDER=casdoor`,
- *     WorkOS AuthKit under `TERRARIUM_AUTH_PROVIDER=workos` — and the platform
+ *     the configured issuer — Casdoor under `VIBEVARIUM_AUTH_PROVIDER=casdoor`,
+ *     WorkOS AuthKit under `VIBEVARIUM_AUTH_PROVIDER=workos` — and the platform
  *     audience, Option B′) → forwarded to the internal MCP endpoint at
  *     {@link MCP_INTERNAL_PATH}.
  *
@@ -81,8 +81,8 @@ const readBody = (request: HttpServerRequest.HttpServerRequest) =>
 
 /**
  * The origin to forward gated requests to. The server's own bound address is
- * always right; the configured public baseUrl can point at a proxy (Caddy)
- * that isn't listening in tests/local.
+ * always right; the configured public baseUrl can point at an ALB or reverse
+ * proxy that isn't listening in tests/local.
  */
 const selfOrigin = Effect.map(
   HttpServer.addressFormattedWith((address) => Effect.succeed(address.replace(/\/$/, ""))),

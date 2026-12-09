@@ -154,7 +154,6 @@ The complete command names and arguments are:
 | `apps.ts` | `Discover` | `{}`; invalidates apps + directory |
 | | `DeleteApp` | `{ name: string, deleteRepo?: boolean }`; apps + directory + previews |
 | `provisioning.ts` | `Provision` | `ProvisionSpec`; apps + directory |
-| | `Scaffold` | `{ name: string }`; apps + directory |
 | | `UpdateAppSettings` | `{ name, autoPreviewDeploys?, autoPushDeploys? }`; writes settings and invalidates app |
 | | `CreatePreview` | `{ name: string, pr: string }`; previews + this app's history |
 | `access.ts` | `SetVisibility` | `{ name: string, visibility: "internal" \| "restricted" }`; this ACL |

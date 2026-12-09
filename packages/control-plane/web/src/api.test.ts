@@ -123,16 +123,15 @@ describe("control-plane API", () => {
     await expect(runApi((api) => api.subscribeEvent({ app: "tickets", source: "github" }))).resolves.toEqual(subscription);
   });
 
-  it("accepts successful 201 app member and scaffold responses", async () => {
+  it("accepts successful 201 app member and 202 async teardown responses", async () => {
     const member = { app: "tickets", userSub: "user-1", role: "member" };
-    const scaffold = { name: "tickets", url: "https://tickets.example.test" };
+    const teardown = { jobId: "job-teardown-1", name: "tickets", status: "pending" as const };
     fetchMock
       .mockResolvedValueOnce(Response.json(member, { status: 201 }))
-      .mockResolvedValueOnce(Response.json(scaffold, { status: 201 }));
-
+      .mockResolvedValueOnce(Response.json(teardown, { status: 202 }));
 
     await expect(runApi((api) => api.addAclMember("tickets", "user-1", "member"))).resolves.toEqual(member);
-    await expect(runApi((api) => api.scaffold("tickets"))).resolves.toEqual(scaffold);
+    await expect(runApi((api) => api.deleteApp("tickets"))).resolves.toEqual(teardown);
   });
 
   it("preserves the message and status of API errors", async () => {

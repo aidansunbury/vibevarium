@@ -22,7 +22,7 @@
  *      next call; re-approve, then connection revoke → all grants die.
  *   6. Audit: every proxied call wrote a proxy_audit row.
  *
- * The GitHub provider is registered separately (CONNECTIONS-SPIKE.md) and is
+ * The GitHub provider is registered separately in connections.config.ts and is
  * exercised by hand once GITHUB_OAUTH_CLIENT_ID/SECRET exist — this script
  * proves the entire mechanism end-to-end without external accounts.
  */
