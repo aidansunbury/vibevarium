@@ -17,7 +17,9 @@ export default Alchemy.Stack(
     const database = yield* Database;
     return {
       workerName: worker.workerName,
-      url: worker.url.as<string>(),
+      url: process.env.CLOUDFLARE_DISPATCH_NAMESPACE && process.env.APP_HOSTNAME
+        ? `https://${process.env.APP_HOSTNAME}`
+        : worker.url.as<string>(),
       databaseId: database.databaseId,
       databaseName: database.databaseName,
     };
