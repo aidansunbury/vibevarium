@@ -442,15 +442,15 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     databasePath: options.databasePath,
   });
   // ACL (docs/previews-and-acl.md Part 2): the control plane owns the policy.
-  // VIBEVARIUM_SUPERADMINS (legacy alias: TERRARIUM_SUPERADMINS) seeds the
-  // env-based superadmin list; the platform_roles table holds runtime grants.
+  // VIBEVARIUM_SUPERADMINS seeds the env-based superadmin list; the
+  // platform_roles table holds runtime grants. Both are checked.
   // Gateway discovery M2M is included in systemSubs so restricted app Workers
   // continue allowing scheduled MCP tool & authz manifest discovery.
   const discoverySystemSubs = options.discoveryM2M === undefined
     ? []
     : [options.discoveryM2M.clientId, "admin/vibevarium-discovery"];
   const aclLayer = Acl.layer({
-    superadmins: (process.env.VIBEVARIUM_SUPERADMINS ?? process.env.TERRARIUM_SUPERADMINS ?? "")
+    superadmins: (process.env.VIBEVARIUM_SUPERADMINS ?? "")
       .split(",")
       .map((part) => part.trim())
       .filter((part) => part.length > 0),
@@ -821,7 +821,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     // never values. Ungated intentionally (same trust level as /health).
     HttpRouter.add("GET", "/config-check", Effect.gen(function*() {
       const keys = [
-        ["VIBEVARIUM_ISSUER", process.env.VIBEVARIUM_ISSUER ?? process.env.TERRARIUM_ISSUER],
+        ["VIBEVARIUM_ISSUER", process.env.VIBEVARIUM_ISSUER],
         ["CONTROL_PLANE_ISSUER", process.env.CONTROL_PLANE_ISSUER],
         ["CONTROL_PLANE_AUDIENCE", process.env.CONTROL_PLANE_AUDIENCE],
         ["GIT_PROVIDER", process.env.GIT_PROVIDER],

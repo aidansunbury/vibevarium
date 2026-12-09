@@ -62,10 +62,10 @@ describe("ACL-filtered discovery (HTTP /directory + meta-MCP /mcp)", () => {
   let adminToken: string;
   let aliceToken: string;
   let bobToken: string;
-  const previousSuperadmins = process.env.TERRARIUM_SUPERADMINS;
+  const previousSuperadmins = process.env.VIBEVARIUM_SUPERADMINS;
 
   beforeAll(async () => {
-    process.env.TERRARIUM_SUPERADMINS = "admin-1";
+    process.env.VIBEVARIUM_SUPERADMINS = "admin-1";
     issuer = await startDevIssuer({ audiences: [AUDIENCE] });
     scope = await Effect.runPromise(Scope.make());
 
@@ -143,9 +143,9 @@ describe("ACL-filtered discovery (HTTP /directory + meta-MCP /mcp)", () => {
 
   afterAll(async () => {
     if (previousSuperadmins === undefined) {
-      delete process.env.TERRARIUM_SUPERADMINS;
+      delete process.env.VIBEVARIUM_SUPERADMINS;
     } else {
-      process.env.TERRARIUM_SUPERADMINS = previousSuperadmins;
+      process.env.VIBEVARIUM_SUPERADMINS = previousSuperadmins;
     }
     await Effect.runPromise(Scope.close(scope, Exit.void));
     await issuer.close();

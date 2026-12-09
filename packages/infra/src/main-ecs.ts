@@ -10,7 +10,7 @@ import { EcsInfra } from "./ecs.ts";
 // ECS Fargate stack for the Vibevarium auth server + control plane.
 //
 // Required env vars:
-//   VIBEVARIUM_DOMAIN            — root domain (legacy alias: TERRARIUM_DOMAIN)
+//   VIBEVARIUM_DOMAIN            — root domain (e.g. vibevarium.com)
 //   CLOUDFLARE_ACCOUNT_ID        — Cloudflare account ID
 //   CLOUDFLARE_ZONE_ID           — Cloudflare zone ID for the root domain
 //   CLOUDFLARE_WORKERS_SUBDOMAIN — Cloudflare workers.dev subdomain
@@ -43,7 +43,7 @@ export default Alchemy.Stack(
     state: AWS.state(),
   },
   Effect.gen(function* () {
-    const domain = yield* requireEnv("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN");
+    const domain = yield* requireEnv("VIBEVARIUM_DOMAIN");
     const cloudflareAccountId = yield* requireEnv("CLOUDFLARE_ACCOUNT_ID");
     const zoneId = yield* requireEnv("CLOUDFLARE_ZONE_ID");
     const cloudflareWorkersSubdomain = yield* requireEnv("CLOUDFLARE_WORKERS_SUBDOMAIN");

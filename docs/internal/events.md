@@ -39,7 +39,7 @@ GitHub ──HMAC(source secret)──▶ POST /events/github  (control plane in
   app sees what was verified, not just that it was.
 - **Two secret domains.** The source secret lives only in the control plane's
   SecretsProvider. Each app's delivery secret is generated at provisioning,
-  delivered as the Worker secret `TERRARIUM_EVENTS_SECRET`, and used to sign
+  delivered as the Worker secret `VIBEVARIUM_EVENTS_SECRET`, and used to sign
   platform→app deliveries (Standard Webhooks: `webhook-id`,
   `webhook-timestamp`, `webhook-signature: v1,<hex>` over
   `id.timestamp.body`). A compromised app yields nothing that forges provider
@@ -106,7 +106,7 @@ those would only replace what *drains* it.
 - **CLI** — `control events sources|subscriptions|subscribe|unsubscribe|deliveries`.
 - **Template** — `POST /hooks/platform` in the app worker, verifying the
   platform signature before handing the envelope to the app's `onEvent`
-  (off unless `TERRARIUM_EVENTS_SECRET` is set).
+  (off unless `VIBEVARIUM_EVENTS_SECRET` is set).
 
 ## Later (deliberately not v1)
 

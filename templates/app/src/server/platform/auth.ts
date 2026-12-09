@@ -66,10 +66,10 @@ export const decodeActorHeader = (raw: string | undefined): Actor | undefined =>
 };
 
 export const isEdgeMode = (env: Record<string, unknown>): boolean =>
-  (env["VIBEVARIUM_EDGE_MODE"] ?? env["TERRARIUM_EDGE_MODE"]) === "on";
+  env["VIBEVARIUM_EDGE_MODE"] === "on";
 
 const devFallbackActor = (env: Record<string, unknown>): Actor | undefined => {
-  const raw = env["VIBEVARIUM_DEV_ACTOR"] ?? env["TERRARIUM_DEV_ACTOR"];
+  const raw = env["VIBEVARIUM_DEV_ACTOR"];
   if (typeof raw !== "string" || raw.trim().length === 0) return undefined;
   try {
     const parsed = JSON.parse(raw) as unknown;

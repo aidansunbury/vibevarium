@@ -9,10 +9,6 @@ const ENV_KEYS = [
   "VIBEVARIUM_DEPLOY_TARGETS",
   "VIBEVARIUM_DOMAIN",
   "VIBEVARIUM_FEATURES",
-  "TERRARIUM_AUTH_PROVIDER",
-  "TERRARIUM_DEPLOY_TARGETS",
-  "TERRARIUM_DOMAIN",
-  "TERRARIUM_FEATURES",
   "GIT_PROVIDER",
   "GITHUB_ORG",
   "GUI_APP_ID",
@@ -184,30 +180,15 @@ describe("configuration-dependent required secrets", () => {
     }
   });
 
-  it("prefers VIBEVARIUM_* env vars and falls back to legacy TERRARIUM_* aliases", async () => {
-    const legacy = await withEnv({
-      VIBEVARIUM_AUTH_PROVIDER: undefined,
-      VIBEVARIUM_DEPLOY_TARGETS: undefined,
-      VIBEVARIUM_DOMAIN: undefined,
-      VIBEVARIUM_FEATURES: undefined,
-      TERRARIUM_AUTH_PROVIDER: "casdoor",
-      TERRARIUM_DEPLOY_TARGETS: "none",
-      TERRARIUM_DOMAIN: "legacy.example.com",
-      TERRARIUM_FEATURES: "r2",
-    }, load);
-    expect(legacy._tag).toBe("Success");
-    if (legacy._tag === "Success") {
-      expect(legacy.success.domain).toBe("legacy.example.com");
-      expect(legacy.success.features).toEqual(["r2"]);
-    }
-
-    const overridden = await withEnv({
+  it("reads VIBEVARIUM_* domain and feature overrides", async () => {
+    const result = await withEnv({
       VIBEVARIUM_DOMAIN: "primary.example.com",
-      TERRARIUM_DOMAIN: "legacy.example.com",
+      VIBEVARIUM_FEATURES: "r2",
     }, load);
-    expect(overridden._tag).toBe("Success");
-    if (overridden._tag === "Success") {
-      expect(overridden.success.domain).toBe("primary.example.com");
+    expect(result._tag).toBe("Success");
+    if (result._tag === "Success") {
+      expect(result.success.domain).toBe("primary.example.com");
+      expect(result.success.features).toEqual(["r2"]);
     }
   });
 });

@@ -49,15 +49,12 @@ const resolveDomain = () => {
   };
 };
 
-const envValue = (primary: string, legacy: string): string | undefined =>
-  process.env[primary] ?? process.env[legacy];
-
-const edgeMode = envValue("VIBEVARIUM_EDGE_MODE", "TERRARIUM_EDGE_MODE");
-const issuer = envValue("VIBEVARIUM_ISSUER", "TERRARIUM_ISSUER");
-const platformAudience = envValue("VIBEVARIUM_PLATFORM_AUDIENCE", "TERRARIUM_PLATFORM_AUDIENCE");
-const m2mClientId = envValue("VIBEVARIUM_M2M_CLIENT_ID", "TERRARIUM_M2M_CLIENT_ID");
-const m2mClientSecret = envValue("VIBEVARIUM_M2M_CLIENT_SECRET", "TERRARIUM_M2M_CLIENT_SECRET");
-const eventsSecretEnv = envValue("VIBEVARIUM_EVENTS_SECRET", "TERRARIUM_EVENTS_SECRET");
+const edgeMode = process.env.VIBEVARIUM_EDGE_MODE;
+const issuer = process.env.VIBEVARIUM_ISSUER;
+const platformAudience = process.env.VIBEVARIUM_PLATFORM_AUDIENCE;
+const m2mClientId = process.env.VIBEVARIUM_M2M_CLIENT_ID;
+const m2mClientSecret = process.env.VIBEVARIUM_M2M_CLIENT_SECRET;
+const eventsSecretEnv = process.env.VIBEVARIUM_EVENTS_SECRET;
 
 export default class AppWorker extends Cloudflare.Worker<AppWorker>()(
   "AppWorker",

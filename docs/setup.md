@@ -99,7 +99,7 @@ cp .env.example .env   # then edit
 The knobs that matter:
 
 ```bash
-VIBEVARIUM_DOMAIN=internal.yourcompany.com   # one knob re-domains everything (TERRARIUM_DOMAIN also supported as fallback)
+VIBEVARIUM_DOMAIN=internal.yourcompany.com   # one knob re-domains everything
 ALCHEMY_STAGE=prod                           # Alchemy state stage name
 CLOUDFLARE_ACCOUNT_ID=…                      # from the Cloudflare dashboard
 CLOUDFLARE_ZONE_ID=…                         # from the Cloudflare dashboard

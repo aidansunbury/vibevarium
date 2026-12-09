@@ -102,7 +102,7 @@ describe("service accounts, API keys, PATs, opt-in RBAC, public paths & edge pol
   let bobToken: string;
 
   beforeAll(async () => {
-    process.env.TERRARIUM_SUPERADMINS = "user-super";
+    process.env.VIBEVARIUM_SUPERADMINS = "user-super";
     issuer = await startDevIssuer({ audiences: [AUDIENCE] });
     ticketsApp = await startAppWithAuthz({
       roles: {
@@ -173,7 +173,7 @@ describe("service accounts, API keys, PATs, opt-in RBAC, public paths & edge pol
   }, 30_000);
 
   afterAll(async () => {
-    delete process.env.TERRARIUM_SUPERADMINS;
+    delete process.env.VIBEVARIUM_SUPERADMINS;
     await Effect.runPromise(Scope.close(scope, Exit.void));
     await ticketsApp.close();
     await notesApp.close();

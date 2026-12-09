@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { type CachedSession, requireSession, trySession } from "./auth.ts";
 import { controlPlaneUrl, directoryFile, directoryTtlMs, readJsonFile, writeJsonFile } from "./config.ts";
+import { formatTable, jsonFlag, printJson } from "./format.ts";
 
 export const ToolDescriptor = Schema.Struct({
   name: Schema.String,
@@ -39,7 +40,15 @@ export type DirectoryTool = typeof DirectoryTool.Type;
 export const DirectoryApp = Schema.Struct({
   name: Schema.String,
   url: Schema.String,
+  siteUrl: Schema.optional(Schema.String),
   status: Schema.optional(Schema.String),
+  visibility: Schema.optional(Schema.String),
+  displayTitle: Schema.optional(Schema.NullOr(Schema.String)),
+  description: Schema.optional(Schema.NullOr(Schema.String)),
+  toolCount: Schema.optional(Schema.Number),
+  previewOf: Schema.optional(Schema.NullOr(Schema.String)),
+  previewPr: Schema.optional(Schema.NullOr(Schema.String)),
+  lastError: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 export type DirectoryApp = typeof DirectoryApp.Type;
@@ -66,7 +75,7 @@ const decodeDirectoryCache = Schema.decodeUnknownSync(DirectoryCache);
 const userError = (message: string, cause: unknown = message) =>
   new CliError.UserError({ cause, userMessage: message });
 
-const emptyDirectory = (subject: string | undefined): DirectoryCache => ({
+export const emptyDirectory = (subject: string | undefined): DirectoryCache => ({
   version: 1,
   fetchedAt: 0,
   controlPlaneUrl,
@@ -129,16 +138,55 @@ export const fetchDirectory = (session: Option.Option<CachedSession>) =>
     return cache;
   });
 
+/** Fetch a fresh directory for explicit user-invoked commands (`apps`, `tools`, `sync`). */
+export const fetchLiveDirectory = Effect.gen(function* () {
+  const session =
+    process.env.VIBEVARIUM_AUTH_MODE === "none"
+      ? Option.none<CachedSession>()
+      : Option.some(yield* requireSession);
+  return yield* fetchDirectory(session);
+});
+
+/** Built-in subcommands that never need dynamically discovered app subcommands at startup. */
+const BUILTIN_SUBCOMMANDS_NO_DISCOVERY = new Set([
+  "login",
+  "logout",
+  "whoami",
+  "apps",
+  "tools",
+  "connections",
+  "sync",
+  "upgrade",
+  "control",
+]);
+
+/**
+ * Determine whether this invocation needs dynamic app subcommands mounted at
+ * startup. Built-in commands (`whoami`, `apps`, `tools`, `control`, etc.) and
+ * `--version` skip network discovery so they stay fast and offline-safe.
+ */
+export const shouldSkipStartupDiscovery = (argv: ReadonlyArray<string>): boolean => {
+  const firstPositional = argv.find((arg) => !arg.startsWith("-"));
+  if (firstPositional !== undefined) {
+    return BUILTIN_SUBCOMMANDS_NO_DISCOVERY.has(firstPositional);
+  }
+  return argv.includes("--version") || argv.includes("-v");
+};
+
 /**
  * Load the user's discovered apps/tools for CLI startup.
  * Uses the local cache when fresh for the same control plane + user; otherwise
- * refreshes from `GET /directory` when authenticated (or in `PLATFORM_AUTH_MODE=none`).
- * Never fails CLI startup so `login`, `logout`, `whoami`, `sync`, `control`, and `--help`
- * remain usable even when offline or logged out.
+ * refreshes from `GET /directory` when authenticated (or in `VIBEVARIUM_AUTH_MODE=none`).
+ * Never fails CLI startup so built-in commands and `--help` remain usable even
+ * when offline or logged out.
  */
 export const loadDirectory = Effect.gen(function* () {
+  if (shouldSkipStartupDiscovery(process.argv.slice(2))) {
+    return emptyDirectory(undefined);
+  }
+
   const session = yield* trySession;
-  const unauthenticatedMode = process.env.PLATFORM_AUTH_MODE === "none";
+  const unauthenticatedMode = process.env.VIBEVARIUM_AUTH_MODE === "none";
   const subject = Option.isSome(session) ? session.value.subject : undefined;
 
   if (Option.isNone(session) && !unauthenticatedMode) {
@@ -163,25 +211,44 @@ export const loadDirectory = Effect.gen(function* () {
   if (Option.isSome(fetched)) {
     return fetched.value;
   }
-  return matchesCurrentUser ? cached : emptyDirectory(subject);
+  if (matchesCurrentUser) {
+    process.stderr.write(
+      `Warning: could not refresh directory from ${controlPlaneUrl}; using cached apps.\n`,
+    );
+    return cached;
+  }
+  return emptyDirectory(subject);
 });
 
-export const syncCommand = Command.make("sync", {}, () =>
+export const syncCommand = Command.make("sync", { json: jsonFlag }, ({ json }) =>
   Effect.gen(function* () {
-    const session =
-      process.env.PLATFORM_AUTH_MODE === "none"
-        ? Option.none<CachedSession>()
-        : Option.some(yield* requireSession);
-    const directory = yield* fetchDirectory(session);
+    const directory = yield* fetchLiveDirectory;
+    const appSummaries = directory.apps.map((app) => ({
+      name: app.name,
+      status: app.status ?? "unknown",
+      toolCount: directory.tools.filter((tool) => tool.appName === app.name).length,
+    }));
     const summary = {
       controlPlaneUrl: directory.controlPlaneUrl,
-      apps: directory.apps.map((app) => ({
-        name: app.name,
-        status: app.status ?? "unknown",
-        toolCount: directory.tools.filter((tool) => tool.appName === app.name).length,
-      })),
+      apps: appSummaries,
       toolCount: directory.tools.length,
     };
-    yield* Console.log(JSON.stringify(summary, null, 2));
+    if (json) {
+      yield* printJson(summary);
+      return;
+    }
+    const appNoun = appSummaries.length === 1 ? "app" : "apps";
+    const toolNoun = directory.tools.length === 1 ? "tool" : "tools";
+    yield* Console.log(
+      `Synced ${appSummaries.length} ${appNoun} and ${directory.tools.length} ${toolNoun} from ${directory.controlPlaneUrl}.`,
+    );
+    if (appSummaries.length > 0) {
+      yield* Console.log(
+        `\n${formatTable(
+          ["APP", "STATUS", "TOOLS"],
+          appSummaries.map((app) => [app.name, app.status, String(app.toolCount)]),
+        )}`,
+      );
+    }
   }),
-).pipe(Command.withDescription("Refresh available apps and tools from the control plane"));
+).pipe(Command.withDescription("Refresh the local cache of connected apps and tools"));

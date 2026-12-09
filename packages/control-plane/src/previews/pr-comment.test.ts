@@ -238,8 +238,8 @@ describe("preview PR comments", () => {
     });
 
     const jwt = (overrides: Record<string, string> = {}) => new SignJWT({
-      repository: "terrarium-sandbox/sample",
-      repository_owner: "terrarium-sandbox",
+      repository: "vibevarium-sandbox/sample",
+      repository_owner: "vibevarium-sandbox",
       event_name: "pull_request",
       ref: "refs/pull/9/merge",
       sha: "abcdef1234567890abcdef1234567890abcdef12",
@@ -249,7 +249,7 @@ describe("preview PR comments", () => {
       ...overrides,
     })
       .setProtectedHeader({ alg: "RS256", kid: "test" })
-      .setSubject("repo:terrarium-sandbox/sample:pull_request")
+      .setSubject("repo:vibevarium-sandbox/sample:pull_request")
       .setIssuer("https://token.actions.githubusercontent.com")
       .setAudience(origin)
       .setIssuedAt()
@@ -267,7 +267,7 @@ describe("preview PR comments", () => {
     const routesLayer = deployRoutes({
       oidc: {
         audience: origin,
-        repositoryOwner: "terrarium-sandbox",
+        repositoryOwner: "vibevarium-sandbox",
         allowedWorkflowRef: DEFAULT_ALLOWED_WORKFLOW_REF,
         jwksUri,
       },
@@ -295,7 +295,7 @@ describe("preview PR comments", () => {
 
       yield* Effect.promise(() => db.insert(apps).values({
         name: "sample",
-        repoUrl: "https://github.com/terrarium-sandbox/sample",
+        repoUrl: "https://github.com/vibevarium-sandbox/sample",
         url: "https://sample.example.com/mcp",
         settings: { autoPreviewDeploys: true },
       }));
@@ -343,7 +343,7 @@ describe("preview PR comments", () => {
         expect(provider.comments[0]).toMatchObject({ repo: "sample", prNumber: 9 });
         expect(provider.comments[0]?.body).toContain("https://sample-pr-9.example.com");
         expect(provider.comments[0]?.body).toContain("https://platform.example.com/apps/sample");
-        expect(provider.comments[0]?.body).toContain("https://github.com/terrarium-sandbox/sample/actions/runs/501");
+        expect(provider.comments[0]?.body).toContain("https://github.com/vibevarium-sandbox/sample/actions/runs/501");
 
         // 3. Teardown updates the same sticky comment in-place.
         const tdJwt = await jwt({ run_id: "502", ref: "refs/heads/main" });

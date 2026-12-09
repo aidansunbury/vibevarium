@@ -95,15 +95,11 @@ export class CloudflareDeployer {
         : {
             CLOUDFLARE_DISPATCH_NAMESPACE: this.#options.dispatchNamespace,
             VIBEVARIUM_EDGE_MODE: "on",
-            TERRARIUM_EDGE_MODE: "on",
           }),
       R2_BUCKET_NAME: features.includes("r2") ? r2BucketName(name) : undefined,
       // Option B′: the app's own audience + the platform audience it also accepts.
-      // Emit VIBEVARIUM_* alongside legacy TERRARIUM_* aliases during transition.
       VIBEVARIUM_AUDIENCE: `${name}.${this.#options.domain}`,
       VIBEVARIUM_PLATFORM_AUDIENCE: `https://mcp.${this.#options.domain}`,
-      TERRARIUM_AUDIENCE: `${name}.${this.#options.domain}`,
-      TERRARIUM_PLATFORM_AUDIENCE: `https://mcp.${this.#options.domain}`,
       ...(identity === undefined ? {} : {
         VIBEVARIUM_ISSUER: identity.issuer,
         VIBEVARIUM_PLATFORM_AUDIENCE: identity.platformAudience,
@@ -111,12 +107,6 @@ export class CloudflareDeployer {
         VIBEVARIUM_CLIENT_SECRET: identity.oidc.clientSecret,
         VIBEVARIUM_M2M_CLIENT_ID: identity.m2m.clientId,
         VIBEVARIUM_M2M_CLIENT_SECRET: identity.m2m.clientSecret,
-        TERRARIUM_ISSUER: identity.issuer,
-        TERRARIUM_PLATFORM_AUDIENCE: identity.platformAudience,
-        TERRARIUM_CLIENT_ID: identity.oidc.clientId,
-        TERRARIUM_CLIENT_SECRET: identity.oidc.clientSecret,
-        TERRARIUM_M2M_CLIENT_ID: identity.m2m.clientId,
-        TERRARIUM_M2M_CLIENT_SECRET: identity.m2m.clientSecret,
       }),
       ...telemetryEnv,
     };

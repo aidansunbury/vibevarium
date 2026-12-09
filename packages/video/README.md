@@ -9,7 +9,7 @@ laid-paper grain).
 
 | # | Scene | Beat |
 |---|-------|------|
-| I | `Seed` | An acorn drops, is sealed in a glass jar terrarium |
+| I | `Seed` | An acorn drops, is sealed in a glass apothecary jar |
 | II | `Command` | `vibevarium grow ledger` scaffolds repo, worker, D1, auth, domain |
 | III | `Tree` | The sprout becomes a tree of app parts — every app self-contained |
 | IV | `Garden` | Camera pulls back to a shelf of glowing jars |

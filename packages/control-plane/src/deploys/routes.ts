@@ -325,7 +325,6 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
                 ? {
                     CLOUDFLARE_DISPATCH_NAMESPACE: cloudflare.dispatchNamespace,
                     VIBEVARIUM_EDGE_MODE: "on",
-                    TERRARIUM_EDGE_MODE: "on",
                   }
                 : {}),
               STACK_NAME: `vibevarium-${targetName}`,
@@ -339,14 +338,6 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
               ...(oidcClientSecret ? { VIBEVARIUM_CLIENT_SECRET: oidcClientSecret } : {}),
               ...(m2mClientId ? { VIBEVARIUM_M2M_CLIENT_ID: m2mClientId } : {}),
               ...(m2mClientSecret ? { VIBEVARIUM_M2M_CLIENT_SECRET: m2mClientSecret } : {}),
-              // Legacy TERRARIUM_* transition aliases for previously provisioned app repos.
-              TERRARIUM_AUDIENCE: `${targetName}.${cloudflare.domain}`,
-              TERRARIUM_PLATFORM_AUDIENCE: options.casdoor?.platformAudience ?? `https://api.${cloudflare.domain}/mcp`,
-              ...(options.casdoor ? { TERRARIUM_ISSUER: options.casdoor.issuer } : {}),
-              ...(oidcClientId ? { TERRARIUM_CLIENT_ID: oidcClientId } : {}),
-              ...(oidcClientSecret ? { TERRARIUM_CLIENT_SECRET: oidcClientSecret } : {}),
-              ...(m2mClientId ? { TERRARIUM_M2M_CLIENT_ID: m2mClientId } : {}),
-              ...(m2mClientSecret ? { TERRARIUM_M2M_CLIENT_SECRET: m2mClientSecret } : {}),
               ...telemetryEnv,
             };
 

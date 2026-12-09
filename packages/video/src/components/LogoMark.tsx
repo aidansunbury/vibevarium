@@ -2,7 +2,7 @@ import React from "react";
 import { C } from "../constants";
 
 /**
- * The vibevarium mark — a glass mason jar terrarium holding an acorn-rooted
+ * The vibevarium mark — a glass apothecary jar holding an acorn-rooted
  * sprout with amber </> code brackets above the leaves. Adapted from
  * docs/branding/logo.svg with every part exposed as a prop so scenes can
  * grow it piece by piece. All animated values are 0..1 progress numbers.

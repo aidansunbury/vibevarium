@@ -34,7 +34,7 @@ describe("edge auth & progressive RBAC", () => {
   it("Level 0: decodes x-vibevarium-actor in edge mode and rejects missing/tampered header with 401", async () => {
     const okHandler = requireAuth(
       Effect.map(CurrentActor, (actor) => HttpServerResponse.jsonUnsafe({ actor })),
-      { TERRARIUM_EDGE_MODE: "on" },
+      { VIBEVARIUM_EDGE_MODE: "on" },
     );
 
     const missing = await runHandler(okHandler);
@@ -145,7 +145,7 @@ describe("edge auth & progressive RBAC", () => {
 
     const writeHandler = requireAuth(
       requirePermission("tickets:write")(Effect.succeed(HttpServerResponse.jsonUnsafe({ ok: true }))),
-      { TERRARIUM_EDGE_MODE: "on" },
+      { VIBEVARIUM_EDGE_MODE: "on" },
     );
     const blocked = await runHandler(writeHandler, {
       [EDGE_ACTOR_HEADER]: encodeActor(readOnlySuperadmin),
@@ -154,7 +154,7 @@ describe("edge auth & progressive RBAC", () => {
 
     const roleHandler = requireAuth(
       requireRole("triage")(Effect.succeed(HttpServerResponse.jsonUnsafe({ ok: true }))),
-      { TERRARIUM_EDGE_MODE: "on" },
+      { VIBEVARIUM_EDGE_MODE: "on" },
     );
     const allowed = await runHandler(roleHandler, {
       [EDGE_ACTOR_HEADER]: encodeActor(triageActor),

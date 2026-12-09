@@ -185,7 +185,7 @@ describe("control-plane API", () => {
       name: "test10",
       url: "https://test10.vibevarium.com/mcp",
       siteUrl: "https://test10.vibevarium.com",
-      repoUrl: "https://github.com/terrarium-sandbox/test10",
+      repoUrl: "https://github.com/vibevarium-sandbox/test10",
       status: "up",
       lastSeenAt: "2026-11-30T15:22:59.306Z",
       lastCheckedAt: "2026-11-30T15:22:59.306Z",

@@ -1,16 +1,6 @@
 /**
- * The `control` CLI subtree: the platform's own control surface, agent- and
- * human-callable from the same binary that drives fleet apps.
- *
- * `control` is a RESERVED alias — fleet apps are never named `control` (the
- * control plane's scaffold/provision/registration routes reject it), so this
- * subtree unambiguously means "the platform control plane."
- *
- * These are plain typed HTTP calls to the control plane's ops routes
- * (/apps, /provisioning, /previews) with the same SSO bearer the composed app
- * CLIs use (requireSession from auth.ts). The base URL is
- * PLATFORM_CONTROL_PLANE_URL (default https://platform.vibevarium.com); auth
- * config is the same OIDC issuer/audience as `platform login`.
+ * The `control` CLI subtree: platform administration and observability commands
+ * against the control plane HTTP API using the cached SSO bearer token.
  */
 import * as CliError from "effect/cli/CliError";
 import * as Argument from "effect/cli/Argument";
@@ -24,6 +14,15 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { requireSession } from "./auth.ts";
 import { controlPlaneUrl } from "./config.ts";
+import {
+  formatKeyValues,
+  formatTable,
+  formatTimestamp,
+  jsonFlag,
+  printJson,
+  truncate,
+} from "./format.ts";
+import { cliName } from "./name.ts";
 
 const userError = (message: string, cause: unknown = message) =>
   new CliError.UserError({ cause, userMessage: message });
@@ -34,17 +33,19 @@ const controlRequest = Effect.fnUntraced(function* (
   path: string,
   body?: Record<string, unknown>,
 ) {
-  const session = yield* requireSession;
   const client = yield* HttpClient.HttpClient;
-  const base = HttpClientRequest.make(method)(`${controlPlaneUrl}${path}`);
-  const withAuth = HttpClientRequest.setHeader(
-    base,
-    "Authorization",
-    `${session.tokenType} ${session.accessToken}`,
-  );
+  let request = HttpClientRequest.make(method)(`${controlPlaneUrl}${path}`);
+  if (process.env.VIBEVARIUM_AUTH_MODE !== "none") {
+    const session = yield* requireSession;
+    request = HttpClientRequest.setHeader(
+      request,
+      "Authorization",
+      `${session.tokenType} ${session.accessToken}`,
+    );
+  }
   const resolved = body === undefined
-    ? withAuth
-    : yield* HttpClientRequest.bodyJson(withAuth, body).pipe(
+    ? request
+    : yield* HttpClientRequest.bodyJson(request, body).pipe(
         Effect.mapError((cause) => userError(`Could not encode request body: ${String(cause)}`)),
       );
   const response = yield* client.execute(resolved).pipe(
@@ -61,15 +62,15 @@ const controlRequest = Effect.fnUntraced(function* (
   }
   if (response.status >= 400) {
     const detail =
-      typeof json === "object" && json !== null && "error" in json
-        ? String((json as { error: unknown }).error)
-        : `HTTP ${response.status}`;
+      typeof json === "object" && json !== null && "error_description" in json
+        ? String((json as { error_description: unknown }).error_description)
+        : typeof json === "object" && json !== null && "error" in json
+          ? String((json as { error: unknown }).error)
+          : `HTTP ${response.status}`;
     return yield* userError(`Control plane error (${method} ${path}): ${detail}`);
   }
   return json;
 });
-
-const printJson = (value: unknown) => Console.log(JSON.stringify(value, null, 2));
 
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const appNameArg = Argument.String("app").pipe(
@@ -77,20 +78,158 @@ const appNameArg = Argument.String("app").pipe(
   Argument.withDescription("App name (lower-kebab-case)"),
 );
 
+const appNameFlag = () =>
+  Flag.String("app").pipe(
+    Flag.withSchema(Schema.String.check(Schema.isPattern(dnsLabel))),
+  );
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+const asArray = (value: unknown): ReadonlyArray<Record<string, unknown>> =>
+  Array.isArray(value) ? value.map(asRecord) : [];
+
+const optStr = (value: unknown): string | undefined => {
+  if (typeof value === "string") return value === "" ? undefined : value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return undefined;
+};
+
+const str = (value: unknown, fallback = "-"): string => optStr(value) ?? fallback;
+
+const optTimestamp = (value: unknown): string | number | undefined =>
+  typeof value === "string" || typeof value === "number" ? value : undefined;
+
 // ---------------------------------------------------------------------------
 // control apps …
 // ---------------------------------------------------------------------------
-const appsList = Command.make("list", {}, () =>
+const appsList = Command.make("list", { json: jsonFlag }, ({ json }) =>
   Effect.gen(function* () {
-    const json = yield* controlRequest("GET", "/apps");
-    yield* printJson(json);
+    const payload = yield* controlRequest("GET", "/apps");
+    if (json) {
+      yield* printJson(payload);
+      return;
+    }
+    const apps = asArray(asRecord(payload).apps);
+    if (apps.length === 0) {
+      yield* Console.log("No registered apps.");
+      return;
+    }
+    yield* Console.log(
+      formatTable(
+        ["APP", "STATUS", "TOOLS", "VISIBILITY", "URL"],
+        apps.map((app) => [
+          str(app.name),
+          str(app.status, "unknown"),
+          str(app.toolCount, "0"),
+          str(app.visibility, "internal"),
+          str(app.siteUrl, str(app.url).replace(/\/mcp\/?$/, "")),
+        ]),
+      ),
+    );
   }),
 ).pipe(Command.withDescription("List registered apps on the control plane"));
 
+const appsAcl = Command.make("acl", { app: appNameArg, json: jsonFlag }, ({ app, json }) =>
+  Effect.gen(function* () {
+    const payload = yield* controlRequest("GET", `/apps/${encodeURIComponent(app)}/acl`);
+    if (json) {
+      yield* printJson(payload);
+      return;
+    }
+    const rec = asRecord(payload);
+    const createdByName = optStr(rec.createdByName);
+    const createdBy = optStr(rec.createdBy);
+    yield* Console.log(
+      formatKeyValues([
+        ["App", str(rec.app, app)],
+        ["Visibility", str(rec.visibility, "internal")],
+        ["Created by", createdByName !== undefined && createdBy !== undefined ? `${createdByName} (${createdBy})` : createdBy],
+      ]),
+    );
+    const members = asArray(rec.members);
+    if (members.length > 0) {
+      yield* Console.log(
+        `\n${formatTable(
+          ["MEMBER", "ROLE", "EMAIL", "ADDED"],
+          members.map((member) => [
+            str(member.name, str(member.sub)),
+            str(member.role),
+            str(member.email),
+            formatTimestamp(optTimestamp(member.createdAt)),
+          ]),
+        )}`,
+      );
+    }
+  }),
+).pipe(Command.withDescription("Show visibility and member access policy for an app"));
+
+const appsDelete = Command.make(
+  "delete",
+  {
+    app: appNameArg,
+    deleteRepo: Flag.Boolean("delete-repo").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Also delete the app's GitHub repository (ignored for PR previews)"),
+    ),
+    json: jsonFlag,
+  },
+  ({ app, deleteRepo, json }) =>
+    Effect.gen(function* () {
+      const query = deleteRepo ? "?deleteRepo=true" : "";
+      const payload = yield* controlRequest("DELETE", `/apps/${encodeURIComponent(app)}${query}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const rec = asRecord(payload);
+      const jobId = optStr(rec.jobId);
+      yield* Console.log(
+        jobId !== undefined
+          ? `Deletion queued for ${app} (job ${jobId}).`
+          : `Deleted ${app}.`,
+      );
+    }),
+).pipe(Command.withDescription("Delete an app or PR preview and its cloud resources"));
+
 const apps = Command.make("apps").pipe(
-  Command.withSubcommands([appsList]),
-  Command.withDescription("Control-plane app registry operations"),
+  Command.withSubcommands([appsList, appsAcl, appsDelete]),
+  Command.withDescription("Manage apps registered on the control plane"),
 );
+
+// ---------------------------------------------------------------------------
+// control discover
+// ---------------------------------------------------------------------------
+const discover = Command.make("discover", { json: jsonFlag }, ({ json }) =>
+  Effect.gen(function* () {
+    const payload = yield* controlRequest("POST", "/discover");
+    if (json) {
+      yield* printJson(payload);
+      return;
+    }
+    const results = asArray(asRecord(payload).results);
+    if (results.length === 0) {
+      yield* Console.log("Discovery finished (0 apps).");
+      return;
+    }
+    yield* Console.log(
+      formatTable(
+        ["APP", "STATUS", "TOOLS", "ERROR"],
+        results.map((entry) => {
+          const errorText = optStr(entry.error);
+          return [
+            str(entry.name),
+            str(entry.status),
+            str(entry.toolCount, "0"),
+            errorText !== undefined ? truncate(errorText, 60) : "-",
+          ];
+        }),
+      ),
+    );
+  }),
+).pipe(Command.withDescription("Trigger immediate MCP tool discovery across all registered apps"));
 
 // ---------------------------------------------------------------------------
 // control provision …
@@ -100,25 +239,26 @@ const provision = Command.make(
   {
     name: Argument.String("name").pipe(
       Argument.withSchema(Schema.String.check(Schema.isPattern(dnsLabel))),
-      Argument.withDescription("DNS-label-safe lower-kebab-case app name (`control` is reserved)"),
+      Argument.withDescription("DNS-label-safe lower-kebab-case app name"),
     ),
     target: Flag.optional(
       Flag.ChoiceWithValue("target", [
         ["cloudflare", "cloudflare"],
         ["aws", "aws"],
       ] as const),
-    ).pipe(Flag.withDescription("Deploy target (default: the control plane's default)")),
+    ).pipe(Flag.withDescription("Deploy target (default: control plane default)")),
     database: Flag.optional(
       Flag.ChoiceWithValue("database", [
         ["cf-d1", "cf-d1"],
         ["planetscale-hyperdrive", "planetscale-hyperdrive"],
       ] as const),
-    ).pipe(Flag.withDescription("Database option (default: the control plane's default)")),
+    ).pipe(Flag.withDescription("Database option (default: control plane default)")),
     feature: Flag.optional(Flag.String("feature")).pipe(
-      Flag.withDescription("Feature flag, e.g. r2 or hyperdrive (repeatable via comma list)"),
+      Flag.withDescription("Optional features, e.g. r2 or hyperdrive (comma-separated)"),
     ),
+    json: jsonFlag,
   },
-  ({ name, target, database, feature }) =>
+  ({ name, target, database, feature, json }) =>
     Effect.gen(function* () {
       const features = Option.match(feature, {
         onNone: () => [] as ReadonlyArray<string>,
@@ -127,81 +267,204 @@ const provision = Command.make(
       const body: Record<string, unknown> = { name, features };
       if (Option.isSome(target)) body["target"] = target.value;
       if (Option.isSome(database)) body["database"] = database.value;
-      const json = yield* controlRequest("POST", "/provisioning", body);
-      yield* printJson(json);
+      const payload = yield* controlRequest("POST", "/provisioning", body);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const rec = asRecord(payload);
+      const jobId = str(rec.jobId);
+      yield* Console.log(
+        formatKeyValues([
+          ["App", name],
+          ["Job ID", jobId],
+          ["Status", str(rec.status, "queued")],
+          ["Next", `Poll progress with \`${cliName} control job ${jobId}\``],
+        ]),
+      );
     }),
 ).pipe(
-  Command.withDescription("Start an app provision job; returns a jobId to poll with `control job <id>`"),
+  Command.withDescription("Provision a new app and return its job ID"),
 );
 
 // ---------------------------------------------------------------------------
 // control previews / history / job …
 // ---------------------------------------------------------------------------
-const appNameFlag = () =>
-  Flag.String("app").pipe(
-    Flag.withSchema(Schema.String.check(Schema.isPattern(dnsLabel))),
-  );
-
 const previews = Command.make(
   "previews",
   {
     app: Flag.optional(appNameFlag()).pipe(
-      Flag.withDescription("Parent app name; omit for every preview on the platform"),
+      Flag.withDescription("Parent app name (omit for all previews)"),
     ),
+    json: jsonFlag,
   },
-  ({ app }) =>
+  ({ app, json }) =>
     Effect.gen(function* () {
       const query = Option.isSome(app) ? `?app=${encodeURIComponent(app.value)}` : "";
-      const json = yield* controlRequest("GET", `/previews${query}`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("GET", `/previews${query}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const list = asArray(asRecord(payload).previews);
+      if (list.length === 0) {
+        yield* Console.log("No active preview apps.");
+        return;
+      }
+      yield* Console.log(
+        formatTable(
+          ["PREVIEW", "APP", "PR", "STATUS", "URL"],
+          list.map((preview) => {
+            const pr = optStr(preview.previewPr);
+            return [
+              str(preview.name),
+              str(preview.previewOf),
+              pr !== undefined ? `#${pr}` : "-",
+              str(preview.status, "unknown"),
+              str(preview.siteUrl, str(preview.url).replace(/\/mcp\/?$/, "")),
+            ];
+          }),
+        ),
+      );
     }),
-).pipe(Command.withDescription("List preview apps (all, or one parent's with --app)"));
+).pipe(Command.withDescription("List PR preview apps"));
 
-const history = Command.make("history", { app: appNameArg }, ({ app }) =>
-  Effect.gen(function* () {
-    const json = yield* controlRequest("GET", `/apps/${encodeURIComponent(app)}/history`);
-    yield* printJson(json);
-  }),
-).pipe(Command.withDescription("Deploy history for an app (provision jobs, newest first)"));
+const history = Command.make(
+  "history",
+  { app: appNameArg, json: jsonFlag },
+  ({ app, json }) =>
+    Effect.gen(function* () {
+      const payload = yield* controlRequest("GET", `/apps/${encodeURIComponent(app)}/history`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const entries = asArray(asRecord(payload).history);
+      if (entries.length === 0) {
+        yield* Console.log(`No deploy history for ${app}.`);
+        return;
+      }
+      yield* Console.log(
+        formatTable(
+          ["JOB", "STATUS", "STARTED", "FINISHED"],
+          entries.map((entry) => [
+            str(entry.jobId, str(entry.id)),
+            str(entry.status),
+            formatTimestamp(optTimestamp(entry.startedAt ?? entry.createdAt)),
+            formatTimestamp(optTimestamp(entry.finishedAt)),
+          ]),
+        ),
+      );
+    }),
+).pipe(Command.withDescription("Show deploy and provisioning history for an app"));
 
 const job = Command.make(
   "job",
   {
-    jobId: Argument.String("jobId").pipe(Argument.withDescription("Provision job id")),
+    jobId: Argument.String("jobId").pipe(Argument.withDescription("Provisioning job ID")),
+    json: jsonFlag,
   },
-  ({ jobId }) =>
+  ({ jobId, json }) =>
     Effect.gen(function* () {
-      const json = yield* controlRequest("GET", `/provisioning/${encodeURIComponent(jobId)}`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("GET", `/provisioning/${encodeURIComponent(jobId)}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const rec = asRecord(payload);
+      yield* Console.log(
+        formatKeyValues([
+          ["Job", str(rec.jobId, jobId)],
+          ["App", optStr(rec.name)],
+          ["Status", str(rec.status)],
+          ["Error", optStr(rec.error)],
+          ["Updated", formatTimestamp(optTimestamp(rec.updatedAt ?? rec.finishedAt ?? rec.createdAt))],
+        ]),
+      );
+      const steps = asArray(rec.steps);
+      if (steps.length > 0) {
+        yield* Console.log(
+          `\n${formatTable(
+            ["STEP", "STATUS", "DETAIL"],
+            steps.map((step) => {
+              const detail = optStr(step.detail);
+              return [
+                str(step.id, str(step.name)),
+                str(step.status),
+                detail !== undefined ? truncate(detail, 72) : "-",
+              ];
+            }),
+          )}`,
+        );
+      }
     }),
-).pipe(Command.withDescription("Provision job status by jobId"));
+).pipe(Command.withDescription("Inspect a provisioning job's status and steps"));
 
 // ---------------------------------------------------------------------------
-// control events … (docs/internal/events.md)
+// control events …
 // ---------------------------------------------------------------------------
-const eventsSources = Command.make("sources", {}, () =>
+const eventsSources = Command.make("sources", { json: jsonFlag }, ({ json }) =>
   Effect.gen(function* () {
-    const json = yield* controlRequest("GET", "/events/sources");
-    yield* printJson(json);
+    const payload = yield* controlRequest("GET", "/events/sources");
+    if (json) {
+      yield* printJson(payload);
+      return;
+    }
+    const sources = asArray(asRecord(payload).sources);
+    if (sources.length === 0) {
+      yield* Console.log("No webhook sources configured.");
+      return;
+    }
+    yield* Console.log(
+      formatTable(
+        ["SOURCE", "ENABLED", "INGRESS URL"],
+        sources.map((source) => [
+          str(source.name, str(source.source)),
+          source.enabled === false ? "no" : "yes",
+          str(source.ingressUrl, str(source.url)),
+        ]),
+      ),
+    );
   }),
-).pipe(Command.withDescription("List registered webhook sources on the control plane"));
+).pipe(Command.withDescription("List configured webhook sources"));
 
 const eventsSubscriptions = Command.make(
   "subscriptions",
   {
-    app: Flag.optional(appNameFlag()).pipe(Flag.withDescription("App name to narrow by")),
-    source: Flag.optional(Flag.String("source")).pipe(Flag.withDescription("Source name to narrow by")),
+    app: Flag.optional(appNameFlag()).pipe(Flag.withDescription("Filter by app name")),
+    source: Flag.optional(Flag.String("source")).pipe(Flag.withDescription("Filter by source name")),
+    json: jsonFlag,
   },
-  ({ app, source }) =>
+  ({ app, source, json }) =>
     Effect.gen(function* () {
       const params = new URLSearchParams();
       if (Option.isSome(app)) params.set("app", app.value);
       if (Option.isSome(source)) params.set("source", source.value);
       const query = params.size === 0 ? "" : `?${params.toString()}`;
-      const json = yield* controlRequest("GET", `/events/subscriptions${query}`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("GET", `/events/subscriptions${query}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const subs = asArray(asRecord(payload).subscriptions);
+      if (subs.length === 0) {
+        yield* Console.log("No webhook subscriptions.");
+        return;
+      }
+      yield* Console.log(
+        formatTable(
+          ["ID", "APP", "SOURCE", "EVENTS", "SCOPES"],
+          subs.map((sub) => [
+            str(sub.id),
+            str(sub.app),
+            str(sub.source),
+            Array.isArray(sub.eventTypes) && sub.eventTypes.length > 0 ? sub.eventTypes.join(",") : "*",
+            Array.isArray(sub.scopes) && sub.scopes.length > 0 ? sub.scopes.join(",") : "*",
+          ]),
+        ),
+      );
     }),
-).pipe(Command.withDescription("List event subscriptions (all, or narrowed with --app/--source)"));
+).pipe(Command.withDescription("List webhook event subscriptions"));
 
 const eventsSubscribe = Command.make(
   "subscribe",
@@ -209,13 +472,14 @@ const eventsSubscribe = Command.make(
     app: appNameArg,
     source: Argument.String("source").pipe(Argument.withDescription("Source name (e.g. github, stripe)")),
     eventType: Flag.optional(Flag.String("event-type")).pipe(
-      Flag.withDescription("Provider event type to receive (comma list; default all)"),
+      Flag.withDescription("Event types to receive (comma-separated; default all)"),
     ),
     scope: Flag.optional(Flag.String("scope")).pipe(
-      Flag.withDescription("Repo/account scope (comma list; default all)"),
+      Flag.withDescription("Repo/account scopes (comma-separated; default all)"),
     ),
+    json: jsonFlag,
   },
-  ({ app, source, eventType, scope }) =>
+  ({ app, source, eventType, scope, json }) =>
     Effect.gen(function* () {
       const body: Record<string, unknown> = { app, source };
       if (Option.isSome(eventType)) {
@@ -224,46 +488,97 @@ const eventsSubscribe = Command.make(
       if (Option.isSome(scope)) {
         body["scopes"] = scope.value.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
       }
-      const json = yield* controlRequest("POST", "/events/subscriptions", body);
-      yield* printJson(json);
+      const payload = yield* controlRequest("POST", "/events/subscriptions", body);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const rec = asRecord(payload);
+      const sub = rec.subscription ? asRecord(rec.subscription) : rec;
+      yield* Console.log(`Subscribed ${app} to ${source} (id: ${str(sub.id)}).`);
     }),
-).pipe(Command.withDescription("Subscribe an app to a webhook source (docs/internal/events.md)"));
+).pipe(Command.withDescription("Subscribe an app to a webhook source"));
 
 const eventsUnsubscribe = Command.make(
   "unsubscribe",
-  { id: Argument.String("id").pipe(Argument.withDescription("Subscription id")) },
-  ({ id }) =>
+  {
+    id: Argument.String("id").pipe(Argument.withDescription("Subscription ID")),
+    json: jsonFlag,
+  },
+  ({ id, json }) =>
     Effect.gen(function* () {
-      const json = yield* controlRequest("DELETE", `/events/subscriptions/${encodeURIComponent(id)}`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("DELETE", `/events/subscriptions/${encodeURIComponent(id)}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      yield* Console.log(`Removed subscription ${id}.`);
     }),
-).pipe(Command.withDescription("Remove an event subscription by id"));
+).pipe(Command.withDescription("Remove a webhook subscription by ID"));
 
 const eventsDeliveries = Command.make(
   "deliveries",
   {
-    subscription: Flag.optional(Flag.String("subscription")).pipe(Flag.withDescription("Subscription id to narrow by")),
+    subscription: Flag.optional(Flag.String("subscription")).pipe(Flag.withDescription("Filter by subscription ID")),
     status: Flag.optional(Flag.String("status")).pipe(Flag.withDescription("pending | running | succeeded | failed | dead")),
+    json: jsonFlag,
   },
-  ({ subscription, status }) =>
+  ({ subscription, status, json }) =>
     Effect.gen(function* () {
       const params = new URLSearchParams();
       if (Option.isSome(subscription)) params.set("subscriptionId", subscription.value);
       if (Option.isSome(status)) params.set("status", status.value);
       const query = params.size === 0 ? "" : `?${params.toString()}`;
-      const json = yield* controlRequest("GET", `/events/deliveries${query}`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("GET", `/events/deliveries${query}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const deliveries = asArray(asRecord(payload).deliveries);
+      if (deliveries.length === 0) {
+        yield* Console.log("No recent webhook deliveries.");
+        return;
+      }
+      yield* Console.log(
+        formatTable(
+          ["ID", "SUBSCRIPTION", "STATUS", "ATTEMPTS", "UPDATED"],
+          deliveries.map((delivery) => [
+            str(delivery.id),
+            str(delivery.subscriptionId),
+            str(delivery.status),
+            str(delivery.attempts, "0"),
+            formatTimestamp(optTimestamp(delivery.updatedAt ?? delivery.createdAt)),
+          ]),
+        ),
+      );
     }),
-).pipe(Command.withDescription("List recent event deliveries (fan-out debugging)"));
+).pipe(Command.withDescription("List recent webhook deliveries"));
 
 const events = Command.make("events").pipe(
   Command.withSubcommands([eventsSources, eventsSubscriptions, eventsSubscribe, eventsUnsubscribe, eventsDeliveries]),
-  Command.withDescription("Central webhook firehose: sources, subscriptions, deliveries (docs/internal/events.md)"),
+  Command.withDescription("Manage webhook sources, subscriptions, and deliveries"),
 );
 
 // ---------------------------------------------------------------------------
 // control logs / errors / trace / platform-logs / rotate-telemetry-token …
 // ---------------------------------------------------------------------------
+const renderLogTable = (payload: unknown, emptyMessage: string) => {
+  const entries = asArray(asRecord(payload).logs ?? asRecord(payload).entries);
+  if (entries.length === 0) return emptyMessage;
+  return formatTable(
+    ["TIME", "LEVEL", "TRACE", "MESSAGE"],
+    entries.map((entry) => {
+      const traceId = optStr(entry.traceId);
+      return [
+        formatTimestamp(optTimestamp(entry.timestamp ?? entry.time)),
+        str(entry.level ?? entry.severity, "info").toUpperCase(),
+        traceId !== undefined ? traceId.slice(0, 12) : "-",
+        truncate(str(entry.message ?? entry.body), 90),
+      ];
+    }),
+  );
+};
+
 const telemetryLogs = Command.make(
   "logs",
   {
@@ -288,8 +603,9 @@ const telemetryLogs = Command.make(
     limit: Flag.optional(Flag.Int("limit")).pipe(
       Flag.withDescription("Maximum number of entries to return (1-200, default 50)"),
     ),
+    json: jsonFlag,
   },
-  ({ app, since, level, search, trace, limit }) =>
+  ({ app, since, level, search, trace, limit, json }) =>
     Effect.gen(function* () {
       const params = new URLSearchParams();
       if (Option.isSome(since)) params.set("since", since.value);
@@ -298,10 +614,14 @@ const telemetryLogs = Command.make(
       if (Option.isSome(trace)) params.set("traceId", trace.value);
       if (Option.isSome(limit)) params.set("limit", String(limit.value));
       const query = params.size === 0 ? "" : `?${params.toString()}`;
-      const json = yield* controlRequest("GET", `/telemetry/apps/${encodeURIComponent(app)}/logs${query}`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("GET", `/telemetry/apps/${encodeURIComponent(app)}/logs${query}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      yield* Console.log(renderLogTable(payload, `No logs found for ${app}.`));
     }),
-).pipe(Command.withDescription("Read recent structured logs for an app or PR preview (ACL-gated)"));
+).pipe(Command.withDescription("Read recent structured logs for an app or PR preview"));
 
 const telemetryErrors = Command.make(
   "errors",
@@ -313,35 +633,88 @@ const telemetryErrors = Command.make(
     limit: Flag.optional(Flag.Int("limit")).pipe(
       Flag.withDescription("Maximum number of error groups to return (1-100, default 25)"),
     ),
+    json: jsonFlag,
   },
-  ({ app, since, limit }) =>
+  ({ app, since, limit, json }) =>
     Effect.gen(function* () {
       const params = new URLSearchParams();
       if (Option.isSome(since)) params.set("since", since.value);
       if (Option.isSome(limit)) params.set("limit", String(limit.value));
       const query = params.size === 0 ? "" : `?${params.toString()}`;
-      const json = yield* controlRequest("GET", `/telemetry/apps/${encodeURIComponent(app)}/errors${query}`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("GET", `/telemetry/apps/${encodeURIComponent(app)}/errors${query}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const groups = asArray(asRecord(payload).errors ?? asRecord(payload).groups);
+      if (groups.length === 0) {
+        yield* Console.log(`No recent errors for ${app}.`);
+        return;
+      }
+      yield* Console.log(
+        formatTable(
+          ["COUNT", "LAST SEEN", "SAMPLE TRACE", "MESSAGE"],
+          groups.map((group) => {
+            const sampleTrace = optStr(group.sampleTraceId);
+            return [
+              str(group.count, "1"),
+              formatTimestamp(optTimestamp(group.lastSeen)),
+              sampleTrace !== undefined ? sampleTrace.slice(0, 12) : "-",
+              truncate(str(group.message ?? group.fingerprint), 72),
+            ];
+          }),
+        ),
+      );
     }),
-).pipe(Command.withDescription("Grouped recent errors and failed spans for an app or PR preview"));
+).pipe(Command.withDescription("Show grouped recent errors for an app or PR preview"));
 
 const telemetryTrace = Command.make(
   "trace",
   {
-    traceId: Argument.String("traceId").pipe(Argument.withDescription("Hex traceId (from x-trace-id header or errors)")),
+    traceId: Argument.String("traceId").pipe(Argument.withDescription("Hex traceId")),
     app: Flag.optional(appNameFlag()).pipe(
       Flag.withDescription("Optional app or preview name to scope the trace lookup"),
     ),
+    json: jsonFlag,
   },
-  ({ traceId, app }) =>
+  ({ traceId, app, json }) =>
     Effect.gen(function* () {
       const path = Option.isSome(app)
         ? `/telemetry/apps/${encodeURIComponent(app.value)}/traces/${encodeURIComponent(traceId)}`
         : `/telemetry/traces/${encodeURIComponent(traceId)}`;
-      const json = yield* controlRequest("GET", path);
-      yield* printJson(json);
+      const payload = yield* controlRequest("GET", path);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const rec = asRecord(payload);
+      const spans = asArray(rec.spans);
+      const logs = asArray(rec.logs);
+      if (spans.length === 0 && logs.length === 0) {
+        yield* Console.log(`No spans or logs found for trace ${traceId}.`);
+        return;
+      }
+      if (spans.length > 0) {
+        yield* Console.log(
+          formatTable(
+            ["SERVICE", "SPAN", "STATUS", "DURATION"],
+            spans.map((span) => {
+              const durationMs = optStr(span.durationMs);
+              return [
+                str(span.service),
+                truncate(str(span.name), 48),
+                str(span.status),
+                durationMs !== undefined ? `${durationMs}ms` : "-",
+              ];
+            }),
+          ),
+        );
+      }
+      if (logs.length > 0) {
+        yield* Console.log(`\n${renderLogTable({ logs }, "")}`);
+      }
     }),
-).pipe(Command.withDescription("Inspect spans and correlated logs for a single traceId"));
+).pipe(Command.withDescription("Inspect spans and correlated logs for a traceId"));
 
 const platformLogs = Command.make(
   "platform-logs",
@@ -366,8 +739,9 @@ const platformLogs = Command.make(
     limit: Flag.optional(Flag.Int("limit")).pipe(
       Flag.withDescription("Maximum number of entries to return (1-200, default 50)"),
     ),
+    json: jsonFlag,
   },
-  ({ since, level, search, trace, limit }) =>
+  ({ since, level, search, trace, limit, json }) =>
     Effect.gen(function* () {
       const params = new URLSearchParams();
       if (Option.isSome(since)) params.set("since", since.value);
@@ -376,27 +750,39 @@ const platformLogs = Command.make(
       if (Option.isSome(trace)) params.set("traceId", trace.value);
       if (Option.isSome(limit)) params.set("limit", String(limit.value));
       const query = params.size === 0 ? "" : `?${params.toString()}`;
-      const json = yield* controlRequest("GET", `/telemetry/control-plane/logs${query}`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("GET", `/telemetry/control-plane/logs${query}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      yield* Console.log(renderLogTable(payload, "No control-plane logs found."));
     }),
 ).pipe(Command.withDescription("Read control-plane structured logs (superadmin only)"));
 
 const rotateTelemetryToken = Command.make(
   "rotate-telemetry-token",
-  { app: appNameArg },
-  ({ app }) =>
+  { app: appNameArg, json: jsonFlag },
+  ({ app, json }) =>
     Effect.gen(function* () {
-      const json = yield* controlRequest("POST", `/telemetry/apps/${encodeURIComponent(app)}/rotate-token`);
-      yield* printJson(json);
+      const payload = yield* controlRequest("POST", `/telemetry/apps/${encodeURIComponent(app)}/rotate-token`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const rec = asRecord(payload);
+      yield* Console.log(
+        `Rotated telemetry ingest token for ${app} (key version: ${str(rec.keyVersion, str(rec.version))}).`,
+      );
     }),
-).pipe(Command.withDescription("Rotate an app's HMAC OTLP ingest token (admin only)"));
+).pipe(Command.withDescription("Rotate an app's OTLP telemetry ingest token (admin only)"));
 
 // ---------------------------------------------------------------------------
-// The reserved `control` subtree.
+// The `control` subtree.
 // ---------------------------------------------------------------------------
 export const control = Command.make("control").pipe(
   Command.withSubcommands([
     apps,
+    discover,
     provision,
     previews,
     history,
@@ -408,8 +794,5 @@ export const control = Command.make("control").pipe(
     platformLogs,
     rotateTelemetryToken,
   ]),
-  Command.withDescription(
-    "The platform control plane (reserved alias — fleet apps are never named `control`). " +
-      `Talking to ${controlPlaneUrl}`,
-  ),
+  Command.withDescription(`Manage apps, deployments, webhooks, and telemetry (${controlPlaneUrl})`),
 );

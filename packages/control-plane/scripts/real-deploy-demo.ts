@@ -18,7 +18,7 @@ const required = (key: string, fallback?: string): string => {
 
 const name = process.env.DEMO_APP_NAME ?? "real-demo";
 const base = (process.env.CONTROL_PLANE_URL ?? "http://127.0.0.1:4100").replace(/\/+$/, "");
-const domain = required("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN");
+const domain = required("VIBEVARIUM_DOMAIN");
 const accountId = required("CLOUDFLARE_ACCOUNT_ID");
 const token = required("CLOUDFLARE_API_TOKEN");
 const org = required("GITHUB_ORG");

@@ -16,10 +16,10 @@ import { Registry } from "../registry/index.ts";
 
 const tempDb = () => mkdtempSync(join(tmpdir(), `vv-admin-${randomUUID()}-`));
 
-const savedSuperadmins = process.env.TERRARIUM_SUPERADMINS;
+const savedSuperadmins = process.env.VIBEVARIUM_SUPERADMINS;
 afterEach(() => {
-  if (savedSuperadmins === undefined) delete process.env.TERRARIUM_SUPERADMINS;
-  else process.env.TERRARIUM_SUPERADMINS = savedSuperadmins;
+  if (savedSuperadmins === undefined) delete process.env.VIBEVARIUM_SUPERADMINS;
+  else process.env.VIBEVARIUM_SUPERADMINS = savedSuperadmins;
 });
 
 describe("admin user listing and superadmin promotion", () => {
@@ -93,7 +93,7 @@ describe("admin user listing and superadmin promotion", () => {
       return body.access_token;
     };
 
-    process.env.TERRARIUM_SUPERADMINS = "super-1";
+    process.env.VIBEVARIUM_SUPERADMINS = "super-1";
     const scope = Effect.runSync(Scope.make());
     try {
       const cp = await Effect.runPromise(
@@ -236,7 +236,7 @@ describe("admin user listing and superadmin promotion", () => {
       yield* registry.register({
         name: "demo-app",
         url: "https://demo-app.vibevarium.com/mcp",
-        repoUrl: "https://github.com/terrarium-sandbox/demo-app",
+        repoUrl: "https://github.com/vibevarium-sandbox/demo-app",
       }, undefined, "user-ada");
       yield* Effect.promise(() =>
         db.insert(platformUsers).values({

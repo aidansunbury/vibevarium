@@ -15,7 +15,7 @@
  * Optional env knobs:
  *   APP_NAME (tickets)          sample app name
  *   DATABASE_PATH               PGlite dir (default packages/control-plane/.data/dev-control-plane)
- *   VIBEVARIUM_SUPERADMINS      comma-separated subs (default dev-admin; legacy TERRARIUM_SUPERADMINS)
+ *   VIBEVARIUM_SUPERADMINS      comma-separated subs (default dev-admin)
  *   DEV_ALLOW_CLOUD_ENV=1       keep cloud env vars (CLOUDFLARE_*, AXIOM_*, etc.) from shell
  */
 import { DEFAULT_DEV_USERS, startDevIssuer } from "@vibevarium/dev-issuer";
@@ -46,7 +46,7 @@ const CONTROL_AUDIENCE = `https://api.${DOMAIN}/mcp`;
 const APP_AUDIENCE = `${APP_NAME}.${DOMAIN}`;
 const GUI_APP_ID = "vibevarium-local-gui";
 const APP_SECRET = process.env.APP_SECRET ?? "dev-tickets-secret";
-const SUPERADMINS = process.env.VIBEVARIUM_SUPERADMINS ?? process.env.TERRARIUM_SUPERADMINS ?? "dev-admin";
+const SUPERADMINS = process.env.VIBEVARIUM_SUPERADMINS ?? "dev-admin";
 
 const CLOUD_ENV_KEYS = [
   "DATABASE_URL",
@@ -516,10 +516,10 @@ console.log(`
 
 [dev] Worktree-isolated CLI env (optional):
   VIBEVARIUM_CONFIG_DIR="${cliConfigDir}" \\
-  PLATFORM_CONTROL_PLANE_URL="${guiUrl}" \\
-  PLATFORM_OIDC_ISSUER="${authUrl}" \\
-  PLATFORM_OIDC_AUDIENCE="${CONTROL_AUDIENCE}" \\
-  PLATFORM_AUTH_MODE=dev
+  VIBEVARIUM_CONTROL_PLANE_URL="${guiUrl}" \\
+  VIBEVARIUM_OIDC_ISSUER="${authUrl}" \\
+  VIBEVARIUM_OIDC_AUDIENCE="${CONTROL_AUDIENCE}" \\
+  VIBEVARIUM_AUTH_MODE=dev
 
 [dev] Ctrl+C stops everything cleanly.
 `);
