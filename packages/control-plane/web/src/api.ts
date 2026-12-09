@@ -529,6 +529,91 @@ export const ApiKeysResponse = Schema.Struct({ keys: Schema.Array(ApiKeyView) })
 export const MyTokensResponse = Schema.Struct({ tokens: Schema.Array(ApiKeyView) });
 export const MyOAuthGrantsResponse = Schema.Struct({ grants: Schema.Array(OAuthGrantView) });
 
+// --- Observability / telemetry (docs/observability.md) -----------------------
+
+export const TelemetryLogLevel = Schema.Literals(["debug", "info", "warn", "error"]);
+export type TelemetryLogLevel = typeof TelemetryLogLevel.Type;
+
+export const TelemetryStatus = Schema.Struct({
+  provider: Schema.String,
+  configured: Schema.Boolean,
+  relayEnabled: Schema.Boolean,
+  datasets: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+export type TelemetryStatus = typeof TelemetryStatus.Type;
+
+export const LogEntry = Schema.Struct({
+  timestamp: Schema.String,
+  service: Schema.String,
+  environment: Schema.optional(Schema.String),
+  level: Schema.String,
+  message: Schema.String,
+  traceId: Schema.optional(Schema.String),
+  spanId: Schema.optional(Schema.String),
+  attributes: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type LogEntry = typeof LogEntry.Type;
+
+export const ErrorGroup = Schema.Struct({
+  fingerprint: Schema.String,
+  service: Schema.String,
+  kind: Schema.Literals(["log", "span"]),
+  message: Schema.String,
+  count: Schema.Number,
+  lastSeen: Schema.String,
+  sampleTraceId: Schema.optional(Schema.String),
+});
+export type ErrorGroup = typeof ErrorGroup.Type;
+
+export const TraceSpan = Schema.Struct({
+  traceId: Schema.String,
+  spanId: Schema.String,
+  parentSpanId: Schema.optional(Schema.String),
+  service: Schema.String,
+  name: Schema.String,
+  startTime: Schema.String,
+  durationMs: Schema.Number,
+  status: Schema.Literals(["ok", "error", "unset"]),
+  statusMessage: Schema.optional(Schema.String),
+  attributes: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type TraceSpan = typeof TraceSpan.Type;
+
+export const AppLogsResponse = Schema.Struct({
+  app: Schema.String,
+  environment: Schema.Literals(["prod", "preview"]),
+  logs: Schema.Array(LogEntry),
+});
+export type AppLogsResponse = typeof AppLogsResponse.Type;
+
+export const AppErrorsResponse = Schema.Struct({
+  app: Schema.String,
+  environment: Schema.Literals(["prod", "preview"]),
+  errors: Schema.Array(ErrorGroup),
+});
+export type AppErrorsResponse = typeof AppErrorsResponse.Type;
+
+export const TraceViewResponse = Schema.Struct({
+  traceId: Schema.String,
+  spans: Schema.Array(TraceSpan),
+  logs: Schema.Array(LogEntry),
+  redactedCount: Schema.optional(Schema.Number),
+});
+export type TraceViewResponse = typeof TraceViewResponse.Type;
+
+export interface AppLogsFilter {
+  readonly since?: string | undefined;
+  readonly level?: TelemetryLogLevel | undefined;
+  readonly search?: string | undefined;
+  readonly traceId?: string | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface AppErrorsFilter {
+  readonly since?: string | undefined;
+  readonly limit?: number | undefined;
+}
+
 export interface CreateServiceAccountInput {
   readonly name: string;
   readonly slug?: string | undefined;
@@ -911,6 +996,35 @@ const OpsApi = HttpApi.make("ControlPlane")
         params: { id: Schema.String },
         success: Schema.Unknown,
       })),
+  )
+  .add(
+    HttpApiGroup.make("telemetry", { topLevel: true })
+      .add(HttpApiEndpoint.get("telemetryStatus", "/telemetry/status", {
+        success: TelemetryStatus,
+      }))
+      .add(HttpApiEndpoint.get("appLogs", "/telemetry/apps/:app/logs", {
+        params: { app: Schema.String },
+        query: Schema.Struct({
+          since: Schema.optional(Schema.String),
+          level: Schema.optional(TelemetryLogLevel),
+          search: Schema.optional(Schema.String),
+          traceId: Schema.optional(Schema.String),
+          limit: Schema.optional(Schema.String),
+        }),
+        success: AppLogsResponse,
+      }))
+      .add(HttpApiEndpoint.get("appErrors", "/telemetry/apps/:app/errors", {
+        params: { app: Schema.String },
+        query: Schema.Struct({
+          since: Schema.optional(Schema.String),
+          limit: Schema.optional(Schema.String),
+        }),
+        success: AppErrorsResponse,
+      }))
+      .add(HttpApiEndpoint.get("appTrace", "/telemetry/apps/:app/traces/:traceId", {
+        params: { app: Schema.String, traceId: Schema.String },
+        success: TraceViewResponse,
+      })),
   );
 
 // --- the client ---------------------------------------------------------------
@@ -1017,6 +1131,10 @@ export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
   readonly revokeMyToken: (keyId: string) => Effect.Effect<unknown, ControlPlaneError>;
   readonly myOAuthGrants: Effect.Effect<typeof MyOAuthGrantsResponse.Type, ControlPlaneError>;
   readonly revokeMyOAuthGrant: (id: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly telemetryStatus: Effect.Effect<TelemetryStatus, ControlPlaneError>;
+  readonly appLogs: (app: string, filter?: AppLogsFilter) => Effect.Effect<AppLogsResponse, ControlPlaneError>;
+  readonly appErrors: (app: string, filter?: AppErrorsFilter) => Effect.Effect<AppErrorsResponse, ControlPlaneError>;
+  readonly appTrace: (app: string, traceId: string) => Effect.Effect<TraceViewResponse, ControlPlaneError>;
 }>()("@vibevarium/control-plane-web/ControlPlaneApi") {
   static readonly layer = Layer.effect(this, Effect.map(client, (client) => {
     const call = <A>(effect: Effect.Effect<A, unknown>): Effect.Effect<A, ControlPlaneError> =>
@@ -1092,6 +1210,25 @@ export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
       revokeMyToken: (keyId) => call(client.revokeMyToken({ params: { keyId } })),
       myOAuthGrants: call(client.myOAuthGrants()),
       revokeMyOAuthGrant: (id) => call(client.revokeMyOAuthGrant({ params: { id } })),
+      telemetryStatus: call(client.telemetryStatus()),
+      appLogs: (app, filter = {}) => call(client.appLogs({
+        params: { app },
+        query: {
+          ...(filter.since !== undefined ? { since: filter.since } : {}),
+          ...(filter.level !== undefined ? { level: filter.level } : {}),
+          ...(filter.search !== undefined && filter.search.trim() !== "" ? { search: filter.search.trim() } : {}),
+          ...(filter.traceId !== undefined && filter.traceId.trim() !== "" ? { traceId: filter.traceId.trim() } : {}),
+          ...(filter.limit !== undefined ? { limit: String(filter.limit) } : {}),
+        },
+      })),
+      appErrors: (app, filter = {}) => call(client.appErrors({
+        params: { app },
+        query: {
+          ...(filter.since !== undefined ? { since: filter.since } : {}),
+          ...(filter.limit !== undefined ? { limit: String(filter.limit) } : {}),
+        },
+      })),
+      appTrace: (app, traceId) => call(client.appTrace({ params: { app, traceId } })),
     });
   }));
 }

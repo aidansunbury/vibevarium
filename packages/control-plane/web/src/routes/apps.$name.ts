@@ -15,6 +15,7 @@ import {
   Loader2Icon,
   LockIcon,
   RefreshCwIcon,
+  ScrollTextIcon,
   Trash2Icon,
   UsersIcon,
   WrenchIcon,
@@ -34,6 +35,7 @@ import {
   type PreviewRow,
   type ProvisionStatus,
 } from "../api";
+import { AppLogsPanel } from "../components/app-logs-panel";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
 import { AppAccessExtrasPanel } from "../components/app-service-accounts-panel";
 import {
@@ -57,7 +59,7 @@ const Visibility = Schema.Literals(["internal", "restricted"]);
 const Role = Schema.Literals(["admin", "member"]);
 
 const AppDetailMessage = UiSchema.TaggedEnum({
-  SelectedTab: { tab: Schema.Literals(["tools", "previews", "history", "access", "infrastructure"]) },
+  SelectedTab: { tab: Schema.Literals(["tools", "logs", "previews", "history", "access", "infrastructure"]) },
   ToggledPreviews: {},
   ToggledPushes: {},
   UpdatedPr: { pr: Schema.String },
@@ -202,8 +204,9 @@ const previewRow = <M>(
 ) => {
   const site = preview.url?.replace(/\/mcp\/?$/, "") ?? null;
   const inFlight = preview.status === "deploying" || preview.status === "tearing_down";
+  const registered = !inFlight && preview.status !== "failed";
   return h.li.key(preview.name).class("flex flex-col gap-1 rounded-md border px-3 py-2 text-sm").children(
-    h.div.class("flex items-center justify-between gap-3").children(
+    h.div.class("flex flex-wrap items-center justify-between gap-3").children(
       h.span.class("flex items-center gap-2").children(
         inFlight
           ? Badge(h, { variant: "secondary" }).children(
@@ -213,15 +216,22 @@ const previewRow = <M>(
           : preview.status === "failed"
           ? Badge(h, { variant: "destructive" }).children("failed")
           : Badge(h, { variant: statusVariant(preview.status) }).children(preview.status),
-        h.span.class("font-medium").children(preview.name),
+        registered
+          ? h.a.attr("href", AppRoute.App.href({ params: { name: preview.name } }))
+            .class("font-medium hover:text-primary hover:underline underline-offset-4").children(preview.name)
+          : h.span.class("font-medium").children(preview.name),
         preview.previewPr !== null && h.span.class("text-muted-foreground").children(`PR #${preview.previewPr}`),
       ),
-      h.div.class("flex items-center gap-2").children(
+      h.div.class("flex flex-wrap items-center gap-2").children(
         site !== null
           ? h.a.attrs({ href: site, target: "_blank", rel: "noreferrer" })
             .class("text-xs text-muted-foreground underline-offset-4 hover:underline").children(site)
           : h.span.class("text-xs text-muted-foreground").children(inFlight ? "Provisioning…" : "Not deployed"),
-        !inFlight && preview.status !== "failed" && Button(h, {
+        registered && h.a
+          .attr("href", AppRoute.App.href({ params: { name: preview.name }, search: { tab: "logs" } }))
+          .class("inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted")
+          .children(ScrollTextIcon(h).class("size-3.5 text-muted-foreground"), "Logs"),
+        registered && Button(h, {
           variant: "ghost",
           size: "sm",
           className: "h-7 px-2 text-xs text-destructive hover:text-destructive",
@@ -636,6 +646,7 @@ export const AppDetailPage = AppDetailDef.make({
     const activePreviews = previews.filter((preview) => preview.status !== "failed" && preview.status !== "tearing_down");
     const nav = [
       { id: "tools", label: "Tools", icon: WrenchIcon, count: directory?.tools.filter((tool) => tool.appName === name).length },
+      { id: "logs", label: "Logs", icon: ScrollTextIcon },
       { id: "previews", label: "Previews", icon: GitPullRequestIcon, count: previews.length },
       { id: "history", label: "Deploy history", icon: HistoryIcon, active: history.some((job) => job.status === "pending" || job.status === "running") },
       { id: "access", label: "Access", icon: UsersIcon },
@@ -707,6 +718,19 @@ export const AppDetailPage = AppDetailDef.make({
               })),
             h.div.attr("role", "tabpanel").class("flex min-w-0 flex-1 flex-col gap-4").children(
               section === "tools" && tools(h, name),
+              section === "logs" && AppLogsPanel(h, {
+                key: name,
+                props: {
+                  app: name,
+                  isPreview: app !== null && app.previewOf !== null,
+                  parentApp: app?.previewOf ?? null,
+                  previews: previews.map((preview) => ({
+                    name: preview.name,
+                    previewPr: preview.previewPr,
+                    status: preview.status,
+                  })),
+                },
+              }),
               section === "previews" && h.div.class("contents").children(
                 settingRow(h, "Automatic PR preview deploys", "Automatically deploy a preview when a non-draft PR opens or updates, and tear it down on close.", settings?.settings.autoPreviewDeploys ?? false, settings === null || h.isRunning(UpdateAppSettings), AppDetailMessage.ToggledPreviews()),
                 h.form.class("flex items-end gap-2").on("submit", AppDetailMessage.SubmittedPreview()).children(

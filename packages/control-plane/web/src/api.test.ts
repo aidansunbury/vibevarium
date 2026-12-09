@@ -316,4 +316,95 @@ describe("control-plane API", () => {
       isSuperadmin: true,
     });
   });
+
+  it("decodes telemetry status, app logs, error groups, and traces", async () => {
+    const status = {
+      provider: "memory",
+      configured: true,
+      relayEnabled: true,
+    };
+    const logs = {
+      app: "tickets-pr-42",
+      environment: "preview" as const,
+      logs: [{
+        timestamp: "2026-12-09T11:00:00.000Z",
+        service: "tickets-pr-42",
+        environment: "preview",
+        level: "error",
+        message: "Database query timed out",
+        traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+        spanId: "00f067aa0ba902b7",
+        attributes: { "http.status_code": 504 },
+      }],
+    };
+    const errors = {
+      app: "tickets-pr-42",
+      environment: "preview" as const,
+      errors: [{
+        fingerprint: "log:Database query timed out",
+        service: "tickets-pr-42",
+        kind: "log" as const,
+        message: "Database query timed out",
+        count: 3,
+        lastSeen: "2026-12-09T11:00:00.000Z",
+        sampleTraceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      }],
+    };
+    const trace = {
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      spans: [{
+        traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+        spanId: "00f067aa0ba902b7",
+        service: "tickets-pr-42",
+        name: "GET /tickets",
+        startTime: "2026-12-09T11:00:00.000Z",
+        durationMs: 42.5,
+        status: "error" as const,
+        statusMessage: "timeout",
+      }],
+      logs: logs.logs,
+      redactedCount: 1,
+    };
+
+    fetchMock
+      .mockResolvedValueOnce(Response.json(status))
+      .mockResolvedValueOnce(Response.json(logs))
+      .mockResolvedValueOnce(Response.json(errors))
+      .mockResolvedValueOnce(Response.json(trace));
+
+    await expect(runApi((api) => api.telemetryStatus)).resolves.toEqual(status);
+    await expect(
+      runApi((api) => api.appLogs("tickets-pr-42", { since: "1h", level: "error", search: "timed out", limit: 50 })),
+    ).resolves.toEqual(logs);
+    await expect(runApi((api) => api.appErrors("tickets-pr-42", { since: "24h", limit: 25 }))).resolves.toEqual(errors);
+    await expect(
+      runApi((api) => api.appTrace("tickets-pr-42", "4bf92f3577b34da6a3ce929d0e0e4736")),
+    ).resolves.toEqual(trace);
+
+    const logsUrl = String(fetchMock.mock.calls[1]![0]);
+    expect(logsUrl).toContain("/telemetry/apps/tickets-pr-42/logs");
+    expect(logsUrl).toContain("since=1h");
+    expect(logsUrl).toContain("level=error");
+    expect(logsUrl).toContain("search=timed+out");
+    expect(logsUrl).toContain("limit=50");
+  });
+
+  it("does not retry AppLogs when telemetry is unconfigured (503 telemetry_not_configured)", async () => {
+    fetchMock.mockResolvedValue(Response.json({
+      error: "telemetry_not_configured",
+      error_description: "No telemetry provider is configured",
+    }, { status: 503 }));
+    const { ControlPlaneApi, ControlPlaneAuthBoundary, transport } = await import("./api");
+    const { AppLogs } = await import("./data/telemetry");
+    const dependencies = Layer.merge(ControlPlaneApi.layer, ControlPlaneAuthBoundary.layer).pipe(
+      Layer.provide(transport),
+    );
+    const layer = Layer.merge(AppLogs.layer, Query.layer()).pipe(Layer.provide(dependencies));
+
+    const error = await Effect.runPromise(Effect.scoped(
+      AppLogs.get({ app: "tickets", since: "1h" }).pipe(Effect.provide(layer), Effect.flip),
+    ));
+    expect(error._tag).toBe("ApiError");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
 });

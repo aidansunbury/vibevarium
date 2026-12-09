@@ -6,10 +6,10 @@ import { Button } from "@vibevarium/ui/components/button";
 import { CheckIcon, CopyIcon, type Icon, PlugIcon, TerminalIcon, XIcon } from "@vibevarium/ui/lib/icons";
 import { API_ORIGIN } from "../api";
 
-const CLI_INSTALL_CMD = "curl -fsSL https://github.com/aidansunbury/vibevarium/releases/latest/download/install.sh | sh";
+export const CLI_INSTALL_CMD = "curl -fsSL https://github.com/aidansunbury/vibevarium/releases/latest/download/install.sh | sh";
 const CLI_LOGIN_CMD = "vibevarium login\nvibevarium whoami";
 
-const getMcpUrl = (): string => {
+export const getMcpUrl = (): string => {
   const origin = (API_ORIGIN || globalThis.location?.origin || "https://api.vibevarium.com").replace(/\/+$/, "");
   return `${origin}/mcp`;
 };
@@ -36,7 +36,7 @@ const CopyText = Command.make(
 const ResetCopied = Command.make("control-plane/ResetCopiedSetupSnippet", {}, () =>
   Effect.sleep("1500 millis").pipe(Effect.as(CopyMessage.ResetCopied())));
 
-const CopyBlock = Html.component({
+export const CopyBlock = Html.component({
   name: "SetupCopyBlock",
   props: Schema.Struct({ code: Schema.String, label: Schema.optional(Schema.String) }),
   model: Schema.Struct({ copied: Schema.Boolean }),

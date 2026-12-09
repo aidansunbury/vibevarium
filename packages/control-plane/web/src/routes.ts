@@ -15,6 +15,7 @@ export type Session = typeof Session.Type;
 
 const appTab = Schema.Union([
   Schema.Literal("tools"),
+  Schema.Literal("logs"),
   Schema.Literal("previews"),
   Schema.Literal("history"),
   Schema.Literal("access"),

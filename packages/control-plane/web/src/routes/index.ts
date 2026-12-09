@@ -14,6 +14,7 @@ import {
   PlusIcon,
   RadarIcon,
   RefreshCwIcon,
+  ScrollTextIcon,
   SearchIcon,
   UsersIcon,
   WrenchIcon,
@@ -260,6 +261,10 @@ const appCard = (
           .children(formatRelativeTime(app.lastSeenAt)),
         h.div.class("flex shrink-0 items-center gap-2").children(
           h.a
+            .attr("href", AppRoute.App.href({ params: { name: app.name }, search: { tab: "logs" } }))
+            .class("inline-flex items-center gap-1 px-1.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground")
+            .children(ScrollTextIcon(h).class("size-3.5"), "Logs"),
+          h.a
             .attr("href", AppRoute.App.href({ params: { name: app.name } }))
             .class("inline-flex items-center gap-0.5 px-1.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground")
             .children("Manage", ChevronRightIcon(h).class("size-3.5")),
@@ -310,6 +315,10 @@ const previewRow = (
         ),
       ),
       h.div.class("flex shrink-0 items-center gap-2 text-xs").children(
+        h.a
+          .attr("href", AppRoute.App.href({ params: { name: app.name }, search: { tab: "logs" } }))
+          .class("inline-flex items-center gap-1 px-2 py-1 font-medium text-muted-foreground hover:text-foreground")
+          .children(ScrollTextIcon(h).class("size-3.5"), "Logs"),
         h.a
           .attr("href", AppRoute.App.href({ params: { name: app.name } }))
           .class("px-2 py-1 font-medium text-muted-foreground hover:text-foreground")
