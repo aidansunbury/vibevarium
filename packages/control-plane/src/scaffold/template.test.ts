@@ -1,58 +1,130 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { materializeCloudflareTemplate, r2BucketName } from "./template.ts";
+
+const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
+const realTemplateRoot = join(repoRoot, "templates", "app");
+const realUiSrcRoot = join(repoRoot, "packages", "ui", "src");
 
 const withTemplate = async (run: (root: string) => Promise<void>) => {
   const root = await mkdtemp(join(tmpdir(), "vibevarium-template-"));
   try {
-    await writeFile(join(root, "package.json"), JSON.stringify({ name: "template", private: true }));
-    await writeFile(join(root, "README.md"), "Template\n");
+    await writeFile(join(root, "package.json"), JSON.stringify({ name: "vibevarium-app", private: true }));
+    await writeFile(join(root, "README.md"), "# Vibevarium App\n\nBody\n");
+    await writeFile(join(root, "index.html"), "<title>Vibevarium App</title>\n");
     await run(root);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 };
 
-describe("Cloudflare template features", () => {
-  it("writes the selected per-app R2 bucket into the generated deploy config", async () => {
+const listFiles = async (dir: string, root = dir): Promise<Array<string>> => {
+  const out: Array<string> = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...(await listFiles(full, root)));
+    } else {
+      out.push(relative(root, full).replaceAll("\\", "/"));
+    }
+  }
+  return out.toSorted();
+};
+
+describe("Cloudflare app template materialization", () => {
+  it("writes the selected per-app R2 bucket and avoids hardcoding a Cloudflare account ID", async () => {
     await withTemplate(async (root) => {
-      const withoutR2 = await materializeCloudflareTemplate(root, "demo");
+      const withoutR2 = await materializeCloudflareTemplate(root, "demo", [], false, join(root, "missing-ui"));
       expect(withoutR2[".env.example"]).toContain("CLOUDFLARE_ACCOUNT_ID=\n");
       expect(withoutR2[".env.example"]).toContain("CLOUDFLARE_ZONE_ID=\n");
       expect(withoutR2[".env.example"]).not.toContain("7bbaa8f97d6ababf1a5e29eb79491ce3");
       expect(withoutR2[".env.example"]).not.toContain("R2_BUCKET_NAME");
+      expect(withoutR2[".env.example"]).not.toMatch(/CLOUDFLARE_ACCOUNT_ID=[0-9a-f]{32}/);
 
-      const withR2 = await materializeCloudflareTemplate(root, "demo", ["r2"]);
+      const withR2 = await materializeCloudflareTemplate(root, "demo", ["r2"], false, join(root, "missing-ui"));
       expect(withR2[".env.example"]).toContain(`R2_BUCKET_NAME=${r2BucketName("demo")}\n`);
     });
   });
 
-  it("ships only Effect UI sources and no React/TanStack dependencies in the generated app", async () => {
+  it("overlays packages/ui/src onto src/web/ui and skips dist directories", async () => {
     await withTemplate(async (root) => {
-      await mkdir(join(root, "template", "web", "src", "routes"), { recursive: true });
-      await mkdir(join(root, "template", "web", "dist"), { recursive: true });
-      await writeFile(join(root, "template", "package.json"), JSON.stringify({ name: "template", private: true }));
-      await mkdir(join(root, "ui", "src", "components"), { recursive: true });
-      await writeFile(join(root, "template", "web", "package.json"), JSON.stringify({
-        dependencies: { "@vibevarium/ui": "file:../../ui", effect: "^4.2.0" },
-      }));
-      await writeFile(join(root, "template", "web", "src", "main.ts"), "Effect UI entry\n");
-      await writeFile(join(root, "template", "web", "src", "index.css"), "@source \"../../../ui/src\";\n");
-      await writeFile(join(root, "template", "web", "dist", "index.html"), "<div id=\"root\"></div>\n");
-      await writeFile(join(root, "ui", "src", "components", "button.ts"), "Effect button\n");
+      await mkdir(join(root, "templates", "app", "src", "web"), { recursive: true });
+      await mkdir(join(root, "templates", "app", "dist", "web"), { recursive: true });
+      await mkdir(join(root, "packages", "ui", "src", "components"), { recursive: true });
+      await mkdir(join(root, "packages", "ui", "src", "assets"), { recursive: true });
 
-      const files = await materializeCloudflareTemplate(join(root, "template"), "demo", [], true);
-      expect(files["web/src/main.ts"]).toBe("Effect UI entry\n");
-      expect(files["web/dist/index.html"]).toContain("root");
-      expect(files["ui/src/components/button.ts"]).toBe("Effect button\n");
-      expect(files["web/.gitignore"]).not.toContain("routeTree.gen");
-      expect(Object.keys(files).some((file) => file.endsWith(".tsx") || file.includes("routeTree.gen"))).toBe(false);
-      expect(files["web/package.json"]).not.toMatch(/react|tanstack|lucide|sonner|base-ui/);
-      expect(files["web/package.json"]).toContain('"@vibevarium/ui": "workspace:*"');
-      expect(files["web/src/index.css"]).toContain("../../ui/src");
+      await writeFile(
+        join(root, "templates", "app", "package.json"),
+        JSON.stringify({ name: "vibevarium-app", private: true }),
+      );
+      await writeFile(join(root, "templates", "app", "README.md"), "# Vibevarium App\n\nStarter\n");
+      await writeFile(join(root, "templates", "app", "index.html"), "<title>Vibevarium App</title>\n");
+      await writeFile(join(root, "templates", "app", "src", "web", "main.ts"), "Effect UI entry\n");
+      await writeFile(join(root, "templates", "app", "dist", "web", "index.html"), "should never ship\n");
+      await writeFile(join(root, "packages", "ui", "src", "components", "button.ts"), "Custom fork button\n");
+      await writeFile(join(root, "packages", "ui", "src", "assets", "favicon.svg"), "<svg>fork</svg>\n");
+
+      const files = await materializeCloudflareTemplate(join(root, "templates", "app"), "demo", [], true);
+
+      expect(files["src/web/main.ts"]).toBe("Effect UI entry\n");
+      expect(files["src/web/ui/components/button.ts"]).toBe("Custom fork button\n");
+      expect(files["public/favicon.svg"]).toBe("<svg>fork</svg>\n");
+      expect(files["dist/web/index.html"]).toBeUndefined();
+      expect(files["pnpm-workspace.yaml"]).toBeUndefined();
+      expect(files["README.md"]).toBe("# demo\n\nStarter\n");
+      expect(files["index.html"]).toBe("<title>demo</title>\n");
     });
+  });
+
+  it("materializes the real templates/app into a clean single-package Effect UI repo", async () => {
+    const files = await materializeCloudflareTemplate(realTemplateRoot, "demo-app", [], true);
+    const paths = Object.keys(files);
+
+    // Single-package root structure
+    expect(files["package.json"]).toContain('"name": "demo-app"');
+    expect(files["alchemy.run.ts"]).toContain("./src/server/worker.ts");
+    expect(files["index.html"]).toContain("<title>demo-app</title>");
+    expect(files["vite.config.ts"]).toContain('outDir: "dist/web"');
+    expect(files["tsconfig.json"]).toContain("./tsconfig.server.json");
+    expect(files["tsconfig.server.json"]).toBeDefined();
+    expect(files["tsconfig.web.json"]).toBeDefined();
+    expect(files["src/server/worker.ts"]).toContain("AppWorker");
+    expect(files["src/server/routes.ts"]).toBeDefined();
+    expect(files["src/server/mcp.ts"]).toBeDefined();
+    expect(files["src/server/platform/auth.ts"]).toBeDefined();
+    expect(files["src/shared/session.ts"]).toBeDefined();
+    expect(files["src/web/main.ts"]).toBeDefined();
+    expect(files["src/web/pages/home.ts"]).toBeDefined();
+    expect(files["src/web/ui/components/button.ts"]).toBeDefined();
+    expect(files["test/auth.test.ts"]).toBeDefined();
+    expect(files["test/home.test.ts"]).toBeDefined();
+
+    // No nested packages, build artifacts, leaked internal docs, or React/TanStack deps
+    expect(paths.some((p) => p.startsWith("dist/") || p.includes("/dist/"))).toBe(false);
+    expect(paths.some((p) => p === "SPIKE.md" || p === "pnpm-workspace.yaml")).toBe(false);
+    expect(paths.some((p) => p.startsWith("web/") || p.startsWith("ui/"))).toBe(false);
+    expect(paths.some((p) => p.endsWith(".tsx") || p.includes("routeTree.gen"))).toBe(false);
+    expect(files["package.json"]).not.toMatch(/react|tanstack|lucide|sonner|base-ui|@alchemy\.run\/domain|@effect\/platform-node/);
+    expect(files["README.md"]?.startsWith("# demo-app\n\n")).toBe(true);
+    expect(files["README.md"]).not.toContain("# Vibevarium App");
+    expect(files[".gitignore"]).toContain("dist/");
+  });
+
+  it("keeps templates/app/src/web/ui in sync with packages/ui/src", async () => {
+    const templateUiRoot = join(realTemplateRoot, "src", "web", "ui");
+    const uiFiles = await listFiles(realUiSrcRoot);
+    const templateUiFiles = await listFiles(templateUiRoot);
+    expect(templateUiFiles).toEqual(uiFiles);
+    for (const file of uiFiles) {
+      const [expected, actual] = await Promise.all([
+        readFile(join(realUiSrcRoot, file), "utf8"),
+        readFile(join(templateUiRoot, file), "utf8"),
+      ]);
+      expect(actual, `templates/app/src/web/ui/${file} drifted from packages/ui/src/${file}`).toBe(expected);
+    }
   });
 
   it("keeps generated bucket names within R2's 63-character limit", () => {

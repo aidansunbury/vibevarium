@@ -1,8 +1,9 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { existsSync } from "node:fs";
-import { symlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { cp, mkdir, symlink } from "node:fs/promises";
+import { join } from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { actionsStage } from "../deploys/local-state.ts";
 import { telemetryEnvForApp } from "../telemetry/tokens.ts";
@@ -16,6 +17,7 @@ import { r2BucketName } from "./template.ts";
 
 const execFileAsync = promisify(execFile);
 const alchemyCli = createRequire(import.meta.url).resolve("alchemy/bin/alchemy.js");
+const defaultTemplateRoot = fileURLToPath(new URL("../../../../templates/app", import.meta.url));
 
 export interface CloudflareDeployerOptions {
   readonly accountId: string;
@@ -27,6 +29,7 @@ export interface CloudflareDeployerOptions {
   readonly zoneId?: string | undefined;
   /** Workers for Platforms Dispatch Namespace for user Workers (e.g. `vibevarium-apps`). */
   readonly dispatchNamespace?: string | undefined;
+  readonly templateRoot?: string | undefined;
   readonly packageManager?: "pnpm" | "symlink" | undefined;
   readonly telemetry?: {
     readonly baseUrl: string;
@@ -126,19 +129,42 @@ export class CloudflareDeployer {
     features: ReadonlyArray<string> = [],
     githubActions = false,
     telemetryKeyVersion = 1,
+    usePrebuiltAssets = false,
   ) {
-    if (this.#options.packageManager === "pnpm") {
-      await execFileAsync("pnpm", ["install", "--frozen-lockfile=false"], {
+    const templateRoot = this.#options.templateRoot ?? defaultTemplateRoot;
+    const deployEnv = this.env(deployment.name, identity, features, telemetryKeyVersion);
+    const templateNodeModules = join(templateRoot, "node_modules");
+    if (this.#options.packageManager === "pnpm" || !existsSync(templateNodeModules)) {
+      await execFileAsync("pnpm", ["install", "--ignore-workspace", "--frozen-lockfile=false"], {
         cwd: deployment.directory,
-        env: this.env(deployment.name, identity, features, telemetryKeyVersion),
+        env: deployEnv,
         timeout: 3 * 60_000,
         maxBuffer: 4 * 1024 * 1024,
       });
-    } else {
-      const template = createRequire(import.meta.url).resolve("vibevarium-tickets-cloudflare/package.json");
-      const dependencies = join(dirname(template), "node_modules");
-      if (!existsSync(join(deployment.directory, "node_modules"))) {
-        await symlink(dependencies, join(deployment.directory, "node_modules"), "dir");
+    } else if (!existsSync(join(deployment.directory, "node_modules"))) {
+      await symlink(templateNodeModules, join(deployment.directory, "node_modules"), "dir");
+    }
+
+    // Generated app repos do not commit dist/. For initial scaffold deploys,
+    // copy the template's pre-built SPA assets into the temp deploy dir when
+    // available; for webhook/preview redeploys (or when pre-built assets are
+    // absent), build the app's own frontend with Vite before running Alchemy.
+    if (command === "deploy") {
+      const targetDist = join(deployment.directory, "dist", "web");
+      const legacyDist = join(deployment.directory, "web", "dist");
+      if (!existsSync(targetDist) && !existsSync(legacyDist)) {
+        const prebuiltDist = join(templateRoot, "dist", "web");
+        if (usePrebuiltAssets && existsSync(prebuiltDist)) {
+          await mkdir(join(deployment.directory, "dist"), { recursive: true });
+          await cp(prebuiltDist, targetDist, { recursive: true });
+        } else {
+          await execFileAsync("pnpm", ["run", "build"], {
+            cwd: deployment.directory,
+            env: deployEnv,
+            timeout: 3 * 60_000,
+            maxBuffer: 4 * 1024 * 1024,
+          });
+        }
       }
     }
 
@@ -147,7 +173,7 @@ export class CloudflareDeployer {
       try {
         return await execFileAsync(process.execPath, [alchemyCli, command, "--no-input", "--yes", ...(githubActions ? ["--stage", actionsStage] : [])], {
           cwd: deployment.directory,
-          env: this.env(deployment.name, identity, features, telemetryKeyVersion),
+          env: deployEnv,
           timeout: 5 * 60_000,
           maxBuffer: 4 * 1024 * 1024,
         });
@@ -172,6 +198,7 @@ export class CloudflareDeployer {
     features: ReadonlyArray<string> = [],
     githubActions = false,
     telemetryKeyVersion = 1,
+    usePrebuiltAssets = false,
   ): Promise<CloudflareDeployment> {
     const deployment = {
       name,
@@ -182,7 +209,7 @@ export class CloudflareDeployer {
       databaseName: `${name}-data`,
       ...(features.includes("r2") ? { r2BucketName: r2BucketName(name) } : {}),
     };
-    await this.alchemy("deploy", deployment, identity, features, githubActions, telemetryKeyVersion);
+    await this.alchemy("deploy", deployment, identity, features, githubActions, telemetryKeyVersion, usePrebuiltAssets);
     return deployment;
   }
 

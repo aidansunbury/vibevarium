@@ -82,9 +82,9 @@ console.log(JSON.stringify(provisionJob.result, null, 2));
 
 const commits = await octokit.rest.repos.listCommits({ owner: org, repo: name });
 assert.ok(commits.data.length >= 1);
-const source = await octokit.rest.repos.getContent({ owner: org, repo: name, path: "src/AppWorker.ts" });
+const source = await octokit.rest.repos.getContent({ owner: org, repo: name, path: "src/server/worker.ts" });
 assert.equal("content" in source.data && source.data.type, "file");
-console.log(`GitHub: ${commits.data.length} commit(s), ${commits.data[0]?.sha}, ${commits.data[0]?.commit.message}; src/AppWorker.ts exists`);
+console.log(`GitHub: ${commits.data.length} commit(s), ${commits.data[0]?.sha}, ${commits.data[0]?.commit.message}; src/server/worker.ts exists`);
 
 const appBase = `https://${name}.${domain}`;
 const healthStatus = await retry(async () => {

@@ -30,7 +30,7 @@ const options = {
   org,
   appsRoot: join(root, "apps"),
 };
-const files = await materializeCloudflareTemplate(join(root, "packages/template-cloudflare"), name);
+const files = await materializeCloudflareTemplate(join(root, "templates/app"), name);
 const context = await Effect.runPromise(Effect.scoped(Layer.build(GitHubAppProvider.layer(options))));
 const git = Context.get(context, GitProvider);
 console.log(`Creating ${org}/${name} (${Object.keys(files).length} generated source files)`);
@@ -46,7 +46,7 @@ const octokit = new Octokit({ authStrategy: createAppAuth, auth: { appId: option
 await auth({ type: "installation" });
 const commits = await octokit.rest.repos.listCommits({ owner: org, repo: name, per_page: 5 });
 console.log(`Verified ${commits.data.length} commit: ${commits.data[0]?.sha} ${commits.data[0]?.commit.message}`);
-console.log(`Worker source committed: ${files["src/AppWorker.ts"]?.includes("AppWorker") === true}`);
+console.log(`Worker source committed: ${files["src/server/worker.ts"]?.includes("AppWorker") === true}`);
 
 if (process.env.KEEP_REPO !== "1") {
   if (git.deleteRepo === undefined) throw new Error("GitHub provider must implement deleteRepo");

@@ -74,7 +74,7 @@ export const GitHubAppProvider = {
             name,
             private: true,
             auto_init: false,
-            description: "A Vibevarium-generated Cloudflare Durable Objects app",
+            description: "A Vibevarium Cloudflare Workers app",
           }).catch((cause: { status?: number }) => {
             throw asError(cause, cause.status === 422 ? 409 : 502);
           });

@@ -1,0 +1,3 @@
+/* Vibevarium Effect UI design system. Override CSS custom properties after this
+ * import to customize your app's theme. */
+@import "./ui/styles/globals.css";
