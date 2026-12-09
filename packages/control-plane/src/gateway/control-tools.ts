@@ -19,21 +19,33 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Acl } from "../acl/index.ts";
+import { AppProxy } from "./proxy.ts";
+import { PlatformConfigService } from "../config/index.ts";
 import { AppSecrets } from "../integrations/app-secrets.ts";
+import { Integrations } from "../integrations/service.ts";
+import { Events } from "../events/service.ts";
+import { Directory, Discovery } from "../discovery/index.ts";
 import { Provisioning, ProvisionSpec } from "../provisioning/index.ts";
 import { Registry } from "../registry/index.ts";
 import { RESERVED_APP_NAME } from "../reserved.ts";
 import {
   queryAppErrors,
   queryAppLogs,
+  queryControlPlaneErrors,
   queryControlPlaneLogs,
   queryTrace,
-  rotateAppTelemetryToken,
   TelemetryProvider,
   TelemetryRelayCache,
   type TelemetryAccessDeps,
 } from "../telemetry/index.ts";
-import { canCallerAccessApp, DIRECTORY_LIST_APPS, resolveCallerAccess } from "./tools.ts";
+import {
+  canCallerAccessApp,
+  DIRECTORY_LIST_APPS,
+  isCallerAppAdmin,
+  isCallerSuperadmin,
+  resolveCallerAccess,
+  syncGatewayTools,
+} from "./tools.ts";
 
 export const CONTROL_LIST_APPS = "control_list_apps";
 export const CONTROL_LIST_PREVIEWS = "control_list_previews";
@@ -47,7 +59,21 @@ export const CONTROL_APP_LOGS = "control_app_logs";
 export const CONTROL_APP_ERRORS = "control_app_errors";
 export const CONTROL_TRACE = "control_trace";
 export const CONTROL_PLATFORM_LOGS = "control_platform_logs";
-export const CONTROL_ROTATE_TELEMETRY_TOKEN = "control_rotate_telemetry_token";
+export const CONTROL_PROVISIONING_OPTIONS = "control_provisioning_options";
+export const CONTROL_PROVISIONING_REQUIREMENTS = "control_provisioning_requirements";
+export const CONTROL_DISCOVER = "control_discover";
+export const CONTROL_GET_APP_SETTINGS = "control_get_app_settings";
+export const CONTROL_UPDATE_APP_SETTINGS = "control_update_app_settings";
+export const CONTROL_EVENT_SOURCES = "control_event_sources";
+export const CONTROL_EVENT_SUBSCRIPTIONS = "control_event_subscriptions";
+export const CONTROL_EVENT_SUBSCRIBE = "control_event_subscribe";
+export const CONTROL_EVENT_DELIVERIES = "control_event_deliveries";
+export const CONTROL_SECRET_NAMES = "control_secret_names";
+export const CONTROL_INTEGRATIONS = "control_integrations";
+export const CONTROL_INTEGRATION_GRANTS = "control_integration_grants";
+export const CONTROL_INTEGRATION_AUDIT = "control_integration_audit";
+export const CONTROL_PLATFORM_ERRORS = "control_platform_errors";
+export const CONTROL_TELEMETRY_STATUS = "control_telemetry_status";
 
 /** Control tools are always visible (they are not per-app directory rows). */
 export const controlToolNames = new Set([
@@ -63,7 +89,21 @@ export const controlToolNames = new Set([
   CONTROL_APP_ERRORS,
   CONTROL_TRACE,
   CONTROL_PLATFORM_LOGS,
-  CONTROL_ROTATE_TELEMETRY_TOKEN,
+  CONTROL_PROVISIONING_OPTIONS,
+  CONTROL_PROVISIONING_REQUIREMENTS,
+  CONTROL_DISCOVER,
+  CONTROL_GET_APP_SETTINGS,
+  CONTROL_UPDATE_APP_SETTINGS,
+  CONTROL_EVENT_SOURCES,
+  CONTROL_EVENT_SUBSCRIPTIONS,
+  CONTROL_EVENT_SUBSCRIBE,
+  CONTROL_EVENT_DELIVERIES,
+  CONTROL_SECRET_NAMES,
+  CONTROL_INTEGRATIONS,
+  CONTROL_INTEGRATION_GRANTS,
+  CONTROL_INTEGRATION_AUDIT,
+  CONTROL_PLATFORM_ERRORS,
+  CONTROL_TELEMETRY_STATUS,
 ]);
 
 const jsonResult = (value: unknown, isError = false) =>
@@ -94,7 +134,18 @@ export interface ControlToolsOptions {
 export const registerControlTools = (options: ControlToolsOptions = {}) => Effect.gen(function*() {
   const server = yield* McpServer.McpServer;
   const registry = yield* Registry;
+  const discovery = yield* Discovery;
+  const mcpServer = yield* McpServer.McpServer;
+  const directory = yield* Directory;
+  const appProxy = yield* AppProxy;
+  const discoveryContext = Context.make(Registry, registry).pipe(
+    Context.add(Directory, directory),
+    Context.add(Discovery, discovery),
+    Context.add(AppProxy, appProxy),
+    Context.add(McpServer.McpServer, mcpServer),
+  );
   const provisioning = yield* Provisioning;
+  const config = yield* PlatformConfigService;
   // Captured at registration (handlers can't see services beyond the MCP
   // runtime). Option so a server build without the Acl/Auth/Telemetry layer still answers.
   const aclOption = yield* Effect.serviceOption(Acl);
@@ -102,6 +153,8 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
   const telemetryOption = yield* Effect.serviceOption(TelemetryProvider);
   const relayCacheOption = yield* Effect.serviceOption(TelemetryRelayCache);
   const appSecretsOption = yield* Effect.serviceOption(AppSecrets);
+  const eventsOption = yield* Effect.serviceOption(Events);
+  const integrationsOption = yield* Effect.serviceOption(Integrations);
 
   const telemetryDeps = (): TelemetryAccessDeps | undefined =>
     Option.isNone(telemetryOption)
@@ -258,8 +311,15 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
         const { jobId } = yield* Schema.decodeUnknownEffect(Schema.Struct({ jobId: Schema.String }))(
           payload,
         ).pipe(Effect.mapError(invalidArguments));
+        const access = yield* resolveCallerAccess(authOption);
         return yield* provisioning.getJob(jobId).pipe(
-          Effect.map((status) => jsonResult(status)),
+          Effect.flatMap((status) => Effect.gen(function*() {
+            const target = yield* registry.get(status.name);
+            const superadmin = yield* isCallerSuperadmin(aclOption, access);
+            if (Option.isNone(target) && !superadmin) return errorResult("Job app not found or access denied");
+            const allowed = yield* canCallerAccessApp(aclOption, access, status.name);
+            return allowed ? jsonResult(status) : errorResult("Access denied");
+          })),
           Effect.catch((error) => Effect.succeed(errorResult(error.message))),
         );
       }),
@@ -283,6 +343,8 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
         const { app } = yield* Schema.decodeUnknownEffect(Schema.Struct({ app: appNameSchema }))(
           payload,
         ).pipe(Effect.mapError(invalidArguments));
+        const access = yield* resolveCallerAccess(authOption);
+        if (!(yield* canCallerAccessApp(aclOption, access, app))) return errorResult("Access denied");
         const history = yield* provisioning.history(app);
         return jsonResult({ history });
       }),
@@ -319,7 +381,7 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
     tool: new McpSchema.Tool({
       name: CONTROL_GET_ACL,
       description:
-        "App access-control view (docs/previews-and-acl.md): visibility (internal|restricted), the creator seed, and the member list. Reads the control plane's ACL policy rows; enforcement lives at the app/router/gateway at request time. When the app predates the ACL store, the internal default applies (any platform user passes).",
+        "App access-control debugging view: visibility, members, authz manifest, public paths, policy inheritance, and caller permissions. Read-only; ACL mutations are CLI/GUI-only.",
       inputSchema: {
         type: "object",
         properties: { app: { type: "string", description: "App name." } },
@@ -350,6 +412,11 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
         if (!(yield* canCallerAccessApp(aclOption, access, app))) return errorResult("Access denied");
         const view = yield* acl.getAcl(app);
         const members = yield* acl.listMembers(app);
+        const authzManifest = yield* acl.getAuthzManifest(app);
+        const publicPaths = yield* acl.listPublicPaths(app);
+        const admin = access._tag === "unrestricted" ||
+          (access._tag === "actor" && (yield* acl.isAdmin(app, access.sub)));
+        const superadmin = access._tag === "actor" && (yield* acl.isSuperadmin(access.sub));
         const current = Option.getOrElse(view, () => ({
           app,
           visibility: "internal" as const,
@@ -359,11 +426,19 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
         }));
         return jsonResult({
           app: current.app,
+          policyApp: (yield* acl.policyApp(app)) ?? null,
           visibility: current.visibility,
           createdBy: current.createdBy,
           createdByName: current.createdByName,
           createdByEmail: current.createdByEmail,
           members,
+          authzManifest,
+          publicPaths,
+          caller: {
+            sub: access._tag === "actor" ? access.sub : null,
+            isAdmin: admin,
+            isSuperadmin: superadmin,
+          },
         });
       }),
   });
@@ -529,13 +604,97 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
 
   yield* server.addTool({
     tool: new McpSchema.Tool({
-      name: CONTROL_ROTATE_TELEMETRY_TOKEN,
-      description:
-        "Rotate an app's write-only OTLP telemetry ingest token by incrementing its HMAC key version (app admin only). Immediately invalidates prior tokens and updates the Cloudflare Worker secret when configured.",
+      name: CONTROL_PROVISIONING_OPTIONS,
+      description: "Show enabled, credential-backed provisioning targets, databases, features, and defaults before creating an app.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: () => Effect.map(provisioning.options(), (report) => jsonResult({
+      defaultTarget: config.defaultDeployTarget,
+      defaultDatabase: config.database,
+      authProvider: config.authProvider,
+      ...report,
+    })),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_PROVISIONING_REQUIREMENTS,
+      description: "Preflight an app name and inspect repository/resource requirements before calling control_provision_app.",
+      inputSchema: {
+        type: "object",
+        properties: { name: { type: "string", description: "Candidate app name." } },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      const { name } = yield* Schema.decodeUnknownEffect(Schema.Struct({ name: appNameSchema }))(payload).pipe(
+        Effect.mapError(invalidArguments),
+      );
+      return yield* provisioning.requirements(name).pipe(
+        Effect.map((requirements) => jsonResult(requirements)),
+        Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+      );
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_DISCOVER,
+      description: "Immediately rediscover tools and metadata for every registered app and synchronize the meta-MCP directory.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: () => Effect.gen(function*() {
+      const results = yield* discovery.discoverAll();
+      yield* syncGatewayTools.pipe(Effect.provideContext(discoveryContext));
+      const access = yield* resolveCallerAccess(authOption);
+      const visible = yield* Effect.filter(results, (result) => canCallerAccessApp(aclOption, access, result.name));
+      return jsonResult({ results: visible });
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_GET_APP_SETTINGS,
+      description: "Read an app's automatic PR-preview and branch-push deployment settings.",
+      inputSchema: {
+        type: "object",
+        properties: { app: { type: "string" } },
+        required: ["app"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      const { app } = yield* Schema.decodeUnknownEffect(Schema.Struct({ app: appNameSchema }))(payload).pipe(
+        Effect.mapError(invalidArguments),
+      );
+      const access = yield* resolveCallerAccess(authOption);
+      if (!(yield* canCallerAccessApp(aclOption, access, app))) return errorResult("Access denied");
+      const found = yield* registry.get(app);
+      return Option.isNone(found)
+        ? errorResult(`App ${app} not found`)
+        : jsonResult({ name: app, settings: found.value.settings ?? {} });
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_UPDATE_APP_SETTINGS,
+      description: "Update automatic PR-preview and/or branch-push deployment settings (app admin only). Omitted fields stay unchanged.",
       inputSchema: {
         type: "object",
         properties: {
-          app: { type: "string", description: "App or preview name." },
+          app: { type: "string" },
+          autoPreviewDeploys: { type: "boolean" },
+          autoPushDeploys: { type: "boolean" },
         },
         required: ["app"],
         additionalProperties: false,
@@ -543,19 +702,297 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
       outputSchema: { type: "object" },
     }),
     annotations: Context.empty(),
-    handle: (payload: unknown) =>
-      Effect.gen(function*() {
-        const { app } = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ app: appNameSchema }),
-        )(payload).pipe(Effect.mapError(invalidArguments));
-        const deps = telemetryDeps();
-        if (deps === undefined) return errorResult("Telemetry service is not available on this control plane");
-        const access = yield* resolveCallerAccess(authOption);
-        return yield* rotateAppTelemetryToken(deps, access, app).pipe(
-          Effect.map((result) => jsonResult(result)),
-          Effect.catch((error) => Effect.succeed(errorResult(error.message))),
-        );
-      }),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      const args = yield* Schema.decodeUnknownEffect(Schema.Struct({
+        app: appNameSchema,
+        autoPreviewDeploys: Schema.optional(Schema.Boolean),
+        autoPushDeploys: Schema.optional(Schema.Boolean),
+      }))(payload).pipe(Effect.mapError(invalidArguments));
+      const access = yield* resolveCallerAccess(authOption);
+      if (!(yield* isCallerAppAdmin(aclOption, access, args.app))) return errorResult("App admin access required");
+      const patch = {
+        ...(args.autoPreviewDeploys === undefined ? {} : { autoPreviewDeploys: args.autoPreviewDeploys }),
+        ...(args.autoPushDeploys === undefined ? {} : { autoPushDeploys: args.autoPushDeploys }),
+      };
+      if (Object.keys(patch).length === 0) return errorResult("Specify autoPreviewDeploys and/or autoPushDeploys");
+      const updated = yield* registry.updateSettings(args.app, patch);
+      return Option.isNone(updated)
+        ? errorResult(`App ${args.app} not found`)
+        : jsonResult({ name: args.app, settings: updated.value.settings ?? {} });
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_EVENT_SOURCES,
+      description: "List configured webhook sources and whether their verification credentials are available (metadata only).",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: () => Option.isNone(eventsOption)
+      ? Effect.succeed(errorResult("Events service is not available"))
+      : Effect.map(eventsOption.value.listSources(), (sources) => jsonResult({ sources })),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_EVENT_SUBSCRIPTIONS,
+      description: "List webhook subscriptions visible to the caller, optionally narrowed by app and/or source.",
+      inputSchema: {
+        type: "object",
+        properties: { app: { type: "string" }, source: { type: "string" } },
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      if (Option.isNone(eventsOption)) return errorResult("Events service is not available");
+      const args = yield* Schema.decodeUnknownEffect(Schema.Struct({
+        app: Schema.optional(appNameSchema),
+        source: Schema.optional(Schema.String),
+      }))(payload).pipe(Effect.mapError(invalidArguments));
+      const access = yield* resolveCallerAccess(authOption);
+      if (args.app !== undefined && !(yield* canCallerAccessApp(aclOption, access, args.app))) {
+        return errorResult("Access denied");
+      }
+      const rows = yield* eventsOption.value.listSubscriptions({
+        ...(args.app === undefined ? {} : { app: args.app }),
+        ...(args.source === undefined ? {} : { source: args.source }),
+      });
+      const subscriptions = yield* Effect.filter(rows, (row) => canCallerAccessApp(aclOption, access, row.app));
+      return jsonResult({ subscriptions });
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_EVENT_SUBSCRIBE,
+      description: "Subscribe an accessible app to a configured webhook source, with optional event-type and repository/account scopes.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          app: { type: "string" },
+          source: { type: "string" },
+          eventTypes: { type: "array", items: { type: "string" } },
+          scopes: { type: "array", items: { type: "string" } },
+        },
+        required: ["app", "source"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      if (Option.isNone(eventsOption)) return errorResult("Events service is not available");
+      const args = yield* Schema.decodeUnknownEffect(Schema.Struct({
+        app: appNameSchema,
+        source: Schema.String,
+        eventTypes: Schema.optional(Schema.Array(Schema.String)),
+        scopes: Schema.optional(Schema.Array(Schema.String)),
+      }))(payload).pipe(Effect.mapError(invalidArguments));
+      const access = yield* resolveCallerAccess(authOption);
+      if (!(yield* canCallerAccessApp(aclOption, access, args.app))) return errorResult("Access denied");
+      return yield* eventsOption.value.subscribe({
+        ...args,
+        ...(access._tag === "actor" ? { createdBy: access.sub } : {}),
+      }).pipe(
+        Effect.map((subscription) => jsonResult(subscription)),
+        Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+      );
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_EVENT_DELIVERIES,
+      description: "Inspect recent webhook delivery status and errors for apps visible to the caller; optionally narrow by subscription or status.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          subscriptionId: { type: "string" },
+          status: { type: "string", enum: ["pending", "running", "succeeded", "failed", "dead"] },
+        },
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      if (Option.isNone(eventsOption)) return errorResult("Events service is not available");
+      const args = yield* Schema.decodeUnknownEffect(Schema.Struct({
+        subscriptionId: Schema.optional(Schema.String),
+        status: Schema.optional(Schema.String),
+      }))(payload).pipe(Effect.mapError(invalidArguments));
+      const access = yield* resolveCallerAccess(authOption);
+      const rows = yield* eventsOption.value.listDeliveries({
+        ...(args.subscriptionId === undefined ? {} : { subscriptionId: args.subscriptionId }),
+        ...(args.status === undefined ? {} : { status: args.status }),
+      });
+      const subscriptions = yield* eventsOption.value.listSubscriptions({});
+      const visible = yield* Effect.filter(subscriptions, (row) => canCallerAccessApp(aclOption, access, row.app));
+      const visibleIds = new Set(visible.map((row) => row.id));
+      const deliveries = rows.filter((row) => {
+        const subscriptionId = (row.payload as { subscriptionId?: unknown }).subscriptionId;
+        return typeof subscriptionId === "string" && visibleIds.has(subscriptionId);
+      }).map((row) => {
+        const body = row.payload as { subscriptionId?: string; eventId?: string | null; source?: string; eventType?: string };
+        return {
+          id: row.id,
+          subscriptionId: body.subscriptionId ?? "",
+          eventId: body.eventId ?? null,
+          source: body.source ?? "",
+          eventType: body.eventType ?? "",
+          status: row.status,
+          attempts: row.attempts,
+          lastError: row.error,
+          lastStatus: row.result === null || row.result === undefined
+            ? null
+            : (() => {
+                const status = (row.result as { status?: unknown }).status;
+                return typeof status === "string" || typeof status === "number" ? String(status) : "";
+              })(),
+          createdAt: row.createdAt,
+        };
+      });
+      return jsonResult({ deliveries });
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_SECRET_NAMES,
+      description: "List an app's Worker secret NAMES only (never values); app admin only. Secret writes and token creation are intentionally CLI/GUI-only.",
+      inputSchema: {
+        type: "object",
+        properties: { app: { type: "string" } },
+        required: ["app"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      const { app } = yield* Schema.decodeUnknownEffect(Schema.Struct({ app: appNameSchema }))(payload).pipe(
+        Effect.mapError(invalidArguments),
+      );
+      const access = yield* resolveCallerAccess(authOption);
+      if (!(yield* isCallerAppAdmin(aclOption, access, app))) return errorResult("App admin access required");
+      if (Option.isNone(appSecretsOption)) return errorResult("Cloudflare app-secret store is not configured");
+      return yield* appSecretsOption.value.list(app).pipe(
+        Effect.map((secrets) => jsonResult({ app, secrets })),
+        Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+      );
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_INTEGRATIONS,
+      description: "List configured shared integrations and credential availability (metadata only, never credential values).",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: () => Option.isNone(integrationsOption)
+      ? Effect.succeed(errorResult("Integrations service is not available"))
+      : Effect.map(integrationsOption.value.list(), (integrations) => jsonResult({ integrations })),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_INTEGRATION_GRANTS,
+      description: "Read shared-integration grants for an accessible app, or all grants as a superadmin. Grant/revoke is CLI/GUI-only.",
+      inputSchema: {
+        type: "object",
+        properties: { app: { type: "string" } },
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      if (Option.isNone(integrationsOption)) return errorResult("Integrations service is not available");
+      const { app } = yield* Schema.decodeUnknownEffect(Schema.Struct({ app: Schema.optional(appNameSchema) }))(payload).pipe(
+        Effect.mapError(invalidArguments),
+      );
+      const access = yield* resolveCallerAccess(authOption);
+      const superadmin = yield* isCallerSuperadmin(aclOption, access);
+      if (app === undefined && !superadmin) return errorResult("Specify an app; listing all grants requires a superadmin");
+      if (app !== undefined && !(yield* canCallerAccessApp(aclOption, access, app))) return errorResult("Access denied");
+      const rows = yield* integrationsOption.value.grants();
+      return jsonResult({ grants: app === undefined ? rows : rows.filter((grant) => grant.app === app) });
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_INTEGRATION_AUDIT,
+      description: "Read shared-integration proxy audit metadata (superadmin only); credential values are never returned.",
+      inputSchema: {
+        type: "object",
+        properties: { integration: { type: "string" }, limit: { type: "integer" } },
+        required: ["integration"],
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      if (Option.isNone(integrationsOption)) return errorResult("Integrations service is not available");
+      const args = yield* Schema.decodeUnknownEffect(Schema.Struct({
+        integration: Schema.String,
+        limit: Schema.optional(Schema.Number),
+      }))(payload).pipe(Effect.mapError(invalidArguments));
+      const access = yield* resolveCallerAccess(authOption);
+      if (!(yield* isCallerSuperadmin(aclOption, access))) return errorResult("Superadmin access required");
+      const audit = yield* integrationsOption.value.audit(args.integration, args.limit ?? 50);
+      return jsonResult({ audit });
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_PLATFORM_ERRORS,
+      description: "Read grouped control-plane errors and failed spans (superadmin only).",
+      inputSchema: {
+        type: "object",
+        properties: { since: { type: "string" }, limit: { type: "integer" } },
+        additionalProperties: false,
+      },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: (payload: unknown) => Effect.gen(function*() {
+      const args = yield* Schema.decodeUnknownEffect(Schema.Struct({
+        since: Schema.optional(Schema.String),
+        limit: Schema.optional(Schema.Number),
+      }))(payload).pipe(Effect.mapError(invalidArguments));
+      const deps = telemetryDeps();
+      if (deps === undefined) return errorResult("Telemetry service is not available on this control plane");
+      const access = yield* resolveCallerAccess(authOption);
+      return yield* queryControlPlaneErrors(deps, access, args).pipe(
+        Effect.map((result) => jsonResult(result)),
+        Effect.catch((error) => Effect.succeed(errorResult(error.message))),
+      );
+    }),
+  });
+
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CONTROL_TELEMETRY_STATUS,
+      description: "Report the configured telemetry provider, datasets, and whether signed OTLP relay ingestion is enabled.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      outputSchema: { type: "object" },
+    }),
+    annotations: Context.empty(),
+    handle: () => Option.isNone(telemetryOption)
+      ? Effect.succeed(errorResult("Telemetry service is not available on this control plane"))
+      : Effect.succeed(jsonResult({
+          ...telemetryOption.value.info,
+          relayEnabled: options.telemetrySigningSecret !== undefined && options.telemetrySigningSecret.length > 0,
+        })),
   });
 });
 

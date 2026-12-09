@@ -3,6 +3,8 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as Option from "effect/Option";
+import { CurrentActor } from "@vibevarium/auth";
+import { Acl } from "../acl/index.ts";
 import { authenticatedApp, delegatedUser } from "../app-auth.ts";
 import { Connections } from "../connections/service.ts";
 import { Registry } from "../registry/index.ts";
@@ -58,6 +60,23 @@ export const integrationRoutes = (options: IntegrationRouteOptions, gated: Gated
     Effect.gen(function*() {
       const integrations = yield* Integrations;
       const registry = yield* Registry;
+      const aclOption = yield* Effect.serviceOption(Acl);
+      const requireSuperadmin = Effect.gen(function*() {
+        if (!options.authEnabled || Option.isNone(aclOption)) return true;
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        return Option.isNone(actor) || (yield* aclOption.value.isSuperadmin(actor.value.sub));
+      });
+      const requireAppAccess = (app: string) => Effect.gen(function*() {
+        if (!options.authEnabled || Option.isNone(aclOption)) return true;
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        return Option.isNone(actor) || (yield* aclOption.value.canAccess(app, actor.value.sub));
+      });
+      const requireAppAdmin = (app: string) => Effect.gen(function*() {
+        if (!options.authEnabled || Option.isNone(aclOption)) return true;
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        return Option.isNone(actor) || (yield* aclOption.value.isAdmin(app, actor.value.sub));
+      });
+      const forbidden = (message: string) => json({ error: "forbidden", error_description: message }, 403);
       const adminRoute = <R>(handler: Effect.Effect<Response, IntegrationError, R>) => admin(options, gated, handler);
 
       // Definitions come from config/connections.config.ts. Only grants and
@@ -67,7 +86,15 @@ export const integrationRoutes = (options: IntegrationRouteOptions, gated: Gated
       )));
 
       yield* router.add("GET", "/integrations/grants", adminRoute(Effect.gen(function*() {
-        return yield* json({ grants: yield* integrations.grants() });
+        const request = yield* HttpServerRequest;
+        const app = new URL(request.url, "http://cp.local").searchParams.get("app");
+        if (app !== null && !(yield* requireAppAccess(app))) {
+          return yield* forbidden(`You do not have access to ${app}`);
+        }
+        const superadmin = yield* requireSuperadmin;
+        if (app === null && !superadmin) return yield* forbidden("Listing all integration grants requires a superadmin");
+        const grants = yield* integrations.grants();
+        return yield* json({ grants: app === null ? grants : grants.filter((grant) => grant.app === app) });
       })));
 
       yield* router.add("POST", "/integrations/:integration/grants", adminRoute(Effect.gen(function*() {
@@ -76,6 +103,9 @@ export const integrationRoutes = (options: IntegrationRouteOptions, gated: Gated
         const app = typeof body === "object" && body !== null ? (body as Record<string, unknown>).app : undefined;
         if (params.integration === undefined || typeof app !== "string") {
           return yield* invalidBody("Expected { app }");
+        }
+        if (!(yield* requireAppAdmin(app)) && !(yield* requireSuperadmin)) {
+          return yield* forbidden(`Only admins of ${app} can grant shared integrations`);
         }
         yield* integrations.grant(app, params.integration);
         return yield* json({ app, integration: params.integration, granted: true }, 201);
@@ -86,12 +116,16 @@ export const integrationRoutes = (options: IntegrationRouteOptions, gated: Gated
         if (params.integration === undefined || params.app === undefined) {
           return yield* invalidBody("Expected an integration and app name");
         }
+        if (!(yield* requireAppAdmin(params.app)) && !(yield* requireSuperadmin)) {
+          return yield* forbidden(`Only admins of ${params.app} can revoke shared integrations`);
+        }
         yield* integrations.revoke(params.app, params.integration);
         return yield* json({ app: params.app, integration: params.integration, granted: false });
       })));
 
       yield* router.add("GET", "/integrations/:integration/audit", adminRoute(Effect.gen(function*() {
         const params = yield* HttpRouter.params;
+        if (!(yield* requireSuperadmin)) return yield* forbidden("Integration audit logs require a superadmin");
         const request = yield* HttpServerRequest;
         const limit = Number.parseInt(
           new URL(request.url, "http://cp.local").searchParams.get("limit") ?? "50",

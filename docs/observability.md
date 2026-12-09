@@ -129,7 +129,12 @@ Every agent connected to `/mcp` can call:
 - `control_app_errors` — grouped errors & failed spans with sample `traceId` (`app`, `since`, `limit`)
 - `control_trace` — spans + correlated logs for a single `traceId` (e.g. from an HTTP `x-trace-id` response header)
 - `control_platform_logs` — control-plane logs (**superadmin only**)
-- `control_rotate_telemetry_token` — rotate an app's HMAC ingest key (**app admin only**)
+- `control_platform_errors` — grouped control-plane errors (**superadmin only**)
+- `control_telemetry_status` — provider/dataset configuration and relay status
+
+Token/key creation and rotation stay out of MCP so credentials and minting
+capabilities do not enter model context. Rotate an app's telemetry token from
+the CLI or GUI instead.
 
 ### CLI Commands
 
@@ -138,6 +143,8 @@ vibevarium control logs tickets --since 30m --level error
 vibevarium control errors tickets-pr-42 --since 24h
 vibevarium control trace 4bf92f3577b34da6a3ce929d0e0e4736 --app tickets
 vibevarium control platform-logs --since 1h --level warn
+vibevarium control platform-errors --since 24h
+vibevarium control telemetry-status
 vibevarium control rotate-telemetry-token tickets
 ```
 

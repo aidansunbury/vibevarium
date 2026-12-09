@@ -291,8 +291,29 @@ const refreshSession = async (session: CachedSession): Promise<CachedSession> =>
   }
 };
 
+/**
+ * Headless bearer supplied by automation. There is deliberately no local
+ * expiry: the control plane remains authoritative for validity and revocation.
+ */
+const environmentSession = (): CachedSession | undefined => {
+  const accessToken = process.env.VIBEVARIUM_TOKEN?.trim();
+  if (accessToken === undefined || accessToken === "") return undefined;
+  return {
+    version: 2,
+    accessToken,
+    tokenType: "Bearer",
+    issuer: "VIBEVARIUM_TOKEN",
+    audience: RESOURCE,
+    subject: "environment-token",
+    name: "VIBEVARIUM_TOKEN",
+    expiresAt: 8_640_000_000_000_000,
+  };
+};
+
 export const requireSession = Effect.tryPromise({
   try: async () => {
+    const fromEnvironment = environmentSession();
+    if (fromEnvironment !== undefined) return fromEnvironment;
     const session = await loadSession();
     if (session.expiresAt <= Date.now()) {
       return await refreshSession(session);
@@ -491,7 +512,9 @@ export const whoami = Command.make(
         controlPlaneUrl,
         issuer: session.issuer,
         audience: session.audience,
-        expiresAt: new Date(session.expiresAt).toISOString(),
+        ...(environmentSession() !== undefined
+          ? { source: "VIBEVARIUM_TOKEN", expiresAt: null }
+          : { expiresAt: new Date(session.expiresAt).toISOString() }),
         ...(verified !== undefined ? { verified } : {}),
       };
 

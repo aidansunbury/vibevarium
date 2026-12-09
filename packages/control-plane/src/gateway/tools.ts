@@ -146,6 +146,8 @@ export const resolveCallerAccess = (
     });
   });
 
+export type { CallerAccess };
+
 export const canCallerAccessApp = (
   aclOption: Option.Option<Context.Service.Shape<typeof Acl>>,
   access: CallerAccess,
@@ -167,6 +169,28 @@ export const canCallerAccessApp = (
     if (Option.isNone(aclOption)) return true;
     return yield* aclOption.value.canAccess(appName, access.sub);
   });
+};
+
+export const isCallerAppAdmin = (
+  aclOption: Option.Option<Context.Service.Shape<typeof Acl>>,
+  access: CallerAccess,
+  appName: string,
+): Effect.Effect<boolean> => {
+  if (access._tag === "unrestricted") return Effect.succeed(true);
+  if (access._tag === "denied" || Option.isNone(aclOption)) return Effect.succeed(false);
+  return Effect.gen(function*() {
+    if (!(yield* canCallerAccessApp(aclOption, access, appName))) return false;
+    return yield* aclOption.value.isAdmin(appName, access.sub);
+  });
+};
+
+export const isCallerSuperadmin = (
+  aclOption: Option.Option<Context.Service.Shape<typeof Acl>>,
+  access: CallerAccess,
+): Effect.Effect<boolean> => {
+  if (access._tag === "unrestricted") return Effect.succeed(true);
+  if (access._tag === "denied" || Option.isNone(aclOption)) return Effect.succeed(false);
+  return aclOption.value.isSuperadmin(access.sub);
 };
 
 export const syncGatewayTools = Effect.gen(function*() {

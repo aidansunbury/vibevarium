@@ -9,10 +9,8 @@ import * as Flag from "effect/cli/Flag";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { requireSession } from "./auth.ts";
 import { controlPlaneUrl } from "./config.ts";
 import {
   formatKeyValues,
@@ -23,65 +21,17 @@ import {
   truncate,
 } from "./format.ts";
 import { cliName } from "./name.ts";
-
-const userError = (message: string, cause: unknown = message) =>
-  new CliError.UserError({ cause, userMessage: message });
-
-/** GET/POST/DELETE against the control plane with the cached SSO bearer attached. */
-const controlRequest = Effect.fnUntraced(function* (
-  method: "GET" | "POST" | "DELETE",
-  path: string,
-  body?: Record<string, unknown>,
-) {
-  const client = yield* HttpClient.HttpClient;
-  let request = HttpClientRequest.make(method)(`${controlPlaneUrl}${path}`);
-  if (process.env.VIBEVARIUM_AUTH_MODE !== "none") {
-    const session = yield* requireSession;
-    request = HttpClientRequest.setHeader(
-      request,
-      "Authorization",
-      `${session.tokenType} ${session.accessToken}`,
-    );
-  }
-  const resolved = body === undefined
-    ? request
-    : yield* HttpClientRequest.bodyJson(request, body).pipe(
-        Effect.mapError((cause) => userError(`Could not encode request body: ${String(cause)}`)),
-      );
-  const response = yield* client.execute(resolved).pipe(
-    Effect.mapError((cause) => userError(`Control plane request failed: ${String(cause)}`)),
-  );
-  const text = yield* response.text.pipe(
-    Effect.mapError((cause) => userError(`Could not read control plane response: ${String(cause)}`)),
-  );
-  let json: unknown;
-  try {
-    json = text === "" ? undefined : JSON.parse(text);
-  } catch {
-    return yield* userError(`Control plane returned non-JSON (HTTP ${response.status}): ${text.slice(0, 200)}`);
-  }
-  if (response.status >= 400) {
-    const detail =
-      typeof json === "object" && json !== null && "error_description" in json
-        ? String((json as { error_description: unknown }).error_description)
-        : typeof json === "object" && json !== null && "error" in json
-          ? String((json as { error: unknown }).error)
-          : `HTTP ${response.status}`;
-    return yield* userError(`Control plane error (${method} ${path}): ${detail}`);
-  }
-  return json;
-});
-
-const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const appNameArg = Argument.String("app").pipe(
-  Argument.withSchema(Schema.String.check(Schema.isPattern(dnsLabel))),
-  Argument.withDescription("App name (lower-kebab-case)"),
-);
-
-const appNameFlag = () =>
-  Flag.String("app").pipe(
-    Flag.withSchema(Schema.String.check(Schema.isPattern(dnsLabel))),
-  );
+import { acl } from "./control-acl.ts";
+import { credentials } from "./control-credentials.ts";
+import { integrations } from "./control-integrations.ts";
+import { secrets } from "./control-secrets.ts";
+import {
+  appNameArg,
+  appNameFlag,
+  controlRequest,
+  dnsLabel,
+  userError,
+} from "./control-shared.ts";
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -234,6 +184,46 @@ const discover = Command.make("discover", { json: jsonFlag }, ({ json }) =>
 // ---------------------------------------------------------------------------
 // control provision …
 // ---------------------------------------------------------------------------
+const provisionOptions = Command.make("provision-options", { json: jsonFlag }, ({ json }) =>
+  Effect.gen(function* () {
+    const payload = yield* controlRequest("GET", "/provisioning/options");
+    if (json) {
+      yield* printJson(payload);
+      return;
+    }
+    const rec = asRecord(payload);
+    yield* Console.log(
+      formatKeyValues([
+        ["Default target", optStr(rec.defaultTarget)],
+        ["Default database", optStr(rec.defaultDatabase)],
+        ["Auth provider", optStr(rec.authProvider)],
+        ["Capabilities", Object.keys(rec).filter((key) => !key.startsWith("default") && key !== "authProvider").join(", ")],
+      ]),
+    );
+  }),
+).pipe(Command.withDescription("Inspect available provisioning targets, databases, and features"));
+
+const provisionRequirements = Command.make(
+  "provision-requirements",
+  { name: appNameArg, json: jsonFlag },
+  ({ name, json }) =>
+    Effect.gen(function* () {
+      const payload = yield* controlRequest("GET", `/provisioning/requirements/${encodeURIComponent(name)}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const rec = asRecord(payload);
+      yield* Console.log(
+        formatKeyValues([
+          ["App", name],
+          ["Available", rec.available === true ? "yes" : "no"],
+          ["Checks", asArray(rec.checks).map((check) => `${str(check.name)}: ${str(check.available, "unknown")}`).join("\n")],
+        ]),
+      );
+    }),
+).pipe(Command.withDescription("Check name and resource requirements before provisioning an app"));
+
 const provision = Command.make(
   "provision",
   {
@@ -361,12 +351,12 @@ const history = Command.make(
 const job = Command.make(
   "job",
   {
-    jobId: Argument.String("jobId").pipe(Argument.withDescription("Provisioning job ID")),
+    jobId: Argument.String("jobId").pipe(Argument.withDescription("Control-plane job ID")),
     json: jsonFlag,
   },
   ({ jobId, json }) =>
     Effect.gen(function* () {
-      const payload = yield* controlRequest("GET", `/provisioning/${encodeURIComponent(jobId)}`);
+      const payload = yield* controlRequest("GET", `/jobs/${encodeURIComponent(jobId)}`);
       if (json) {
         yield* printJson(payload);
         return;
@@ -398,7 +388,59 @@ const job = Command.make(
         );
       }
     }),
-).pipe(Command.withDescription("Inspect a provisioning job's status and steps"));
+).pipe(Command.withDescription("Inspect any provision, deploy, sync, or teardown job"));
+
+const settings = Command.make("settings", { app: appNameArg, json: jsonFlag }, ({ app, json }) =>
+  Effect.gen(function* () {
+    const payload = yield* controlRequest("GET", `/apps/${encodeURIComponent(app)}/settings`);
+    if (json) {
+      yield* printJson(payload);
+      return;
+    }
+    const current = asRecord(asRecord(payload).settings);
+    yield* Console.log(
+      formatKeyValues([
+        ["App", app],
+        ["Auto preview deploys", str(current.autoPreviewDeploys, "default")],
+        ["Auto push deploys", str(current.autoPushDeploys, "default")],
+      ]),
+    );
+  }),
+).pipe(Command.withDescription("Read automatic preview and push deployment settings for an app"));
+
+const settingsSet = Command.make(
+  "settings-set",
+  {
+    app: appNameArg,
+    autoPreviewDeploys: Flag.optional(
+      Flag.ChoiceWithValue("auto-preview-deploys", [["true", true], ["false", false]] as const),
+    ).pipe(Flag.withDescription("Enable (true) or disable (false) automatic PR preview deploys")),
+    autoPushDeploys: Flag.optional(
+      Flag.ChoiceWithValue("auto-push-deploys", [["true", true], ["false", false]] as const),
+    ).pipe(Flag.withDescription("Enable (true) or disable (false) automatic default-branch push deploys")),
+    json: jsonFlag,
+  },
+  ({ app, autoPreviewDeploys, autoPushDeploys, json }) =>
+    Effect.gen(function* () {
+      const body: Record<string, unknown> = {
+        ...(Option.isSome(autoPreviewDeploys) ? { autoPreviewDeploys: autoPreviewDeploys.value } : {}),
+        ...(Option.isSome(autoPushDeploys) ? { autoPushDeploys: autoPushDeploys.value } : {}),
+      };
+      if (Object.keys(body).length === 0) {
+        yield* userError("Set at least one of --auto-preview-deploys or --auto-push-deploys");
+        return;
+      }
+      const payload = yield* controlRequest("PATCH", `/apps/${encodeURIComponent(app)}/settings`, body);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      const updated = asRecord(asRecord(payload).settings);
+      yield* Console.log(
+        `Updated ${app}: auto previews=${str(updated.autoPreviewDeploys, "default")}, auto push=${str(updated.autoPushDeploys, "default")}.`,
+      );
+    }),
+).pipe(Command.withDescription("Update automatic deployment settings for an app"));
 
 // ---------------------------------------------------------------------------
 // control events …
@@ -578,6 +620,24 @@ const renderLogTable = (payload: unknown, emptyMessage: string) => {
     }),
   );
 };
+
+const telemetryStatus = Command.make("telemetry-status", { json: jsonFlag }, ({ json }) =>
+  Effect.gen(function* () {
+    const payload = yield* controlRequest("GET", "/telemetry/status");
+    if (json) {
+      yield* printJson(payload);
+      return;
+    }
+    const rec = asRecord(payload);
+    yield* Console.log(
+      formatKeyValues([
+        ["Provider", optStr(rec.provider)],
+        ["Configured", rec.configured === true ? "yes" : "no"],
+        ["OTLP relay", rec.relayEnabled === true ? "enabled" : "disabled"],
+      ]),
+    );
+  }),
+).pipe(Command.withDescription("Read telemetry provider and OTLP relay status"));
 
 const telemetryLogs = Command.make(
   "logs",
@@ -759,6 +819,32 @@ const platformLogs = Command.make(
     }),
 ).pipe(Command.withDescription("Read control-plane structured logs (superadmin only)"));
 
+const platformErrors = Command.make(
+  "platform-errors",
+  {
+    since: Flag.optional(Flag.String("since")).pipe(
+      Flag.withDescription("Lookback window (e.g. 1h, 24h, 7d; default 24h)"),
+    ),
+    limit: Flag.optional(Flag.Int("limit")).pipe(
+      Flag.withDescription("Maximum number of error groups to return (1-100, default 25)"),
+    ),
+    json: jsonFlag,
+  },
+  ({ since, limit, json }) =>
+    Effect.gen(function* () {
+      const params = new URLSearchParams();
+      if (Option.isSome(since)) params.set("since", since.value);
+      if (Option.isSome(limit)) params.set("limit", String(limit.value));
+      const query = params.size === 0 ? "" : `?${params.toString()}`;
+      const payload = yield* controlRequest("GET", `/telemetry/control-plane/errors${query}`);
+      if (json) {
+        yield* printJson(payload);
+        return;
+      }
+      yield* Console.log(renderLogTable(payload, "No control-plane errors found."));
+    }),
+).pipe(Command.withDescription("Read grouped control-plane errors (superadmin only)"));
+
 const rotateTelemetryToken = Command.make(
   "rotate-telemetry-token",
   { app: appNameArg, json: jsonFlag },
@@ -779,19 +865,30 @@ const rotateTelemetryToken = Command.make(
 // ---------------------------------------------------------------------------
 // The `control` subtree.
 // ---------------------------------------------------------------------------
-export const control = Command.make("control").pipe(
+export const control: Command.Command<"control", {}, {}, CliError.UserError, HttpClient.HttpClient> =
+  Command.make("control").pipe(
   Command.withSubcommands([
     apps,
     discover,
+    provisionOptions,
+    provisionRequirements,
     provision,
     previews,
     history,
     job,
+    settings,
+    settingsSet,
+    acl,
+    secrets,
+    integrations,
+    credentials,
     events,
+    telemetryStatus,
     telemetryLogs,
     telemetryErrors,
     telemetryTrace,
     platformLogs,
+    platformErrors,
     rotateTelemetryToken,
   ]),
   Command.withDescription(`Manage apps, deployments, webhooks, and telemetry (${controlPlaneUrl})`),

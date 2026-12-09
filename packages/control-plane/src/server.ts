@@ -686,6 +686,9 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       Layer.provide(scaffoldLayer),
       Layer.provide(configLayer),
       Layer.provide(aclLayer),
+      Layer.provide(eventsLayer),
+      Layer.provide(Integrations.layer),
+      Layer.provide(connectionsConfigLayer),
       Layer.provide(telemetryProviderLayer),
       Layer.provide(otelRelay.cacheLayer),
       Layer.provide(appSecretsLayer),
@@ -768,6 +771,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
       authEnabled,
       appSecrets: options.appSecrets ?? {},
     }, makeGated({ authEnabled, guiAuthEnabled })).pipe(
+      Layer.provide(aclLayer),
       Layer.provide(Integrations.layer),
       Layer.provide(connectionsConfigLayer),
       // The unified /proxy/:target/* dispatches to provider connections when

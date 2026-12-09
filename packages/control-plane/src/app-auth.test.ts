@@ -94,6 +94,7 @@ it("derives the app from a signed token and checks the OAuth grant for the verif
     await registryEffect((registry) => registry.register(
       { name: "tickets", url: `${issuer}/mcp` },
       { m2mClientId: clientId, oidcRegistrationToken: "private-registration-token" },
+      "alice",
     ));
     expect((await request("/proxy/shared/status", bearer)).status).toBe(403);
     expect((await request("/proxy/shared/status", alice, {
@@ -108,6 +109,12 @@ it("derives the app from a signed token and checks the OAuth grant for the verif
       headers: { authorization: alice, "content-type": "application/json" },
       body: JSON.stringify({ app: "tickets" }),
     });
+    const memberGrant = await fetch(`${base}/integrations/shared/grants`, {
+      method: "POST",
+      headers: { authorization: bob, "content-type": "application/json" },
+      body: JSON.stringify({ app: "tickets" }),
+    });
+    expect(memberGrant.status).toBe(403);
     expect(grant.status).toBe(201);
     const shared = await request("/proxy/shared/status", bearer, { "x-vibevarium-app": "some-other-app" });
     expect(shared.status).toBe(200);
