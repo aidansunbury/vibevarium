@@ -1,7 +1,7 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -16,7 +16,6 @@ import {
 import { r2BucketName } from "./template.ts";
 
 const execFileAsync = promisify(execFile);
-const alchemyCli = createRequire(import.meta.url).resolve("alchemy/bin/alchemy.js");
 const defaultTemplateRoot = fileURLToPath(new URL("../../../../templates/app", import.meta.url));
 
 export interface CloudflareDeployerOptions {
@@ -158,6 +157,8 @@ export class CloudflareDeployer {
       }
     }
 
+    // Resolve the CLI alongside the stack so both use the same Effect runtime.
+    const alchemyCli = createRequire(resolve(deployment.directory, "package.json")).resolve("alchemy/bin/alchemy.js");
     let lastOutput = "";
     for (let retryIndex = 0; retryIndex < (command === "deploy" ? 3 : 1); retryIndex++) {
       try {
