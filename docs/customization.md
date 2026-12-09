@@ -194,8 +194,9 @@ with something on your PATH.
 
 ## Templates
 
-Every app grows from `packages/template-cloudflare/`: an Effect UI SPA + typed
-Effect backend on Cloudflare Worker + D1. Templates vary the **starting
+Every app grows from `templates/app/` (a standalone single-package project
+excluded from the root pnpm workspace): an Effect UI SPA + typed Effect backend
+on Cloudflare Worker + D1. Templates vary the **starting
 shape**, never the contract — a domain package, an Api declaration, auth
 middleware, a deploy stack. Options are feature flags inside a template, not
 new templates. Set `VIBEVARIUM_FEATURES=r2` (or legacy `TERRARIUM_FEATURES=r2`)

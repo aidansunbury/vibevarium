@@ -69,10 +69,11 @@ the mark is a glass apothecary jar whose sprout leaves are `</>` — see
 
 ```
 apps/                  grown + in-progress app instances
+templates/
+  app/                 standalone single-package starter seed every app grows from
 packages/
   control-plane/       the gardener: provisioning, registry, gateway, MCP, connections
   edge-gateway/        Cloudflare Workers for Platforms edge dispatch worker
-  template-cloudflare/ the production starter seed every app grows from
   template/            local Node test/dev fixture (used by pnpm dev & integration tests)
   ui/                  design system (botanical-print theme, components)
   cli/                 the vibevarium binary (dynamic CLI + local dev composed fixture)

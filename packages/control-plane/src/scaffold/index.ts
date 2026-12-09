@@ -276,11 +276,12 @@ export class Scaffold extends Context.Service<Scaffold, {
       const appsRoot = options.appsRoot ?? join(workspaceRoot, "apps");
       const startupTimeoutMs = options.startupTimeoutMs ?? 20_000;
       const mode = options.mode ?? (options.cloudflare === undefined ? "local" : "cloudflare");
-      const templateRoot = join(workspaceRoot, "packages", "template-cloudflare");
+      const templateRoot = join(workspaceRoot, "templates", "app");
       const deployer = options.cloudflare === undefined
         ? undefined
         : new CloudflareDeployer({
             ...options.cloudflare,
+            templateRoot,
             telemetry: options.telemetry,
           });
 
@@ -527,7 +528,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         const identity = oidc === undefined || m2m === undefined || casdoor === undefined
           ? undefined
           : { oidc, m2m, platformAudience: casdoor.platformAudience, issuer: casdoor.issuer };
-        const deployment = yield* attempt(() => deployer.deploy(name, repo.directory, identity, features, actions !== undefined));
+        const deployment = yield* attempt(() => deployer.deploy(name, repo.directory, identity, features, actions !== undefined, 1, true));
         if (phase !== undefined) yield* phase("deploy", deployment.hostname);
         if (phase !== undefined) yield* phase("router", appUrl);
         const alchemyState = actions === undefined

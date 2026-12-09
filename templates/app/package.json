@@ -1,0 +1,35 @@
+{
+  "name": "vibevarium-app",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.2",
+  "scripts": {
+    "dev": "alchemy dev",
+    "dev:web": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "deploy": "vite build && alchemy deploy",
+    "destroy": "alchemy destroy",
+    "typecheck": "tsrs --noEmit -p tsconfig.server.json && tsrs --noEmit -p tsconfig.web.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "alchemy": "2.0.0-beta.87",
+    "clsx": "^2.1.1",
+    "effect": "^4.2.0",
+    "tailwind-merge": "^3.7.1"
+  },
+  "devDependencies": {
+    "@effect/vitest": "^4.2.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "happy-dom": "^21.0.4",
+    "tailwindcss": "^4.3.5",
+    "tsrs": "^7.1.0-beta.tsrs4",
+    "vite": "^7.2.0",
+    "vitest": "^5.0.0",
+    "wrangler": "^4.166.0"
+  }
+}

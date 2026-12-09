@@ -7,6 +7,6 @@
   control-plane integration tests (`proof.ts`, `discovery-acl.test.ts`,
   `cli-dynamic-discovery.test.ts`, `credentials.test.ts`,
   `oauth-broker.test.ts`), and the composed CLI demo (`packages/cli/src/composed.ts`).
-- **Production app template:** See [`packages/template-cloudflare`](../template-cloudflare/README.md)
+- **Production app template:** See [`templates/app`](../../templates/app/README.md)
   for the actual starter app materialized into newly provisioned GitHub repos
   and deployed to Cloudflare Workers + D1/R2.

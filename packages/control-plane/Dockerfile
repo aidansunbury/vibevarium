@@ -1,18 +1,18 @@
 # Vibevarium control plane — node 22, pnpm workspace, tsx.
 # Build context MUST be the monorepo root (ECS infra passes packages/infra/../../..).
 # NOTE: the control-plane GUI is served from CloudFront at platform.<domain>,
-# NOT this image — only the app template's SPA is built here (for the scaffold).
+# NOT this image — only the standalone app template is pre-installed and built
+# here so initial scaffold deploys can symlink node_modules and copy dist/web
+# without committing dist/ to generated app repos.
 
-# ── Stage 1b: build the app template's SPA (shipped into generated apps by the
-# scaffold's materialize step). Its web/dist is gitignored, so it never reaches
-# the runtime image from source — it must be built here.
-FROM node:22-slim AS templatewebbuild
+# ── Stage 1: install & pre-build the standalone app template (outside workspace)
+FROM node:22-slim AS templatebuild
 RUN corepack enable && corepack prepare pnpm@10.28.2 --activate
-WORKDIR /app
-COPY packages/template-cloudflare/web/ packages/template-cloudflare/web/
-COPY packages/ui/ packages/ui/
-RUN cd packages/template-cloudflare/web \
-  && pnpm install --ignore-workspace \
+WORKDIR /app/templates/app
+COPY templates/app/ ./
+COPY packages/ui/src/ ./src/web/ui/
+COPY packages/ui/src/assets/favicon.svg ./public/favicon.svg
+RUN pnpm install --frozen-lockfile \
   && pnpm run build
 
 # ── Stage 2: the control plane runtime
@@ -33,7 +33,6 @@ COPY packages/auth/package.json packages/auth/
 COPY packages/dev-issuer/package.json packages/dev-issuer/
 COPY packages/fake-oauth/package.json packages/fake-oauth/
 COPY packages/cli/package.json packages/cli/
-COPY packages/template-cloudflare/package.json packages/template-cloudflare/
 COPY packages/edge-gateway/package.json packages/edge-gateway/
 
 # Install all workspace deps (control-plane has heavy transitive deps)
@@ -42,9 +41,8 @@ RUN pnpm install --frozen-lockfile
 # Copy all source (control-plane imports from sibling packages)
 COPY packages/ packages/
 
-# The app template's pre-built SPA — the scaffold's materialize ships it into
-# every generated app (the Worker's assets.directory serves it).
-COPY --from=templatewebbuild /app/packages/template-cloudflare/web/dist packages/template-cloudflare/web/dist
+# Carry the pre-installed, pre-built standalone app template into the runtime image.
+COPY --from=templatebuild /app/templates/app /app/templates/app
 
 WORKDIR /app/packages/control-plane
 
