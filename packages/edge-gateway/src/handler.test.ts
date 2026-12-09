@@ -3,7 +3,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createEdgeGatewayHandler, type DispatchNamespaceLike } from "./handler.ts";
-import { EDGE_ACTOR_HEADER, type RuntimeAclPolicy, type VerifiedEdgeActor } from "./policy.ts";
+import {
+  EDGE_ACTOR_HEADER,
+  intersectPermissions,
+  type RuntimeAclPolicy,
+  type VerifiedEdgeActor,
+} from "./policy.ts";
 
 const decodeActor = (raw: string | null): VerifiedEdgeActor => {
   expect(raw).toBeTruthy();
@@ -26,6 +31,7 @@ interface MockControlPlaneState {
       appScopeMode: "all" | "selected";
       allowedApps: ReadonlyArray<string>;
       permissionCaps: ReadonlyArray<string> | null;
+      appPermissionCaps?: Readonly<Record<string, ReadonlyArray<string>>> | null;
     }
   >;
   offline: boolean;
@@ -464,6 +470,104 @@ describe("Edge Dispatch Gateway (Workers for Platforms access barrier)", () => {
     );
     expect(blockedRes.status).toBe(403);
     expect(dispatched.filter((d) => d.app === "notes")).toHaveLength(0);
+  });
+
+  it("narrows wildcard permissions accurately and isolates overlapping per-app arbitrary scopes without collision", async () => {
+    // Unit-level wildcard narrowing checks
+    expect(intersectPermissions(["tickets:*"], ["tickets:read"])).toEqual(["tickets:read"]);
+    expect(intersectPermissions(["tickets:*"], ["*:read"])).toEqual(["tickets:read"]);
+    expect(intersectPermissions(["tickets:read", "tickets:write"], ["*:read"])).toEqual(["tickets:read"]);
+    expect(intersectPermissions(["*"], ["custom:export"])).toEqual(["custom:export"]);
+    expect(intersectPermissions(["items:read"], ["items:write"])).toEqual([]);
+
+    // Give BOTH `tickets` and `notes` identical, overlapping RBAC permission names (`items:read`, `items:write`, `items:*`)
+    state.policies.tickets = {
+      ...state.policies.tickets!,
+      authzManifest: {
+        roles: {
+          admin: ["items:*"],
+        },
+        platformRoleMap: { admin: "admin" },
+      },
+    };
+    state.policies.notes = {
+      ...state.policies.notes!,
+      members: {
+        "user-ada": { appRole: "admin", roles: [] },
+      },
+      authzManifest: {
+        roles: {
+          admin: ["items:*"],
+        },
+        platformRoleMap: { admin: "admin" },
+      },
+    };
+
+    const handler = makeHandler();
+    const scopedPat = "vv_pat_per_app_overlapping_scopes";
+    state.keysByHash[sha256(scopedPat)] = {
+      active: true,
+      keyId: "key-pat-per-app",
+      principalType: "user",
+      sub: "user-ada",
+      name: "Ada Lovelace",
+      ownerApp: null,
+      appScopeMode: "selected",
+      allowedApps: ["tickets", "notes"],
+      permissionCaps: null,
+      appPermissionCaps: {
+        tickets: ["items:write"],
+        notes: ["items:read"],
+      },
+    };
+
+    // On `tickets`, Ada's `items:*` narrows strictly to `items:write`.
+    const ticketsRes = await handler(
+      new Request("https://tickets.vibevarium.test/api/items", {
+        headers: { authorization: `Bearer ${scopedPat}` },
+      }),
+    );
+    expect(ticketsRes.status).toBe(200);
+    const ticketsActor = decodeActor(((await ticketsRes.json()) as { actorHeader: string }).actorHeader);
+    expect(ticketsActor.permissions).toEqual(["items:write"]);
+    expect(ticketsActor.tokenScopes).toEqual(["items:write"]);
+
+    // On `notes`, the SAME PAT narrows Ada's `items:*` strictly to `items:read` — zero collision!
+    const notesRes = await handler(
+      new Request("https://notes.vibevarium.test/api/items", {
+        headers: { authorization: `Bearer ${scopedPat}` },
+      }),
+    );
+    expect(notesRes.status).toBe(200);
+    const notesActor = decodeActor(((await notesRes.json()) as { actorHeader: string }).actorHeader);
+    expect(notesActor.permissions).toEqual(["items:read"]);
+    expect(notesActor.tokenScopes).toEqual(["items:read"]);
+
+    // Combining global `*:read` cap + per-app `items:read, items:write` narrows to `items:read`!
+    const combinedPat = "vv_pat_combined_global_and_per_app";
+    state.keysByHash[sha256(combinedPat)] = {
+      active: true,
+      keyId: "key-pat-combined",
+      principalType: "user",
+      sub: "user-ada",
+      name: "Ada Lovelace",
+      ownerApp: null,
+      appScopeMode: "selected",
+      allowedApps: ["tickets"],
+      permissionCaps: ["*:read"],
+      appPermissionCaps: {
+        tickets: ["items:read", "items:write"],
+      },
+    };
+    const combinedRes = await handler(
+      new Request("https://tickets.vibevarium.test/api/items", {
+        headers: { authorization: `Bearer ${combinedPat}` },
+      }),
+    );
+    expect(combinedRes.status).toBe(200);
+    const combinedActor = decodeActor(((await combinedRes.json()) as { actorHeader: string }).actorHeader);
+    expect(combinedActor.permissions).toEqual(["items:read"]);
+    expect(combinedActor.tokenScopes).toEqual(["items:read"]);
   });
 
   it("fails closed with 503 when control plane is unreachable and no cached policy exists", async () => {

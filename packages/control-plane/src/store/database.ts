@@ -397,11 +397,15 @@ const BOOT_DDL = `
     app_scope_mode text NOT NULL DEFAULT 'all',
     allowed_apps jsonb NOT NULL DEFAULT '[]',
     permission_caps jsonb,
+    app_permission_caps jsonb,
+    allow_control_plane boolean NOT NULL DEFAULT false,
     expires_at timestamptz,
     revoked_at timestamptz,
     last_used_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now()
   );
+  ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS app_permission_caps jsonb;
+  ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS allow_control_plane boolean NOT NULL DEFAULT false;
   CREATE INDEX IF NOT EXISTS api_keys_principal_idx ON api_keys(principal_type, principal_sub);
 
   -- Control-plane MCP OAuth 2.1 Broker (DCR clients, scoped grants, PKCE codes).

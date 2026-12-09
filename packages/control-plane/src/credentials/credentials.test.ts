@@ -303,8 +303,34 @@ describe("service accounts, API keys, PATs, opt-in RBAC, public paths & edge pol
     expect(afterRevoke).toEqual({ active: false });
   });
 
-  it("supports human Personal Access Tokens (vv_pat_*) with selected-app scoping on both REST APIs and Meta-MCP", async () => {
-    // Alice creates a PAT scoped ONLY to `notes` (even though she also has access to `tickets`).
+  it("supports human Personal Access Tokens (vv_pat_*) with per-app arbitrary scopes, Meta-MCP filtering, and strict control-plane REST gating", async () => {
+    // Rejects `allowControlPlane: true` on a selected-app PAT.
+    const invalidCp = await fetch(`${controlPlane.url}/me/tokens`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        name: "bad-cp-pat",
+        appScopeMode: "selected",
+        allowedApps: ["notes"],
+        allowControlPlane: true,
+      }),
+    });
+    expect(invalidCp.status).toBe(400);
+
+    // Rejects `appPermissionCaps` referencing an app outside `allowedApps`.
+    const invalidAppCaps = await fetch(`${controlPlane.url}/me/tokens`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        name: "bad-caps-pat",
+        appScopeMode: "selected",
+        allowedApps: ["notes"],
+        appPermissionCaps: { tickets: ["items:write"] },
+      }),
+    });
+    expect(invalidAppCaps.status).toBe(400);
+
+    // Alice creates a PAT scoped ONLY to `notes` with arbitrary app-scoped permissions.
     const createdRes = await fetch(`${controlPlane.url}/me/tokens`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
@@ -312,18 +338,38 @@ describe("service accounts, API keys, PATs, opt-in RBAC, public paths & edge pol
         name: "notes-only-cli",
         appScopeMode: "selected",
         allowedApps: ["notes"],
-        permissionCaps: ["*:read"],
+        appPermissionCaps: { notes: ["items:read", "export:csv"] },
       }),
     });
     expect(createdRes.status).toBe(201);
-    const created = (await createdRes.json()) as { key: { id: string }; rawToken: string };
+    const created = (await createdRes.json()) as {
+      key: { id: string; allowControlPlane: boolean; appPermissionCaps: Record<string, Array<string>> };
+      rawToken: string;
+    };
     expect(created.rawToken.startsWith("vv_pat_")).toBe(true);
+    expect(created.key.allowControlPlane).toBe(false);
+    expect(created.key.appPermissionCaps).toEqual({ notes: ["export:csv", "items:read"] });
 
-    // PAT authenticates against control-plane REST routes (e.g. /apps).
-    const appsRes = await fetch(`${controlPlane.url}/apps`, {
+    // Introspection returns appPermissionCaps + allowControlPlane for Edge Gateway enforcement.
+    const introspected = await (await fetch(`${controlPlane.url}/internal/edge/introspect-key`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${EDGE_SECRET}` },
+      body: JSON.stringify({ keyHash: sha256Hex(created.rawToken) }),
+    })).json();
+    expect(introspected).toMatchObject({
+      active: true,
+      principalType: "user",
+      appScopeMode: "selected",
+      allowedApps: ["notes"],
+      appPermissionCaps: { notes: ["export:csv", "items:read"] },
+      allowControlPlane: false,
+    });
+
+    // Selected-app PAT is BLOCKED (403) on control-plane management REST APIs!
+    const blockedRest = await fetch(`${controlPlane.url}/apps`, {
       headers: { authorization: `Bearer ${created.rawToken}` },
     });
-    expect(appsRes.status).toBe(200);
+    expect(blockedRest.status).toBe(403);
 
     // Meta-MCP with Alice's `notes`-only PAT sees ONLY `notes_*` tools, hiding `tickets_*` and `control_*`.
     const patTools = await mcpToolsList(controlPlane.url, created.rawToken);
@@ -331,14 +377,47 @@ describe("service accounts, API keys, PATs, opt-in RBAC, public paths & edge pol
     expect(patTools.some((t) => t.startsWith("tickets_"))).toBe(false);
     expect(patTools.some((t) => t.startsWith("control_"))).toBe(false);
 
-    // Revoking the PAT blocks subsequent requests.
-    expect((await fetch(`${controlPlane.url}/me/tokens/${created.key.id}`, {
+    // An all-app PAT with `allowControlPlane: true` CAN call control-plane REST APIs,
+    // but CANNOT mint or revoke PATs (prevents self-escalation).
+    const cpPatRes = await fetch(`${controlPlane.url}/me/tokens`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        name: "platform-cli",
+        appScopeMode: "all",
+        allowControlPlane: true,
+      }),
+    });
+    expect(cpPatRes.status).toBe(201);
+    const cpPat = (await cpPatRes.json()) as { key: { id: string; allowControlPlane: boolean }; rawToken: string };
+    expect(cpPat.key.allowControlPlane).toBe(true);
+
+    const appsRes = await fetch(`${controlPlane.url}/apps`, {
+      headers: { authorization: `Bearer ${cpPat.rawToken}` },
+    });
+    expect(appsRes.status).toBe(200);
+
+    const selfMint = await fetch(`${controlPlane.url}/me/tokens`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${cpPat.rawToken}` },
+      body: JSON.stringify({ name: "escalated" }),
+    });
+    expect(selfMint.status).toBe(403);
+
+    const selfRevoke = await fetch(`${controlPlane.url}/me/tokens/${created.key.id}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${cpPat.rawToken}` },
+    });
+    expect(selfRevoke.status).toBe(403);
+
+    // Revoking the control-plane PAT with Alice's real OIDC token blocks subsequent requests.
+    expect((await fetch(`${controlPlane.url}/me/tokens/${cpPat.key.id}`, {
       method: "DELETE",
       headers: { authorization: `Bearer ${aliceToken}` },
     })).status).toBe(200);
 
     const afterRevoke = await fetch(`${controlPlane.url}/apps`, {
-      headers: { authorization: `Bearer ${created.rawToken}` },
+      headers: { authorization: `Bearer ${cpPat.rawToken}` },
     });
     expect(afterRevoke.status).toBe(401);
   });

@@ -87,9 +87,72 @@ export const permissionMatchesPattern = (permission: string, pattern: string): b
 };
 
 /**
+ * Intersect two permission patterns (`*`, `prefix:*`, `*:suffix`, or exact).
+ * Returns the most specific pattern covered by both, or `null` if disjoint.
+ */
+export const intersectPermissionPair = (a: string, b: string): string | null => {
+  if (a === "*") return b;
+  if (b === "*") return a;
+  if (a === b) return a;
+  if (permissionMatchesPattern(a, b)) return a;
+  if (permissionMatchesPattern(b, a)) return b;
+  if (a.endsWith(":*") && b.startsWith("*:")) {
+    return `${a.slice(0, -1)}${b.slice(2)}`;
+  }
+  if (b.endsWith(":*") && a.startsWith("*:")) {
+    return `${b.slice(0, -1)}${a.slice(2)}`;
+  }
+  return null;
+};
+
+/** Intersect a set of granted permissions with token-level permission caps. */
+export const intersectPermissions = (
+  granted: ReadonlyArray<string>,
+  caps: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const out = new Set<string>();
+  for (const p of granted) {
+    for (const c of caps) {
+      const narrowed = intersectPermissionPair(p, c);
+      if (narrowed !== null) out.add(narrowed);
+    }
+  }
+  return Array.from(out).sort();
+};
+
+/**
+ * Resolve the effective token permission caps for a specific target app,
+ * combining optional global `permissionCaps` with app-scoped `appPermissionCaps`
+ * so overlapping scope names across different apps never collide.
+ */
+export const resolveAppTokenCaps = (input: {
+  readonly appName: string;
+  readonly policyApp: string;
+  readonly globalCaps: ReadonlyArray<string> | null;
+  readonly appPermissionCaps: Readonly<Record<string, ReadonlyArray<string>>> | null;
+}): ReadonlyArray<string> | null => {
+  const appCaps =
+    input.appPermissionCaps?.[input.appName] ??
+    input.appPermissionCaps?.[input.policyApp] ??
+    null;
+  const globalCaps = input.globalCaps !== null && input.globalCaps.length > 0 ? input.globalCaps : null;
+
+  if (globalCaps !== null && appCaps !== null) {
+    return intersectPermissions(globalCaps, appCaps);
+  }
+  if (appCaps !== null) {
+    return Array.from(new Set(appCaps)).sort();
+  }
+  if (globalCaps !== null) {
+    return Array.from(new Set(globalCaps)).sort();
+  }
+  return null;
+};
+
+/**
  * Resolve effective roles and flattened permissions for an authorized actor on
  * an app, then intersect with any token-level `permissionCaps` (PAT / API key /
- * MCP OAuth read-only cap).
+ * MCP OAuth caps, already resolved for this app).
  */
 export const resolveRolesAndPermissions = (input: {
   readonly isSuperadmin: boolean;
@@ -113,7 +176,7 @@ export const resolveRolesAndPermissions = (input: {
   }
 
   const permSet = new Set<string>();
-  if (input.isSuperadmin && input.manifest === null) {
+  if (input.manifest === null && (input.isSuperadmin || input.appRole === "admin")) {
     permSet.add("*");
   } else if (input.manifest !== null) {
     if (input.isSuperadmin) {
@@ -127,16 +190,9 @@ export const resolveRolesAndPermissions = (input: {
     }
   }
 
-  let permissions = Array.from(permSet).sort();
-  if (input.permissionCaps !== null && input.permissionCaps.length > 0) {
-    if (permissions.includes("*")) {
-      // Wildcard actor attenuated by explicit token caps -> effective perms become the caps themselves.
-      permissions = Array.from(new Set(input.permissionCaps)).sort();
-    } else {
-      permissions = permissions.filter((perm) =>
-        input.permissionCaps!.some((cap) => permissionMatchesPattern(perm, cap))
-      );
-    }
+  let permissions: ReadonlyArray<string> = Array.from(permSet).sort();
+  if (input.permissionCaps !== null) {
+    permissions = intersectPermissions(permissions, input.permissionCaps);
   }
 
   return {

@@ -90,6 +90,8 @@ export interface ApiKeyView {
   readonly appScopeMode: AppScopeMode;
   readonly allowedApps: ReadonlyArray<string>;
   readonly permissionCaps: ReadonlyArray<string> | null;
+  readonly appPermissionCaps: Readonly<Record<string, ReadonlyArray<string>>> | null;
+  readonly allowControlPlane: boolean;
   readonly expiresAt: string | null;
   readonly revokedAt: string | null;
   readonly lastUsedAt: string | null;
@@ -108,6 +110,8 @@ export type KeyIntrospectionResult =
       readonly appScopeMode: AppScopeMode;
       readonly allowedApps: ReadonlyArray<string>;
       readonly permissionCaps: ReadonlyArray<string> | null;
+      readonly appPermissionCaps: Readonly<Record<string, ReadonlyArray<string>>> | null;
+      readonly allowControlPlane: boolean;
     };
 
 export interface CreateServiceAccountInput {
@@ -126,6 +130,8 @@ export interface CreateApiKeyInput {
   readonly appScopeMode?: AppScopeMode | undefined;
   readonly allowedApps?: ReadonlyArray<string> | undefined;
   readonly permissionCaps?: ReadonlyArray<string> | null | undefined;
+  readonly appPermissionCaps?: Readonly<Record<string, ReadonlyArray<string>>> | null | undefined;
+  readonly allowControlPlane?: boolean | undefined;
   readonly expiresAt?: string | null | undefined;
 }
 
@@ -329,11 +335,29 @@ export class Credentials extends Context.Service<Credentials, {
       appScopeMode: row.appScopeMode,
       allowedApps: row.allowedApps,
       permissionCaps: row.permissionCaps ?? null,
+      appPermissionCaps: row.appPermissionCaps ?? null,
+      allowControlPlane: row.allowControlPlane,
       expiresAt: row.expiresAt,
       revokedAt: row.revokedAt,
       lastUsedAt: row.lastUsedAt,
       createdAt: row.createdAt,
     });
+
+    const normalizeAppPermissionCaps = (
+      raw: Readonly<Record<string, ReadonlyArray<string>>> | null | undefined,
+    ): Record<string, ReadonlyArray<string>> | null => {
+      if (raw === undefined || raw === null) return null;
+      const entries: Record<string, ReadonlyArray<string>> = {};
+      for (const [appKey, scopes] of Object.entries(raw)) {
+        const app = appKey.trim();
+        if (app.length === 0) continue;
+        const cleaned = Array.from(new Set(scopes.map((s) => s.trim()).filter(Boolean))).sort();
+        if (cleaned.length > 0) {
+          entries[app] = cleaned;
+        }
+      }
+      return Object.keys(entries).length > 0 ? entries : null;
+    };
 
     const createApiKey = Effect.fnUntraced(function*(input: CreateApiKeyInput) {
       const name = input.name.trim();
@@ -355,12 +379,37 @@ export class Credentials extends Context.Service<Credentials, {
       const keyHash = hashApiKey(rawToken);
 
       const appScopeMode: AppScopeMode = input.appScopeMode ?? "all";
-      const allowedApps = appScopeMode === "selected"
-        ? Array.from(new Set((input.allowedApps ?? []).map((a) => a.trim()).filter(Boolean))).sort()
-        : [];
+      const appPermissionCaps = normalizeAppPermissionCaps(input.appPermissionCaps);
+      const allowedAppSet = new Set(
+        appScopeMode === "selected"
+          ? (input.allowedApps ?? []).map((a) => a.trim()).filter(Boolean)
+          : [],
+      );
+      if (appScopeMode === "selected" && appPermissionCaps !== null) {
+        for (const app of Object.keys(appPermissionCaps)) {
+          if (!allowedAppSet.has(app)) {
+            return yield* Effect.fail(
+              new CredentialsError(400, `appPermissionCaps references '${app}' which is not in allowedApps`),
+            );
+          }
+        }
+      }
+      const allowedApps = Array.from(allowedAppSet).sort();
       const permissionCaps = input.permissionCaps === undefined || input.permissionCaps === null
         ? null
         : Array.from(new Set(input.permissionCaps.map((p) => p.trim()).filter(Boolean))).sort();
+      const normalizedPermissionCaps = permissionCaps !== null && permissionCaps.length > 0 ? permissionCaps : null;
+
+      // Only unscoped/all-app human PATs may access control-plane management APIs;
+      // app-selected PATs and service account keys are strictly app-plane credentials.
+      const allowControlPlane = input.principalType === "user" && appScopeMode === "all"
+        ? (input.allowControlPlane ?? (normalizedPermissionCaps === null && appPermissionCaps === null))
+        : false;
+      if (input.allowControlPlane === true && !allowControlPlane) {
+        return yield* Effect.fail(
+          new CredentialsError(400, "allowControlPlane can only be enabled on all-app personal access tokens"),
+        );
+      }
 
       const [row] = yield* Effect.promise(() =>
         db.insert(apiKeys).values({
@@ -372,7 +421,9 @@ export class Credentials extends Context.Service<Credentials, {
           keyHash,
           appScopeMode,
           allowedApps,
-          permissionCaps,
+          permissionCaps: normalizedPermissionCaps,
+          appPermissionCaps,
+          allowControlPlane,
           expiresAt: input.expiresAt ?? null,
         }).returning()
       );
@@ -466,6 +517,8 @@ export class Credentials extends Context.Service<Credentials, {
         appScopeMode: row.appScopeMode,
         allowedApps: row.allowedApps,
         permissionCaps: row.permissionCaps ?? null,
+        appPermissionCaps: row.appPermissionCaps ?? null,
+        allowControlPlane: row.allowControlPlane,
       } as KeyIntrospectionResult;
     });
 

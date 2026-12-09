@@ -23,6 +23,7 @@ import {
   encodeActorHeader,
   forbiddenHtml,
   matchesPublicPath,
+  resolveAppTokenCaps,
   resolveRolesAndPermissions,
   type RuntimeAclPolicy,
   type VerifiedEdgeActor,
@@ -82,6 +83,7 @@ interface AuthenticatedCaller {
   readonly appScopeMode: "all" | "selected";
   readonly allowedApps: ReadonlyArray<string>;
   readonly permissionCaps: ReadonlyArray<string> | null;
+  readonly appPermissionCaps: Readonly<Record<string, ReadonlyArray<string>>> | null;
 }
 
 interface CacheEntry<T> {
@@ -269,6 +271,7 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
       appScopeMode?: "all" | "selected";
       allowedApps?: ReadonlyArray<string>;
       permissionCaps?: ReadonlyArray<string> | null;
+      appPermissionCaps?: Readonly<Record<string, ReadonlyArray<string>>> | null;
     };
     const caller: AuthenticatedCaller | null = body.active && body.sub && body.principalType
       ? {
@@ -279,6 +282,7 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
           appScopeMode: body.appScopeMode ?? "all",
           allowedApps: body.allowedApps ?? [],
           permissionCaps: body.permissionCaps ?? null,
+          appPermissionCaps: body.appPermissionCaps ?? null,
         }
       : null;
     keyCache.set(keyHash, { value: caller, fetchedAt: now() });
@@ -316,6 +320,7 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
           appScopeMode: "all",
           allowedApps: [],
           permissionCaps: null,
+          appPermissionCaps: null,
         }
       : null;
     sessionCache.set(cookieHash, { value: caller, fetchedAt: now() });
@@ -340,6 +345,7 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
           appScopeMode: scope?.mode === "selected" ? "selected" : "all",
           allowedApps: Array.isArray(scope?.apps) ? scope.apps.filter((a): a is string => typeof a === "string") : [],
           permissionCaps: Array.isArray(caps) ? caps.filter((p): p is string => typeof p === "string") : null,
+          appPermissionCaps: null,
         };
       }
     } catch {
@@ -365,6 +371,7 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
         appScopeMode: "all",
         allowedApps: [],
         permissionCaps: null,
+        appPermissionCaps: null,
       };
     } catch {
       return null;
@@ -524,12 +531,18 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
           403,
         );
       }
+      const effectiveCaps = resolveAppTokenCaps({
+        appName,
+        policyApp: policy.policyApp,
+        globalCaps: caller.permissionCaps,
+        appPermissionCaps: caller.appPermissionCaps,
+      });
       const resolved = resolveRolesAndPermissions({
         isSuperadmin: false,
         appRole: svcPolicy.appRole,
         explicitRoles: svcPolicy.roles,
         manifest: policy.authzManifest,
-        permissionCaps: caller.permissionCaps,
+        permissionCaps: effectiveCaps,
       });
       return dispatchToApp(appName, request, {
         sub: caller.sub,
@@ -539,7 +552,7 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
         appRole: svcPolicy.appRole,
         roles: resolved.roles,
         permissions: resolved.permissions,
-        ...(caller.permissionCaps === null ? {} : { tokenScopes: caller.permissionCaps }),
+        ...(effectiveCaps === null ? {} : { tokenScopes: effectiveCaps }),
       });
     }
 
@@ -559,12 +572,18 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
     }
 
     const appRole = isSuperadmin ? "admin" : memberPolicy?.appRole;
+    const effectiveCaps = resolveAppTokenCaps({
+      appName,
+      policyApp: policy.policyApp,
+      globalCaps: caller.permissionCaps,
+      appPermissionCaps: caller.appPermissionCaps,
+    });
     const resolved = resolveRolesAndPermissions({
       isSuperadmin,
       appRole,
       explicitRoles: memberPolicy?.roles ?? [],
       manifest: policy.authzManifest,
-      permissionCaps: caller.permissionCaps,
+      permissionCaps: effectiveCaps,
     });
 
     return dispatchToApp(appName, request, {
@@ -575,7 +594,7 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
       appRole,
       roles: resolved.roles,
       permissions: resolved.permissions,
-      ...(caller.permissionCaps === null ? {} : { tokenScopes: caller.permissionCaps }),
+      ...(effectiveCaps === null ? {} : { tokenScopes: effectiveCaps }),
     });
   };
 };

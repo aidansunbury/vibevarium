@@ -185,7 +185,8 @@ const makeGated = (options: { readonly authEnabled: boolean; readonly guiAuthEna
               );
             }
           }
-          // Support human Personal Access Tokens (`vv_pat_*`) on control-plane REST APIs.
+          // Support human Personal Access Tokens (`vv_pat_*`) on control-plane REST APIs
+          // ONLY when the PAT is explicitly authorized for control-plane management (`allowControlPlane`).
           const request = yield* HttpServerRequest.HttpServerRequest;
           const bearer = request.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
           if (bearer !== undefined && isApiKeyToken(bearer)) {
@@ -193,6 +194,15 @@ const makeGated = (options: { readonly authEnabled: boolean; readonly guiAuthEna
             if (Option.isSome(credentialsOption)) {
               const introspected = yield* credentialsOption.value.introspectRawKey(bearer);
               if (introspected.active && introspected.principalType === "user") {
+                if (!introspected.allowControlPlane) {
+                  return HttpServerResponse.jsonUnsafe(
+                    {
+                      error: "forbidden",
+                      error_description: "This personal access token is not authorized for control-plane management APIs",
+                    },
+                    { status: 403, headers: { "cache-control": "no-store" } },
+                  );
+                }
                 return yield* handler.pipe(
                   Effect.provideService(CurrentActor, {
                     sub: introspected.sub,

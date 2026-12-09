@@ -547,6 +547,10 @@ export const apiKeys = pgTable(
     appScopeMode: text("app_scope_mode").$type<AppScopeMode>().notNull().default("all"),
     allowedApps: jsonb("allowed_apps").$type<ReadonlyArray<string>>().notNull().default([]),
     permissionCaps: jsonb("permission_caps").$type<ReadonlyArray<string> | null>(),
+    /** App-scoped arbitrary permission caps (`{ [appName]: string[] }`) so overlapping scope names across apps never collide. */
+    appPermissionCaps: jsonb("app_permission_caps").$type<Readonly<Record<string, ReadonlyArray<string>>> | null>(),
+    /** Whether a human PAT may call control-plane management REST APIs and `control_*` MCP tools (never true for app-selected PATs or service keys). */
+    allowControlPlane: boolean("allow_control_plane").notNull().default(false),
     expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
     revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),

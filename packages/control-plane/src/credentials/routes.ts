@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Acl } from "../acl/index.ts";
-import { Credentials, CredentialsError } from "./index.ts";
+import { Credentials, CredentialsError, isApiKeyToken } from "./index.ts";
 
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -27,8 +27,15 @@ const CreateKeyBody = Schema.Struct({
   appScopeMode: Schema.optional(Schema.Literals(["all", "selected"])),
   allowedApps: Schema.optional(Schema.Array(Schema.String)),
   permissionCaps: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  appPermissionCaps: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.String)))),
+  allowControlPlane: Schema.optional(Schema.Boolean),
   expiresAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
+
+const isPatBearerRequest = (request: { readonly headers: Readonly<Record<string, string | undefined>> }): boolean => {
+  const bearer = request.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  return bearer !== undefined && isApiKeyToken(bearer);
+};
 
 const respond = <A>(effect: Effect.Effect<A, CredentialsError>, status = 200) =>
   effect.pipe(
@@ -232,6 +239,7 @@ export const credentialsRoutes = (gated: Gated) =>
             name: decoded.success.name,
             ...effectiveScope,
             permissionCaps: decoded.success.permissionCaps,
+            appPermissionCaps: decoded.success.appPermissionCaps,
             expiresAt: decoded.success.expiresAt,
           }),
           201,
@@ -271,6 +279,12 @@ export const credentialsRoutes = (gated: Gated) =>
           return yield* HttpServerResponse.json({ error: "Authentication required" }, { status: 401 });
         }
         const request = yield* HttpServerRequest;
+        if (isPatBearerRequest(request)) {
+          return yield* HttpServerResponse.json(
+            { error: "Personal access tokens cannot mint new personal access tokens" },
+            { status: 403 },
+          );
+        }
         const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
         const decoded = yield* Schema.decodeUnknownEffect(CreateKeyBody)(body).pipe(Effect.result);
         if (Result.isFailure(decoded)) {
@@ -287,6 +301,8 @@ export const credentialsRoutes = (gated: Gated) =>
             appScopeMode: decoded.success.appScopeMode ?? "all",
             allowedApps: decoded.success.allowedApps,
             permissionCaps: decoded.success.permissionCaps,
+            appPermissionCaps: decoded.success.appPermissionCaps,
+            allowControlPlane: decoded.success.allowControlPlane,
             expiresAt: decoded.success.expiresAt,
           }),
           201,
@@ -301,6 +317,13 @@ export const credentialsRoutes = (gated: Gated) =>
         const actor = yield* Effect.serviceOption(CurrentActor);
         if (Option.isNone(actor)) {
           return yield* HttpServerResponse.json({ error: "Authentication required" }, { status: 401 });
+        }
+        const request = yield* HttpServerRequest;
+        if (isPatBearerRequest(request)) {
+          return yield* HttpServerResponse.json(
+            { error: "Personal access tokens cannot revoke personal access tokens" },
+            { status: 403 },
+          );
         }
         const key = yield* credentials.getApiKey(keyId);
         if (key === undefined || key.principalType !== "user" || key.principalSub !== actor.value.sub) {

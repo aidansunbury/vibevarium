@@ -38,7 +38,9 @@ const PersonalTokensMessage = UiSchema.TaggedEnum({
   UpdatedName: { name: Schema.String },
   PickedScopeMode: { mode: Schema.Literals(["all", "selected"]) },
   ToggledApp: { app: Schema.String },
+  UpdatedAppScopes: { app: Schema.String, scopes: Schema.String },
   ToggledReadOnly: { checked: Schema.Boolean },
+  ToggledControlPlane: { checked: Schema.Boolean },
   SubmittedToken: {},
   SucceededCreate: { name: Schema.String, rawToken: Schema.String },
   DismissedReveal: {},
@@ -48,6 +50,9 @@ const PersonalTokensMessage = UiSchema.TaggedEnum({
   FailedOp: { op: Schema.String, reason: Schema.String },
 });
 
+const parseScopeList = (raw: string): Array<string> =>
+  raw.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+
 export const PersonalTokensCard = Html.component({
   name: "PersonalTokensCard",
   props: Schema.Struct({ signedIn: Schema.Boolean }),
@@ -55,7 +60,9 @@ export const PersonalTokensCard = Html.component({
     name: Schema.String,
     appScopeMode: Schema.Literals(["all", "selected"]),
     selectedApps: Schema.Array(Schema.String),
+    appScopeInputs: Schema.Record(Schema.String, Schema.String),
     readOnly: Schema.Boolean,
+    allowControlPlane: Schema.Boolean,
     revealedToken: Schema.NullOr(Schema.String),
   }),
   message: PersonalTokensMessage,
@@ -68,23 +75,41 @@ export const PersonalTokensCard = Html.component({
     name: "",
     appScopeMode: "all",
     selectedApps: [],
+    appScopeInputs: {},
     readOnly: false,
+    allowControlPlane: false,
     revealedToken: null,
   }),
   update: {
     UpdatedName: ($, { name }) => $.evolve({ name }),
-    PickedScopeMode: ($, { mode }) => $.evolve({ appScopeMode: mode }),
+    PickedScopeMode: ($, { mode }) =>
+      $.evolve({
+        appScopeMode: mode,
+        allowControlPlane: mode === "selected" ? false : $.model.allowControlPlane,
+      }),
     ToggledApp: ($, { app }) =>
       $.evolve({
         selectedApps: (current) =>
           current.includes(app) ? current.filter((a) => a !== app) : [...current, app],
       }),
+    UpdatedAppScopes: ($, { app, scopes }) =>
+      $.evolve({
+        appScopeInputs: (current) => ({ ...current, [app]: scopes }),
+      }),
     ToggledReadOnly: ($, { checked }) => $.evolve({ readOnly: checked }),
+    ToggledControlPlane: ($, { checked }) => $.evolve({ allowControlPlane: checked }),
     SubmittedToken: ($) => {
       const name = $.model.name.trim();
       if (name === "") return $.model;
       if ($.model.appScopeMode === "selected" && $.model.selectedApps.length === 0) {
         return $.send(ToastProvider, toast("pat-select-app", "Select at least one app", "error"));
+      }
+      const perApp: Record<string, Array<string>> = {};
+      if ($.model.appScopeMode === "selected") {
+        for (const app of $.model.selectedApps) {
+          const parsed = parseScopeList($.model.appScopeInputs[app] ?? "");
+          if (parsed.length > 0) perApp[app] = parsed;
+        }
       }
       return $.run(
         CreateMyToken.make({
@@ -92,6 +117,8 @@ export const PersonalTokensCard = Html.component({
           appScopeMode: $.model.appScopeMode,
           allowedApps: $.model.appScopeMode === "selected" ? [...$.model.selectedApps] : [],
           permissionCaps: $.model.readOnly ? ["*:read"] : null,
+          appPermissionCaps: Object.keys(perApp).length > 0 ? perApp : null,
+          allowControlPlane: $.model.appScopeMode === "all" ? $.model.allowControlPlane : false,
         }).pipe(
           Command.match({
             onSuccess: (created) => PersonalTokensMessage.SucceededCreate({ name: created.key.name, rawToken: created.rawToken }),
@@ -101,7 +128,7 @@ export const PersonalTokensCard = Html.component({
       );
     },
     SucceededCreate: ($, { name, rawToken }) =>
-      $.evolve({ name: "", revealedToken: rawToken }).send(
+      $.evolve({ name: "", appScopeInputs: {}, revealedToken: rawToken }).send(
         ToastProvider,
         toast(`pat-created-${name}`, `Created personal access token ${name}`, "success"),
       ),
@@ -174,8 +201,14 @@ export const PersonalTokensCard = Html.component({
                         token.appScopeMode === "all"
                           ? Badge(h, { variant: "secondary" }).children("all apps")
                           : Badge(h, { variant: "outline" }).children(`apps: ${token.allowedApps.join(", ") || "none"}`),
+                        token.allowControlPlane === true &&
+                          Badge(h, { variant: "default" }).children("control-plane"),
                         token.permissionCaps !== null &&
                           Badge(h, { variant: "outline" }).children(`cap: ${token.permissionCaps.join(", ")}`),
+                        token.appPermissionCaps !== undefined && token.appPermissionCaps !== null &&
+                          Object.entries(token.appPermissionCaps).map(([app, scopes]) =>
+                            Badge(h, { variant: "outline" }).key(app).children(`${app}: ${scopes.join(", ")}`),
+                          ),
                       ),
                       Button(h, {
                         variant: "ghost",
@@ -226,20 +259,40 @@ export const PersonalTokensCard = Html.component({
               }).on("change", PersonalTokensMessage.ToggledReadOnly({ checked: !model.readOnly })),
               "Read-only cap (*:read)",
             ),
+            model.appScopeMode === "all" &&
+              h.label.class("inline-flex cursor-pointer items-center gap-1.5").children(
+                h.input.attrs({
+                  type: "checkbox",
+                  checked: model.allowControlPlane ? "" : undefined,
+                }).on("change", PersonalTokensMessage.ToggledControlPlane({ checked: !model.allowControlPlane })),
+                "Allow control-plane API & control_* tools",
+              ),
           ),
           model.appScopeMode === "selected" &&
-            h.div.class("flex flex-wrap gap-2 rounded-md border p-2.5 text-xs").children(
+            h.div.class("flex flex-col gap-2 rounded-md border p-2.5 text-xs").children(
               apps.length === 0
                 ? h.span.class("text-muted-foreground").children("No apps available.")
-                : apps.map((app) =>
-                    h.label.key(app.name).class("inline-flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1").children(
-                      h.input.attrs({
-                        type: "checkbox",
-                        checked: model.selectedApps.includes(app.name) ? "" : undefined,
-                      }).on("change", PersonalTokensMessage.ToggledApp({ app: app.name })),
-                      app.name,
-                    ),
-                  ),
+                : apps.map((app) => {
+                    const checked = model.selectedApps.includes(app.name);
+                    return h.div.key(app.name).class("flex flex-wrap items-center gap-2").children(
+                      h.label.class("inline-flex min-w-32 cursor-pointer items-center gap-1.5 rounded border px-2 py-1").children(
+                        h.input.attrs({
+                          type: "checkbox",
+                          checked: checked ? "" : undefined,
+                        }).on("change", PersonalTokensMessage.ToggledApp({ app: app.name })),
+                        app.name,
+                      ),
+                      checked &&
+                        Input(h, {
+                          value: model.appScopeInputs[app.name] ?? "",
+                          disabled: creating,
+                          onUpdate: (scopes) => PersonalTokensMessage.UpdatedAppScopes({ app: app.name, scopes }),
+                          className: "h-7 flex-1 text-xs",
+                        }).attrs({
+                          placeholder: `Optional scopes for ${app.name} (e.g. items:read, items:write)`,
+                        }),
+                    );
+                  }),
             ),
         ),
       ),

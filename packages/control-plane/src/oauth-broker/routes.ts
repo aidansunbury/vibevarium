@@ -17,8 +17,14 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Acl } from "../acl/index.ts";
 import { sessionFromRequest } from "../auth-flow.ts";
+import { isApiKeyToken } from "../credentials/index.ts";
 import { Registry } from "../registry/index.ts";
 import { OAuthBroker, OAuthBrokerError } from "./index.ts";
+
+const isPatBearerRequest = (request: { readonly headers: Readonly<Record<string, string | undefined>> }): boolean => {
+  const bearer = request.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  return bearer !== undefined && isApiKeyToken(bearer);
+};
 
 const RegisterClientBody = Schema.Struct({
   client_name: Schema.optional(Schema.String),
@@ -427,6 +433,12 @@ export const oauthBrokerRoutes = (gated: Gated, options: { readonly domain?: str
           return yield* HttpServerResponse.json({ error: "Missing grant id" }, { status: 400 });
         }
         const request = yield* HttpServerRequest;
+        if (isPatBearerRequest(request)) {
+          return yield* HttpServerResponse.json(
+            { error: "Personal access tokens cannot modify OAuth grants" },
+            { status: 403 },
+          );
+        }
         const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
         const decoded = yield* Schema.decodeUnknownEffect(UpdateGrantBody)(body).pipe(Effect.result);
         if (Result.isFailure(decoded)) {
@@ -448,6 +460,13 @@ export const oauthBrokerRoutes = (gated: Gated, options: { readonly domain?: str
         }
         if (id === undefined || id === "") {
           return yield* HttpServerResponse.json({ error: "Missing grant id" }, { status: 400 });
+        }
+        const request = yield* HttpServerRequest;
+        if (isPatBearerRequest(request)) {
+          return yield* HttpServerResponse.json(
+            { error: "Personal access tokens cannot revoke OAuth grants" },
+            { status: 403 },
+          );
         }
         return yield* broker.revokeUserGrant(actor.value.sub, id).pipe(
           Effect.matchEffect({

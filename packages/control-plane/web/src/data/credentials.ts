@@ -178,6 +178,8 @@ export class CreateMyToken extends Command.Service<CreateMyToken>()("control-pla
     appScopeMode: Schema.Literals(["all", "selected"]),
     allowedApps: Schema.Array(Schema.String),
     permissionCaps: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    appPermissionCaps: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.String)))),
+    allowControlPlane: Schema.optional(Schema.Boolean),
   },
   success: CreatedApiKeyView,
   error: ControlPlaneError,

@@ -96,7 +96,7 @@ export const resolveCallerAccess = (
           principalType: result.principalType,
           appScopeMode: result.appScopeMode,
           allowedApps: result.allowedApps,
-          allowControlTools: result.principalType === "user" && result.appScopeMode === "all",
+          allowControlTools: result.principalType === "user" && result.allowControlPlane,
         } as const;
       }
 

@@ -329,6 +329,8 @@ export const ApiKeyView = Schema.Struct({
   appScopeMode: Schema.Literals(["all", "selected"]),
   allowedApps: Schema.Array(Schema.String),
   permissionCaps: Schema.NullOr(Schema.Array(Schema.String)),
+  appPermissionCaps: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.String)))),
+  allowControlPlane: Schema.optional(Schema.Boolean),
   expiresAt: Schema.NullOr(Schema.String),
   revokedAt: Schema.NullOr(Schema.String),
   lastUsedAt: Schema.NullOr(Schema.String),
@@ -539,6 +541,8 @@ export interface CreateKeyInput {
   readonly appScopeMode?: "all" | "selected" | undefined;
   readonly allowedApps?: ReadonlyArray<string> | undefined;
   readonly permissionCaps?: ReadonlyArray<string> | null | undefined;
+  readonly appPermissionCaps?: Readonly<Record<string, ReadonlyArray<string>>> | null | undefined;
+  readonly allowControlPlane?: boolean | undefined;
   readonly expiresAt?: string | null | undefined;
 }
 
@@ -871,6 +875,8 @@ const OpsApi = HttpApi.make("ControlPlane")
           appScopeMode: Schema.optional(Schema.Literals(["all", "selected"])),
           allowedApps: Schema.optional(Schema.Array(Schema.String)),
           permissionCaps: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+          appPermissionCaps: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.String)))),
+          allowControlPlane: Schema.optional(Schema.Boolean),
           expiresAt: Schema.optional(Schema.NullOr(Schema.String)),
         }),
         success: CreatedApiKeyView.pipe(HttpApiSchema.status(201)),
@@ -888,6 +894,8 @@ const OpsApi = HttpApi.make("ControlPlane")
           appScopeMode: Schema.optional(Schema.Literals(["all", "selected"])),
           allowedApps: Schema.optional(Schema.Array(Schema.String)),
           permissionCaps: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+          appPermissionCaps: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.String)))),
+          allowControlPlane: Schema.optional(Schema.Boolean),
           expiresAt: Schema.optional(Schema.NullOr(Schema.String)),
         }),
         success: CreatedApiKeyView.pipe(HttpApiSchema.status(201)),
