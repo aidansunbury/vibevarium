@@ -106,7 +106,7 @@ describe("Control-Plane MCP OAuth 2.1 Broker (custom app-scoped consent)", () =>
 
   beforeAll(async () => {
     process.env.SESSION_ENCRYPTION_KEY = "test-session-encryption-key-for-oauth-broker";
-    process.env.TERRARIUM_SUPERADMINS = "user-ada";
+    process.env.VIBEVARIUM_SUPERADMINS = "user-ada";
     issuer = await startDevIssuer({ audiences: [AUDIENCE] });
     mockIdp = await startMockOidcLogin(issuer);
 
@@ -172,7 +172,7 @@ describe("Control-Plane MCP OAuth 2.1 Broker (custom app-scoped consent)", () =>
 
   afterAll(async () => {
     delete process.env.SESSION_ENCRYPTION_KEY;
-    delete process.env.TERRARIUM_SUPERADMINS;
+    delete process.env.VIBEVARIUM_SUPERADMINS;
     await Effect.runPromise(Scope.close(scope, Exit.void));
     await mockIdp.close();
     await issuer.close();

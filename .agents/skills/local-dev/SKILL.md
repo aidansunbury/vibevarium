@@ -25,6 +25,6 @@ Run `pnpm dev` in as many worktrees as you want at once — [Portless](https://p
 ## Useful Knobs
 
 - `PORTLESS=0 pnpm dev` — bypass Portless and bind directly on ephemeral `127.0.0.1` ports.
-- `TERRARIUM_SUPERADMINS=dev-admin,other-sub` — customize local superadmin subjects.
+- `VIBEVARIUM_SUPERADMINS=dev-admin,other-sub` — customize local superadmin subjects.
 - `DEV_ALLOW_CLOUD_ENV=1 pnpm dev` — opt into inheriting cloud env vars (`CLOUDFLARE_*`, `AXIOM_*`, etc.) instead of stripping them.
 - Programmatic auth without clicking the picker: pass `?sub=dev-admin` to `/authorize`, or mint a bearer token directly from `<auth-url>/dev/token?sub=dev-admin&aud=https://api.vibevarium.local/mcp`.

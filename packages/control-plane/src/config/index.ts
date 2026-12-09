@@ -52,23 +52,15 @@ export type AuthProvider = typeof AuthProvider.Type;
 export const TelemetryProviderKind = Schema.Literals(["none", "axiom", "memory"]);
 export type TelemetryProviderKind = typeof TelemetryProviderKind.Type;
 
-/** Read `primary` (`VIBEVARIUM_*`), falling back to `legacy` (`TERRARIUM_*`) only when `primary` is unset. */
-const envString = (primary: string, legacy: string) =>
-  Config.String(primary).pipe(Config.orElse(() => Config.String(legacy)));
-
-/** Read non-empty `primary`, falling back to `legacy` when `primary` is unset or empty. */
-const envNonEmpty = (primary: string, legacy: string) =>
-  Config.NonEmptyString(primary).pipe(Config.orElse(() => Config.NonEmptyString(legacy)));
-
-/** Decode a schema from `primary` (falling back to `legacy` only when `primary` is unset). */
-const envSchema = <A>(schema: Schema.Decoder<A>, primary: string, legacy: string) =>
-  envString(primary, legacy).pipe(
+/** Decode a schema from an environment variable. */
+const envSchema = <A>(schema: Schema.Decoder<A>, key: string) =>
+  Config.String(key).pipe(
     Config.mapEffect((raw) =>
       Schema.decodeUnknownEffect(schema)(raw).pipe(
         Effect.mapError((cause) =>
           new Config.ConfigError({
             _tag: "InvalidData",
-            path: [primary],
+            path: [key],
             description: cause.message,
           } as never),
         ),
@@ -77,8 +69,8 @@ const envSchema = <A>(schema: Schema.Decoder<A>, primary: string, legacy: string
   );
 
 /** Comma-separated env list decoded to trimmed non-empty strings, validated against `literals`. "none" yields []. */
-const csvLiterals = <L extends string>(literals: ReadonlyArray<L>, primary: string, legacy: string) =>
-  envString(primary, legacy).pipe(
+const csvLiterals = <L extends string>(literals: ReadonlyArray<L>, key: string) =>
+  Config.String(key).pipe(
     Config.map((raw) => {
       const trimmed = raw.trim();
       if (trimmed === "" || trimmed.toLowerCase() === "none") return [];
@@ -91,7 +83,7 @@ const csvLiterals = <L extends string>(literals: ReadonlyArray<L>, primary: stri
         : Effect.fail(
             new Config.ConfigError({
               _tag: "InvalidData",
-              path: [primary],
+              path: [key],
               description: `invalid value(s): ${invalid.join(", ")} (expected ${literals.join(" | ")})`,
             } as never),
           );
@@ -106,7 +98,7 @@ const flatConfig = Config.all({
   port: Config.Int("PORT").pipe(Config.withDefault(4100)),
   host: Config.String("HOST").pipe(Config.withDefault("127.0.0.1")),
   baseUrl: Config.String("CONTROL_PLANE_BASE_URL").pipe(Config.withDefault("")),
-  domain: envNonEmpty("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN").pipe(Config.withDefault("vibevarium.local")),
+  domain: Config.NonEmptyString("VIBEVARIUM_DOMAIN").pipe(Config.withDefault("vibevarium.local")),
   guiDir: Config.option(Config.NonEmptyString("GUI_DIR")),
   /** Public GUI origin when it differs from the API origin (SPA on CloudFront). Unset → same origin. */
   guiOrigin: Config.option(Config.NonEmptyString("GUI_ORIGIN")),
@@ -121,22 +113,22 @@ const flatConfig = Config.all({
   callTimeoutMs: Config.Int("CALL_TIMEOUT_MS").pipe(Config.withDefault(3_000)),
   discoveryToken: Config.option(Config.NonEmptyString("DISCOVERY_TOKEN")),
 
-  deployTargets: csvLiterals(["cloudflare", "aws"], "VIBEVARIUM_DEPLOY_TARGETS", "TERRARIUM_DEPLOY_TARGETS").pipe(
+  deployTargets: csvLiterals(["cloudflare", "aws"], "VIBEVARIUM_DEPLOY_TARGETS").pipe(
     Config.withDefault(["cloudflare"] as Array<DeployTarget>),
   ),
-  database: envSchema(DatabaseOption, "VIBEVARIUM_DATABASE", "TERRARIUM_DATABASE").pipe(
+  database: envSchema(DatabaseOption, "VIBEVARIUM_DATABASE").pipe(
     Config.withDefault("cf-d1" as DatabaseOption),
   ),
-  features: csvLiterals(["r2", "hyperdrive"], "VIBEVARIUM_FEATURES", "TERRARIUM_FEATURES").pipe(
+  features: csvLiterals(["r2", "hyperdrive"], "VIBEVARIUM_FEATURES").pipe(
     Config.withDefault([] as Array<Feature>),
   ),
-  authProvider: envSchema(AuthProvider, "VIBEVARIUM_AUTH_PROVIDER", "TERRARIUM_AUTH_PROVIDER").pipe(
+  authProvider: envSchema(AuthProvider, "VIBEVARIUM_AUTH_PROVIDER").pipe(
     Config.withDefault("casdoor" as AuthProvider),
   ),
 
   startupTimeoutMs: Config.Int("APP_START_TIMEOUT_MS").pipe(Config.withDefault(20_000)),
-  appsRoot: Config.option(envNonEmpty("VIBEVARIUM_APPS_ROOT", "TERRARIUM_APPS_ROOT")),
-  issuer: Config.option(envNonEmpty("VIBEVARIUM_ISSUER", "TERRARIUM_ISSUER")),
+  appsRoot: Config.option(Config.NonEmptyString("VIBEVARIUM_APPS_ROOT")),
+  issuer: Config.option(Config.NonEmptyString("VIBEVARIUM_ISSUER")),
   connectionsRefreshSkewMs: Config.option(Config.Int("CONNECTIONS_REFRESH_SKEW_MS")),
   guiSessionTtlMs: Config.Int("GUI_SESSION_TTL_MS").pipe(Config.withDefault(7 * 24 * 60 * 60_000)),
   guiSessionRefreshSkewMs: Config.Int("GUI_SESSION_REFRESH_SKEW_MS").pipe(Config.withDefault(60_000)),

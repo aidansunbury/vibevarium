@@ -14,7 +14,7 @@
 # Idempotent: safe to run repeatedly; each step is a no-op when already done.
 set -euo pipefail
 
-DOMAIN="${VIBEVARIUM_DOMAIN:-${TERRARIUM_DOMAIN:-}}"
+DOMAIN="${VIBEVARIUM_DOMAIN:-}"
 CASDOOR_URL="${CASDOOR_URL:-${DOMAIN:+https://auth.${DOMAIN}}}"
 ORG="${CASDOOR_ORG:-vibevarium}"
 GUI_REDIRECT_BASE="${GUI_REDIRECT_BASE:-${DOMAIN:+https://platform.${DOMAIN}}}"

@@ -137,7 +137,7 @@ describe("app metadata & favicon scraper", () => {
 
   describe("control plane end-to-end discovery, visibility enrichment, and /apps/:name/icon", () => {
     const AUDIENCE = "https://mcp.vibevarium.test";
-    const previousSuperadmins = process.env.TERRARIUM_SUPERADMINS;
+    const previousSuperadmins = process.env.VIBEVARIUM_SUPERADMINS;
     let issuer: Awaited<ReturnType<typeof startDevIssuer>>;
     let showcase: Awaited<ReturnType<typeof startDevShowcase>>;
     let controlPlane: { url: string };
@@ -146,7 +146,7 @@ describe("app metadata & favicon scraper", () => {
     let outsiderToken: string;
 
     beforeAll(async () => {
-      process.env.TERRARIUM_SUPERADMINS = "admin-1";
+      process.env.VIBEVARIUM_SUPERADMINS = "admin-1";
       issuer = await startDevIssuer({ audiences: [AUDIENCE] });
       showcase = await startDevShowcase(SHOWCASE_APPS.slice(0, 4));
       scope = await Effect.runPromise(Scope.make());
@@ -204,9 +204,9 @@ describe("app metadata & favicon scraper", () => {
 
     afterAll(async () => {
       if (previousSuperadmins === undefined) {
-        delete process.env.TERRARIUM_SUPERADMINS;
+        delete process.env.VIBEVARIUM_SUPERADMINS;
       } else {
-        process.env.TERRARIUM_SUPERADMINS = previousSuperadmins;
+        process.env.VIBEVARIUM_SUPERADMINS = previousSuperadmins;
       }
       await Effect.runPromise(Scope.close(scope, Exit.void));
       await showcase.close();

@@ -259,7 +259,7 @@ describe("Control-plane OTLP relay + ACL-gated HTTP & meta-MCP reads + key rotat
   let aliceToken: string;
   let bobToken: string;
   let superToken: string;
-  const previousSuperadmins = process.env.TERRARIUM_SUPERADMINS;
+  const previousSuperadmins = process.env.VIBEVARIUM_SUPERADMINS;
 
   const callMcpTool = (token: string, name: string, args: Record<string, unknown>) =>
     Effect.runPromise(
@@ -285,7 +285,7 @@ describe("Control-plane OTLP relay + ACL-gated HTTP & meta-MCP reads + key rotat
     );
 
   beforeAll(async () => {
-    process.env.TERRARIUM_SUPERADMINS = "super-user";
+    process.env.VIBEVARIUM_SUPERADMINS = "super-user";
     issuer = await startDevIssuer({ audiences: [AUDIENCE] });
     aliceToken = (await Effect.runPromise(fetchDevToken({ issuer: issuer.issuer, sub: "alice", audience: AUDIENCE }))).access_token;
     bobToken = (await Effect.runPromise(fetchDevToken({ issuer: issuer.issuer, sub: "bob", audience: AUDIENCE }))).access_token;
@@ -351,9 +351,9 @@ describe("Control-plane OTLP relay + ACL-gated HTTP & meta-MCP reads + key rotat
     await Effect.runPromise(Scope.close(scope, Exit.void));
     await issuer.close();
     if (previousSuperadmins === undefined) {
-      delete process.env.TERRARIUM_SUPERADMINS;
+      delete process.env.VIBEVARIUM_SUPERADMINS;
     } else {
-      process.env.TERRARIUM_SUPERADMINS = previousSuperadmins;
+      process.env.VIBEVARIUM_SUPERADMINS = previousSuperadmins;
     }
   });
 

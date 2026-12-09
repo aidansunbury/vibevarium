@@ -28,9 +28,7 @@ export default Alchemy.Stack(
       Config.orElse(() => Config.NonEmptyString("GITHUB_APP_INSTALLATION_ID")),
     );
     const stage = yield* Config.NonEmptyString("ALCHEMY_STAGE");
-    const domain = yield* Config.NonEmptyString("VIBEVARIUM_DOMAIN").pipe(
-      Config.orElse(() => Config.NonEmptyString("TERRARIUM_DOMAIN")),
-    );
+    const domain = yield* Config.NonEmptyString("VIBEVARIUM_DOMAIN");
     const region = yield* Config.NonEmptyString("AWS_REGION");
 
     const oidc = yield* AWS.IAM.OpenIDConnectProvider("GitHubOidc", {

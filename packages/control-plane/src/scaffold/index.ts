@@ -384,7 +384,7 @@ export class Scaffold extends Context.Service<Scaffold, {
         if (options.issuer === undefined || options.issuer.length === 0) {
           return yield* Effect.fail(new ScaffoldError(
             503,
-            "Local scaffolding requires VIBEVARIUM_ISSUER (or legacy TERRARIUM_ISSUER) so the generated app can verify OIDC tokens",
+            "Local scaffolding requires VIBEVARIUM_ISSUER so the generated app can verify OIDC tokens",
           ));
         }
         const audience = `${name}.vibevarium.local`;

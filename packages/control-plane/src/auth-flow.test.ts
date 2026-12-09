@@ -548,8 +548,8 @@ describe("OIDC HTTP flow", () => {
     const { port } = await listen(portServer);
     await closeServer(portServer);
     const databasePath = tempDb();
-    const previousSuperadmins = process.env.TERRARIUM_SUPERADMINS;
-    process.env.TERRARIUM_SUPERADMINS = "user-123";
+    const previousSuperadmins = process.env.VIBEVARIUM_SUPERADMINS;
+    process.env.VIBEVARIUM_SUPERADMINS = "user-123";
     let gui: Awaited<ReturnType<typeof startGui>> | undefined;
     try {
       gui = await startGui(issuer.url, databasePath, port);
@@ -595,8 +595,8 @@ describe("OIDC HTTP flow", () => {
       expect(issuer.tokenRequests).toHaveLength(1);
       expect(issuer.tokenRequests[0]!.get("code_verifier")).toBeTruthy();
     } finally {
-      if (previousSuperadmins === undefined) delete process.env.TERRARIUM_SUPERADMINS;
-      else process.env.TERRARIUM_SUPERADMINS = previousSuperadmins;
+      if (previousSuperadmins === undefined) delete process.env.VIBEVARIUM_SUPERADMINS;
+      else process.env.VIBEVARIUM_SUPERADMINS = previousSuperadmins;
       if (gui !== undefined) await gui.close();
       await issuer.close();
     }

@@ -81,8 +81,8 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
   });
 
   const jwt = (overrides: Record<string, string> = {}) => new SignJWT({
-    repository: "terrarium-sandbox/sample",
-    repository_owner: "terrarium-sandbox",
+    repository: "vibevarium-sandbox/sample",
+    repository_owner: "vibevarium-sandbox",
     event_name: "push",
     ref: "refs/heads/main",
     sha: "a".repeat(40),
@@ -92,7 +92,7 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
     ...overrides,
   })
     .setProtectedHeader({ alg: "RS256", kid: "test" })
-    .setSubject("repo:terrarium-sandbox/sample:ref:refs/heads/main")
+    .setSubject("repo:vibevarium-sandbox/sample:ref:refs/heads/main")
     .setIssuer("https://token.actions.githubusercontent.com")
     .setAudience(origin)
     .setIssuedAt()
@@ -104,7 +104,7 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
       port: 0,
       githubOidc: {
         audience: origin,
-        repositoryOwner: "terrarium-sandbox",
+        repositoryOwner: "vibevarium-sandbox",
         allowedWorkflowRef: DEFAULT_ALLOWED_WORKFLOW_REF,
         jwksUri,
       },
@@ -123,7 +123,7 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
 
     yield* Effect.promise(() => db.insert(apps).values({
       name: "sample",
-      repoUrl: "https://github.com/terrarium-sandbox/sample",
+      repoUrl: "https://github.com/vibevarium-sandbox/sample",
       url: "https://example.com/mcp",
       settings: { autoPreviewDeploys: true },
     }));
@@ -152,7 +152,7 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
       const response = await begin.json() as { deployId: string; alchemyState: string; env: Record<string, string> };
       expect(response.alchemyState).toBe('{"AppWorker.json":"{}"}');
       expect(response.env.CLOUDFLARE_API_TOKEN).toBe("ephemeral-token");
-      expect(response.env.TERRARIUM_M2M_CLIENT_SECRET).toBe("app-m2m");
+      expect(response.env.VIBEVARIUM_M2M_CLIENT_SECRET).toBe("app-m2m");
       expect(begin.headers.get("cache-control")).toBe("no-store");
       expect((await call("begin", { mode: "push" }, token)).status).toBe(409);
 
@@ -175,8 +175,8 @@ it("authorizes the matching GitHub run to deploy and update its app exactly once
       expect(preview.status).toBe(200);
       const previewDeploy = await preview.json() as { deployId: string; targetName: string; env: Record<string, string> };
       expect(previewDeploy.targetName).toBe("sample-pr-7");
-      expect(previewDeploy.env.TERRARIUM_CLIENT_SECRET).toBe("preview-oidc-secret");
-      expect(previewDeploy.env.TERRARIUM_M2M_CLIENT_SECRET).not.toBe("app-m2m");
+      expect(previewDeploy.env.VIBEVARIUM_CLIENT_SECRET).toBe("preview-oidc-secret");
+      expect(previewDeploy.env.VIBEVARIUM_M2M_CLIENT_SECRET).not.toBe("app-m2m");
       expect(Object.values(previewDeploy.env)).not.toContain("provisioner-secret");
       expect((await call("complete", {
         ...complete,

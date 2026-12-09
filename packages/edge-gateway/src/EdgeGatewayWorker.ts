@@ -13,13 +13,10 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { createEdgeGatewayHandler, type DispatchNamespaceLike } from "./handler.ts";
 
-const envValue = (primary: string, legacy?: string): string | undefined =>
-  process.env[primary] ?? (legacy === undefined ? undefined : process.env[legacy]);
-
-const domain = envValue("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN") ?? "vibevarium.local";
+const domain = process.env.VIBEVARIUM_DOMAIN ?? "vibevarium.local";
 const zoneId = process.env.CLOUDFLARE_ZONE_ID?.trim();
 const dispatchNamespaceName = process.env.CLOUDFLARE_DISPATCH_NAMESPACE ?? "vibevarium-apps";
-const issuerEnv = envValue("VIBEVARIUM_ISSUER", "TERRARIUM_ISSUER");
+const issuerEnv = process.env.VIBEVARIUM_ISSUER;
 
 export const AppsDispatchNamespace = Cloudflare.WorkersForPlatforms.DispatchNamespace(
   "VibevariumApps",
@@ -64,18 +61,18 @@ export default class EdgeGatewayWorker extends Cloudflare.Worker<EdgeGatewayWork
       },
     };
 
-    const readWorkerEnv = (primary: string, legacy: string): string | undefined => {
-      const value = env[primary] ?? env[legacy];
+    const readWorkerEnv = (key: string): string | undefined => {
+      const value = env[key];
       return typeof value === "string" && value.length > 0 ? value : undefined;
     };
 
     const handle = createEdgeGatewayHandler(
       {
-        domain: readWorkerEnv("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN") ?? domain,
-        controlPlaneUrl: readWorkerEnv("VIBEVARIUM_CONTROL_PLANE_URL", "TERRARIUM_CONTROL_PLANE_URL") ?? `https://api.${domain}`,
+        domain: readWorkerEnv("VIBEVARIUM_DOMAIN") ?? domain,
+        controlPlaneUrl: readWorkerEnv("VIBEVARIUM_CONTROL_PLANE_URL") ?? `https://api.${domain}`,
         edgeSecret: String(env["EDGE_GATEWAY_SECRET"] ?? ""),
-        oidcIssuer: readWorkerEnv("VIBEVARIUM_ISSUER", "TERRARIUM_ISSUER"),
-        platformAudience: readWorkerEnv("VIBEVARIUM_PLATFORM_AUDIENCE", "TERRARIUM_PLATFORM_AUDIENCE"),
+        oidcIssuer: readWorkerEnv("VIBEVARIUM_ISSUER"),
+        platformAudience: readWorkerEnv("VIBEVARIUM_PLATFORM_AUDIENCE"),
       },
       { dispatcher: lazyDispatcher },
     );

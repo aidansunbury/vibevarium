@@ -8,7 +8,7 @@ providers behind fixed interfaces. This is the reference for the knobs.
 One variable re-roots the whole instance:
 
 ```bash
-VIBEVARIUM_DOMAIN=internal.yourcompany.com   # legacy alias: TERRARIUM_DOMAIN
+VIBEVARIUM_DOMAIN=internal.yourcompany.com
 ```
 
 Every hostname derives from it: `auth.$VIBEVARIUM_DOMAIN` (the OIDC issuer),
@@ -23,7 +23,7 @@ The auth boundary is **OIDC-only** — no vendor SDKs anywhere. Swapping the
 identity provider is issuer + audience config:
 
 ```bash
-# .env / Secrets Manager (legacy TERRARIUM_* aliases are also accepted)
+# .env / Secrets Manager
 VIBEVARIUM_AUTH_PROVIDER=casdoor        # or workos, or any OIDC issuer
 VIBEVARIUM_ISSUER=https://auth.$VIBEVARIUM_DOMAIN/orgs/vibevarium
 PLATFORM_OIDC_AUDIENCE=https://api.$VIBEVARIUM_DOMAIN/mcp
@@ -189,7 +189,7 @@ vibevarium ls              # what's growing
 
 The CLI composes each app's own CLI (and dynamically imports MCP tool schemas)
 so humans and agents share one interface. Rename the binary with
-`VIBEVARIUM_CLI_NAME` (or legacy `TERRARIUM_CLI_NAME`) if `vibevarium` collides
+`VIBEVARIUM_CLI_NAME` if `vibevarium` collides
 with something on your PATH.
 
 ## Templates
@@ -199,7 +199,7 @@ excluded from the root pnpm workspace): an Effect UI SPA + typed Effect backend
 on Cloudflare Worker + D1. Templates vary the **starting
 shape**, never the contract — a domain package, an Api declaration, auth
 middleware, a deploy stack. Options are feature flags inside a template, not
-new templates. Set `VIBEVARIUM_FEATURES=r2` (or legacy `TERRARIUM_FEATURES=r2`)
+new templates. Set `VIBEVARIUM_FEATURES=r2`
 on the control plane to offer per-app R2 buckets in the provisioning wizard. Selected apps get a private R2 bucket
 and a read/write Worker binding named `Bucket`; Cloudflare R2 must also
 be activated on the account. To change what "a new app" means for your org,

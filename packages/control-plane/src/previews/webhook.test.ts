@@ -87,7 +87,7 @@ describe("opt-in automatic PR preview deploys", () => {
           draft: false,
           head: { sha: "abc123def456", ref: "feat/cool" },
         },
-        repository: { name: "demo-app", full_name: "terrarium-sandbox/demo-app" },
+        repository: { name: "demo-app", full_name: "vibevarium-sandbox/demo-app" },
       });
 
       // Invalid signature is rejected.
@@ -138,7 +138,7 @@ describe("opt-in automatic PR preview deploys", () => {
         action: "opened",
         number: 8,
         pull_request: { number: 8, draft: true, head: { sha: "draftsha", ref: "wip" } },
-        repository: { name: "demo-app", full_name: "terrarium-sandbox/demo-app" },
+        repository: { name: "demo-app", full_name: "vibevarium-sandbox/demo-app" },
       });
       const ignoredDraft = await fetch(`${cp.url}/webhooks/github`, {
         method: "POST",
@@ -190,7 +190,7 @@ describe("opt-in automatic PR preview deploys", () => {
         action: "closed",
         number: 7,
         pull_request: { number: 7, draft: false, head: { sha: "abc123def456", ref: "feat/cool" } },
-        repository: { name: "demo-app", full_name: "terrarium-sandbox/demo-app" },
+        repository: { name: "demo-app", full_name: "vibevarium-sandbox/demo-app" },
       });
       const teardownRes = await fetch(`${cp.url}/webhooks/github`, {
         method: "POST",
@@ -238,7 +238,7 @@ describe("opt-in automatic PR preview deploys", () => {
       const featurePushBody = JSON.stringify({
         ref: "refs/heads/feat/branch",
         after: "1111111111111111111111111111111111111111",
-        repository: { name: "prod-app", full_name: "terrarium-sandbox/prod-app", default_branch: "main" },
+        repository: { name: "prod-app", full_name: "vibevarium-sandbox/prod-app", default_branch: "main" },
       });
       const featureRes = await fetch(`${cp.url}/webhooks/github`, {
         method: "POST",
@@ -257,7 +257,7 @@ describe("opt-in automatic PR preview deploys", () => {
         ref: "refs/heads/main",
         deleted: true,
         after: "0000000000000000000000000000000000000000",
-        repository: { name: "prod-app", full_name: "terrarium-sandbox/prod-app", default_branch: "main" },
+        repository: { name: "prod-app", full_name: "vibevarium-sandbox/prod-app", default_branch: "main" },
       });
       const deleteRes = await fetch(`${cp.url}/webhooks/github`, {
         method: "POST",
@@ -277,7 +277,7 @@ describe("opt-in automatic PR preview deploys", () => {
         after: "abcdef1234567890abcdef1234567890abcdef12",
         head_commit: { id: "abcdef1234567890abcdef1234567890abcdef12", message: "feat: ship meta oauth\n\ndetails" },
         pusher: { name: "aidansunbury" },
-        repository: { name: "prod-app", full_name: "terrarium-sandbox/prod-app", default_branch: "main" },
+        repository: { name: "prod-app", full_name: "vibevarium-sandbox/prod-app", default_branch: "main" },
       });
       const pushRes = await fetch(`${cp.url}/webhooks/github`, {
         method: "POST",
