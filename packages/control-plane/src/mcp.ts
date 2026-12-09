@@ -1,8 +1,9 @@
 import type * as McpClientError from "effect/ai/McpClientError";
 import type * as Headers from "effect/http/Headers";
 
-const hopByHopHeaders = new Set([
+const rebuiltRequestHeaders = new Set([
   "accept",
+  "accept-encoding",
   "connection",
   "content-length",
   "content-type",
@@ -15,10 +16,13 @@ const hopByHopHeaders = new Set([
   "upgrade",
 ]);
 
-/** Forward caller credentials and tracing/custom headers, but never another MCP session's transport state. */
+/**
+ * Forward caller credentials and tracing/custom headers. The gateway's HTTP
+ * client negotiates response compression based on its own decoder support.
+ */
 export const forwardedHeaders = (headers: Headers.Headers): Readonly<Record<string, string>> =>
   Object.fromEntries(
-    Object.entries(headers).filter(([name]) => !hopByHopHeaders.has(name) && !name.startsWith("mcp-")),
+    Object.entries(headers).filter(([name]) => !rebuiltRequestHeaders.has(name) && !name.startsWith("mcp-")),
   );
 
 export const describeClientError = (error: McpClientError.McpClientError) => ({
