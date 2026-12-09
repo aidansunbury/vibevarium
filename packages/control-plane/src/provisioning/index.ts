@@ -37,7 +37,7 @@ import {
   type TeardownAppPayload,
 } from "../jobs/handlers.ts";
 import { Acl } from "../acl/index.ts";
-import { CurrentActor, requireAuth } from "@vibevarium/auth";
+import { CurrentActor } from "@vibevarium/auth";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import { isReservedAppName, RESERVED_APP_NAME } from "../reserved.ts";
 
@@ -437,6 +437,19 @@ export class Provisioning extends Context.Service<Provisioning, {
             return yield* HttpServerResponse.json({ error: "Missing job id" }, { status: 400 });
           }
           const status = yield* provisioning.getJob(jobId).pipe(Effect.result);
+          if (Result.isSuccess(status)) {
+            const actor = yield* Effect.serviceOption(CurrentActor);
+            if (Option.isSome(actor)) {
+              const superadmin = yield* acl.isSuperadmin(actor.value.sub);
+              const app = yield* acl.getAcl(status.success.name);
+              if (Option.isNone(app) && !superadmin) {
+                return yield* HttpServerResponse.json({ error: "Job app not found or access denied" }, { status: 403 });
+              }
+              if (!(yield* acl.canAccess(status.success.name, actor.value.sub))) {
+                return yield* HttpServerResponse.json({ error: "You do not have access to this job" }, { status: 403 });
+              }
+            }
+          }
           return Result.isFailure(status)
             ? yield* HttpServerResponse.json(
                 { error: status.failure.message },
@@ -457,6 +470,10 @@ export class Provisioning extends Context.Service<Provisioning, {
           const url = new URL(request.url, "http://localhost");
           const queryDeleteRepo = url.searchParams.get("deleteRepo");
           const deleteRepo = queryDeleteRepo === "true" || queryDeleteRepo === "1";
+          const actor = yield* Effect.serviceOption(CurrentActor);
+          if (Option.isSome(actor) && !(yield* acl.isAdmin(name, actor.value.sub))) {
+            return yield* HttpServerResponse.json({ error: `Admin access required to delete ${name}` }, { status: 403 });
+          }
           const started = yield* provisioning.startTeardown(name, { deleteRepo }).pipe(Effect.result);
           return Result.isFailure(started)
             ? yield* HttpServerResponse.json(
@@ -516,6 +533,10 @@ export class Provisioning extends Context.Service<Provisioning, {
           const name = params.name;
           if (name === undefined) {
             return yield* HttpServerResponse.json({ error: "Missing app name" }, { status: 400 });
+          }
+          const actor = yield* Effect.serviceOption(CurrentActor);
+          if (Option.isSome(actor) && !(yield* acl.canAccess(name, actor.value.sub))) {
+            return yield* HttpServerResponse.json({ error: `You do not have access to ${name}` }, { status: 403 });
           }
           const jobs = yield* provisioning.history(name);
           return yield* HttpServerResponse.json({ history: jobs });
