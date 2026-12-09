@@ -267,15 +267,97 @@ export type SecretMeta = typeof SecretMeta.Type;
 export const AclMember = Schema.Struct({
   app: Schema.String,
   userSub: Schema.String,
+  principalType: Schema.optional(Schema.Literals(["user", "service"])),
   userName: Schema.optional(Schema.NullOr(Schema.String)),
   userEmail: Schema.optional(Schema.NullOr(Schema.String)),
   githubUsername: Schema.optional(Schema.NullOr(Schema.String)),
   cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
   role: Schema.Literals(["admin", "member"]),
+  appRoles: Schema.optional(Schema.Array(Schema.String)),
   source: Schema.Literals(["local", "external"]),
   createdAt: Schema.String,
 });
 export type AclMember = typeof AclMember.Type;
+
+export const AuthzManifest = Schema.Struct({
+  roles: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  defaultInternalRole: Schema.optional(Schema.NullOr(Schema.String)),
+  platformRoleMap: Schema.optional(Schema.Struct({
+    admin: Schema.optional(Schema.String),
+    member: Schema.optional(Schema.String),
+  })),
+});
+export type AuthzManifest = typeof AuthzManifest.Type;
+
+export const PublicPathMethod = Schema.Literals(["*", "GET", "POST", "PUT", "PATCH", "DELETE"]);
+export type PublicPathMethod = typeof PublicPathMethod.Type;
+
+export const PublicPathView = Schema.Struct({
+  id: Schema.String,
+  app: Schema.String,
+  method: PublicPathMethod,
+  pathPattern: Schema.String,
+  createdBy: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+});
+export type PublicPathView = typeof PublicPathView.Type;
+
+export const ServiceAccountView = Schema.Struct({
+  id: Schema.String,
+  slug: Schema.String,
+  sub: Schema.String,
+  name: Schema.String,
+  ownerApp: Schema.NullOr(Schema.String),
+  createdBy: Schema.NullOr(Schema.String),
+  disabledAt: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  apps: Schema.Array(Schema.Struct({
+    app: Schema.String,
+    role: Schema.Literals(["admin", "member"]),
+    appRoles: Schema.Array(Schema.String),
+  })),
+  activeKeyCount: Schema.Number,
+});
+export type ServiceAccountView = typeof ServiceAccountView.Type;
+
+export const ApiKeyView = Schema.Struct({
+  id: Schema.String,
+  principalType: Schema.Literals(["user", "service"]),
+  principalSub: Schema.String,
+  name: Schema.String,
+  prefix: Schema.String,
+  appScopeMode: Schema.Literals(["all", "selected"]),
+  allowedApps: Schema.Array(Schema.String),
+  permissionCaps: Schema.NullOr(Schema.Array(Schema.String)),
+  appPermissionCaps: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.String)))),
+  allowControlPlane: Schema.optional(Schema.Boolean),
+  expiresAt: Schema.NullOr(Schema.String),
+  revokedAt: Schema.NullOr(Schema.String),
+  lastUsedAt: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+});
+export type ApiKeyView = typeof ApiKeyView.Type;
+
+export const CreatedApiKeyView = Schema.Struct({
+  key: ApiKeyView,
+  rawToken: Schema.String,
+});
+export type CreatedApiKeyView = typeof CreatedApiKeyView.Type;
+
+export const OAuthGrantView = Schema.Struct({
+  id: Schema.String,
+  userSub: Schema.String,
+  clientId: Schema.String,
+  clientName: Schema.String,
+  appScopeMode: Schema.Literals(["all", "selected"]),
+  allowedApps: Schema.Array(Schema.String),
+  allowControlTools: Schema.Boolean,
+  permissionCaps: Schema.NullOr(Schema.Array(Schema.String)),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  revokedAt: Schema.NullOr(Schema.String),
+});
+export type OAuthGrantView = typeof OAuthGrantView.Type;
 
 export const AppAcl = Schema.Struct({
   app: Schema.String,
@@ -285,6 +367,8 @@ export const AppAcl = Schema.Struct({
   createdByName: Schema.optional(Schema.NullOr(Schema.String)),
   createdByEmail: Schema.optional(Schema.NullOr(Schema.String)),
   members: Schema.Array(AclMember),
+  authzManifest: Schema.optional(Schema.NullOr(AuthzManifest)),
+  publicPaths: Schema.optional(Schema.Array(PublicPathView)),
   caller: Schema.Struct({
     sub: Schema.NullOr(Schema.String),
     isAdmin: Schema.Boolean,
@@ -440,6 +524,27 @@ export const EventSourcesResponse = Schema.Struct({ sources: Schema.Array(EventS
 export const EventSubscriptionsResponse = Schema.Struct({ subscriptions: Schema.Array(EventSubscriptionView) });
 export const EventDeliveriesResponse = Schema.Struct({ deliveries: Schema.Array(EventDeliveryView) });
 export const SecretsResponse = Schema.Struct({ secrets: Schema.Array(SecretMeta), app: Schema.String });
+export const ServiceAccountsResponse = Schema.Struct({ serviceAccounts: Schema.Array(ServiceAccountView) });
+export const ApiKeysResponse = Schema.Struct({ keys: Schema.Array(ApiKeyView) });
+export const MyTokensResponse = Schema.Struct({ tokens: Schema.Array(ApiKeyView) });
+export const MyOAuthGrantsResponse = Schema.Struct({ grants: Schema.Array(OAuthGrantView) });
+
+export interface CreateServiceAccountInput {
+  readonly name: string;
+  readonly slug?: string | undefined;
+  readonly initialRole?: AclRole | undefined;
+  readonly appRoles?: ReadonlyArray<string> | undefined;
+}
+
+export interface CreateKeyInput {
+  readonly name: string;
+  readonly appScopeMode?: "all" | "selected" | undefined;
+  readonly allowedApps?: ReadonlyArray<string> | undefined;
+  readonly permissionCaps?: ReadonlyArray<string> | null | undefined;
+  readonly appPermissionCaps?: Readonly<Record<string, ReadonlyArray<string>>> | null | undefined;
+  readonly allowControlPlane?: boolean | undefined;
+  readonly expiresAt?: string | null | undefined;
+}
 
 export const AppUser = Schema.Struct({
   sub: Schema.String,
@@ -565,6 +670,23 @@ const OpsApi = HttpApi.make("ControlPlane")
       }))
       .add(HttpApiEndpoint["delete"]("removeAclMember", "/apps/:name/acl/members/:sub", {
         params: { name: Schema.String, sub: Schema.String },
+        success: Schema.Unknown,
+      }))
+      .add(HttpApiEndpoint.put("setMemberAppRoles", "/apps/:name/acl/members/:sub/roles", {
+        params: { name: Schema.String, sub: Schema.String },
+        payload: Schema.Struct({ roles: Schema.Array(Schema.String) }),
+        success: Schema.Struct({ app: Schema.String, sub: Schema.String, roles: Schema.Array(Schema.String) }),
+      }))
+      .add(HttpApiEndpoint.post("addPublicPath", "/apps/:name/public-paths", {
+        params: { name: Schema.String },
+        payload: Schema.Struct({
+          method: Schema.optional(PublicPathMethod),
+          pathPattern: Schema.String,
+        }),
+        success: PublicPathView.pipe(HttpApiSchema.status(201)),
+      }))
+      .add(HttpApiEndpoint["delete"]("removePublicPath", "/apps/:name/public-paths/:id", {
+        params: { name: Schema.String, id: Schema.String },
         success: Schema.Unknown,
       }))
       .add(HttpApiEndpoint.get("searchAppUsers", "/apps/:name/acl/users", {
@@ -705,6 +827,90 @@ const OpsApi = HttpApi.make("ControlPlane")
         }),
         success: Schema.Unknown,
       })),
+  )
+  .add(
+    HttpApiGroup.make("credentials", { topLevel: true })
+      .add(HttpApiEndpoint.get("appServiceAccounts", "/apps/:name/service-accounts", {
+        params: { name: Schema.String },
+        success: ServiceAccountsResponse,
+      }))
+      .add(HttpApiEndpoint.post("createAppServiceAccount", "/apps/:name/service-accounts", {
+        params: { name: Schema.String },
+        payload: Schema.Struct({
+          name: Schema.String,
+          slug: Schema.optional(Schema.String),
+          initialRole: Schema.optional(Schema.Literals(["admin", "member"])),
+          appRoles: Schema.optional(Schema.Array(Schema.String)),
+        }),
+        success: ServiceAccountView.pipe(HttpApiSchema.status(201)),
+      }))
+      .add(HttpApiEndpoint["delete"]("deleteAppServiceAccount", "/apps/:name/service-accounts/:id", {
+        params: { name: Schema.String, id: Schema.String },
+        success: Schema.Unknown,
+      }))
+      .add(HttpApiEndpoint.get("platformServiceAccounts", "/platform/service-accounts", {
+        success: ServiceAccountsResponse,
+      }))
+      .add(HttpApiEndpoint.post("createPlatformServiceAccount", "/platform/service-accounts", {
+        payload: Schema.Struct({
+          name: Schema.String,
+          slug: Schema.optional(Schema.String),
+          initialRole: Schema.optional(Schema.Literals(["admin", "member"])),
+          appRoles: Schema.optional(Schema.Array(Schema.String)),
+        }),
+        success: ServiceAccountView.pipe(HttpApiSchema.status(201)),
+      }))
+      .add(HttpApiEndpoint["delete"]("deletePlatformServiceAccount", "/platform/service-accounts/:id", {
+        params: { id: Schema.String },
+        success: Schema.Unknown,
+      }))
+      .add(HttpApiEndpoint.get("serviceAccountKeys", "/service-accounts/:id/keys", {
+        params: { id: Schema.String },
+        success: ApiKeysResponse,
+      }))
+      .add(HttpApiEndpoint.post("createServiceAccountKey", "/service-accounts/:id/keys", {
+        params: { id: Schema.String },
+        payload: Schema.Struct({
+          name: Schema.String,
+          appScopeMode: Schema.optional(Schema.Literals(["all", "selected"])),
+          allowedApps: Schema.optional(Schema.Array(Schema.String)),
+          permissionCaps: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+          appPermissionCaps: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.String)))),
+          allowControlPlane: Schema.optional(Schema.Boolean),
+          expiresAt: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+        success: CreatedApiKeyView.pipe(HttpApiSchema.status(201)),
+      }))
+      .add(HttpApiEndpoint["delete"]("revokeServiceAccountKey", "/service-accounts/:id/keys/:keyId", {
+        params: { id: Schema.String, keyId: Schema.String },
+        success: Schema.Unknown,
+      }))
+      .add(HttpApiEndpoint.get("myTokens", "/me/tokens", {
+        success: MyTokensResponse,
+      }))
+      .add(HttpApiEndpoint.post("createMyToken", "/me/tokens", {
+        payload: Schema.Struct({
+          name: Schema.String,
+          appScopeMode: Schema.optional(Schema.Literals(["all", "selected"])),
+          allowedApps: Schema.optional(Schema.Array(Schema.String)),
+          permissionCaps: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+          appPermissionCaps: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.String)))),
+          allowControlPlane: Schema.optional(Schema.Boolean),
+          expiresAt: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+        success: CreatedApiKeyView.pipe(HttpApiSchema.status(201)),
+      }))
+      .add(HttpApiEndpoint["delete"]("revokeMyToken", "/me/tokens/:keyId", {
+        params: { keyId: Schema.String },
+        success: Schema.Unknown,
+      }))
+      .add(HttpApiEndpoint.get("myOAuthGrants", "/me/oauth-grants", {
+        success: MyOAuthGrantsResponse,
+      }))
+      .add(HttpApiEndpoint["delete"]("revokeMyOAuthGrant", "/me/oauth-grants/:id", {
+        params: { id: Schema.String },
+        success: Schema.Unknown,
+      })),
   );
 
 // --- the client ---------------------------------------------------------------
@@ -768,6 +974,9 @@ export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
   readonly setVisibility: (name: string, visibility: Visibility) => Effect.Effect<unknown, ControlPlaneError>;
   readonly addAclMember: (name: string, sub: string, role: AclRole) => Effect.Effect<unknown, ControlPlaneError>;
   readonly removeAclMember: (name: string, sub: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly setMemberAppRoles: (name: string, sub: string, roles: ReadonlyArray<string>) => Effect.Effect<{ readonly app: string; readonly sub: string; readonly roles: ReadonlyArray<string> }, ControlPlaneError>;
+  readonly addPublicPath: (name: string, input: { readonly method?: PublicPathMethod | undefined; readonly pathPattern: string }) => Effect.Effect<PublicPathView, ControlPlaneError>;
+  readonly removePublicPath: (name: string, id: string) => Effect.Effect<unknown, ControlPlaneError>;
   readonly syncAppAccess: (name: string) => Effect.Effect<typeof SyncAppAccessResponse.Type, ControlPlaneError>;
   readonly searchAppUsers: (name: string, q: string) => Effect.Effect<typeof UserSearchResponse.Type, ControlPlaneError>;
   readonly myAccounts: Effect.Effect<UserAccounts, ControlPlaneError>;
@@ -794,6 +1003,20 @@ export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
   readonly secrets: (app: string) => Effect.Effect<typeof SecretsResponse.Type, ControlPlaneError>;
   readonly putSecret: (input: SecretInput) => Effect.Effect<unknown, ControlPlaneError>;
   readonly deleteSecret: (reference: string, app: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly appServiceAccounts: (name: string) => Effect.Effect<typeof ServiceAccountsResponse.Type, ControlPlaneError>;
+  readonly createAppServiceAccount: (name: string, input: CreateServiceAccountInput) => Effect.Effect<ServiceAccountView, ControlPlaneError>;
+  readonly deleteAppServiceAccount: (name: string, id: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly platformServiceAccounts: Effect.Effect<typeof ServiceAccountsResponse.Type, ControlPlaneError>;
+  readonly createPlatformServiceAccount: (input: CreateServiceAccountInput) => Effect.Effect<ServiceAccountView, ControlPlaneError>;
+  readonly deletePlatformServiceAccount: (id: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly serviceAccountKeys: (id: string) => Effect.Effect<typeof ApiKeysResponse.Type, ControlPlaneError>;
+  readonly createServiceAccountKey: (id: string, input: CreateKeyInput) => Effect.Effect<CreatedApiKeyView, ControlPlaneError>;
+  readonly revokeServiceAccountKey: (id: string, keyId: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly myTokens: Effect.Effect<typeof MyTokensResponse.Type, ControlPlaneError>;
+  readonly createMyToken: (input: CreateKeyInput) => Effect.Effect<CreatedApiKeyView, ControlPlaneError>;
+  readonly revokeMyToken: (keyId: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly myOAuthGrants: Effect.Effect<typeof MyOAuthGrantsResponse.Type, ControlPlaneError>;
+  readonly revokeMyOAuthGrant: (id: string) => Effect.Effect<unknown, ControlPlaneError>;
 }>()("@vibevarium/control-plane-web/ControlPlaneApi") {
   static readonly layer = Layer.effect(this, Effect.map(client, (client) => {
     const call = <A>(effect: Effect.Effect<A, unknown>): Effect.Effect<A, ControlPlaneError> =>
@@ -826,6 +1049,9 @@ export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
       setVisibility: (name, visibility) => call(client.setVisibility({ params: { name }, payload: { visibility } })),
       addAclMember: (name, sub, role) => call(client.addAclMember({ params: { name }, payload: { sub, role } })),
       removeAclMember: (name, sub) => call(client.removeAclMember({ params: { name, sub } })),
+      setMemberAppRoles: (name, sub, roles) => call(client.setMemberAppRoles({ params: { name, sub }, payload: { roles } })),
+      addPublicPath: (name, input) => call(client.addPublicPath({ params: { name }, payload: input })),
+      removePublicPath: (name, id) => call(client.removePublicPath({ params: { name, id } })),
       syncAppAccess: (name) => call(client.syncAppAccess({ params: { name } })),
       searchAppUsers: (name, q) => call(client.searchAppUsers({ params: { name }, query: { q } })),
       myAccounts: call(client.myAccounts()),
@@ -852,6 +1078,20 @@ export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
       secrets: (app) => call(client.secrets({ query: { app } })),
       putSecret: (input) => call(client.putSecret({ payload: input })),
       deleteSecret: (reference, app) => call(client.deleteSecret({ payload: { reference, app } })),
+      appServiceAccounts: (name) => call(client.appServiceAccounts({ params: { name } })),
+      createAppServiceAccount: (name, input) => call(client.createAppServiceAccount({ params: { name }, payload: input })),
+      deleteAppServiceAccount: (name, id) => call(client.deleteAppServiceAccount({ params: { name, id } })),
+      platformServiceAccounts: call(client.platformServiceAccounts()),
+      createPlatformServiceAccount: (input) => call(client.createPlatformServiceAccount({ payload: input })),
+      deletePlatformServiceAccount: (id) => call(client.deletePlatformServiceAccount({ params: { id } })),
+      serviceAccountKeys: (id) => call(client.serviceAccountKeys({ params: { id } })),
+      createServiceAccountKey: (id, input) => call(client.createServiceAccountKey({ params: { id }, payload: input })),
+      revokeServiceAccountKey: (id, keyId) => call(client.revokeServiceAccountKey({ params: { id, keyId } })),
+      myTokens: call(client.myTokens()),
+      createMyToken: (input) => call(client.createMyToken({ payload: input })),
+      revokeMyToken: (keyId) => call(client.revokeMyToken({ params: { keyId } })),
+      myOAuthGrants: call(client.myOAuthGrants()),
+      revokeMyOAuthGrant: (id) => call(client.revokeMyOAuthGrant({ params: { id } })),
     });
   }));
 }

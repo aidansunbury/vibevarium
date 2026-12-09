@@ -8,20 +8,22 @@ export const deployTokenTtlMs = 20 * 60_000;
 interface DeployAccount {
   readonly accountId: string;
   readonly zoneId?: string | undefined;
+  /** When set, apps deploy into a Workers for Platforms dispatch namespace (no per-app zone routes). */
+  readonly dispatchNamespace?: string | undefined;
 }
 
 // Cloudflare permission group IDs, scoped to the deployment account and zone.
-const defaultPolicies = ({ accountId, zoneId }: DeployAccount) => [
+const defaultPolicies = ({ accountId, zoneId, dispatchNamespace }: DeployAccount) => [
   {
     effect: "allow",
     resources: { [`com.cloudflare.api.account.${accountId}`]: "*" },
     permission_groups: [
-      { id: "e086da7e2179491d91ee5f35b3ca210a" }, // Workers Scripts Write
+      { id: "e086da7e2179491d91ee5f35b3ca210a" }, // Workers Scripts Write (includes Dispatch Namespace scripts)
       { id: "09b2857d1c31407795e75e3fed8617a1" }, // D1 Write
       { id: "bf7481a1826f439697cb59a20b22293e" }, // Workers R2 Storage Write
     ],
   },
-  ...(zoneId ? [{
+  ...(zoneId && dispatchNamespace === undefined ? [{
     effect: "allow",
     resources: { [`com.cloudflare.api.account.zone.${zoneId}`]: "*" },
     permission_groups: [

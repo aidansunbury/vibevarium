@@ -47,6 +47,24 @@ const UpdateAccountsInput = Schema.Struct({
   cloudflareEmail: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+const SetMemberRolesInput = Schema.Struct({
+  roles: Schema.Array(Schema.String),
+});
+
+const UpsertManifestInput = Schema.Struct({
+  roles: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  defaultInternalRole: Schema.optional(Schema.NullOr(Schema.String)),
+  platformRoleMap: Schema.optional(Schema.Struct({
+    admin: Schema.optional(Schema.String),
+    member: Schema.optional(Schema.String),
+  })),
+});
+
+const AddPublicPathInput = Schema.Struct({
+  method: Schema.optional(Schema.Literals(["*", "GET", "POST", "PUT", "PATCH", "DELETE"])),
+  pathPattern: Schema.String.check(Schema.isNonEmpty()),
+});
+
 const respond = <A>(effect: Effect.Effect<A, AclError>, successStatus = 200) =>
   effect.pipe(
     Effect.tapDefect((cause) => Effect.logError("acl route defect", cause)),
@@ -111,6 +129,8 @@ export const aclRoutes = (
         }
         const view = yield* acl.getAcl(name);
         const members = yield* acl.listMembers(name);
+        const authzManifest = yield* acl.getAuthzManifest(name);
+        const publicPaths = yield* acl.listPublicPaths(name);
         const admin = Option.isSome(sub) ? yield* acl.isAdmin(name, sub.value) : true;
         const superadmin = Option.isSome(sub) ? yield* acl.isSuperadmin(sub.value) : false;
         let cloudflareLinks: {
@@ -154,6 +174,8 @@ export const aclRoutes = (
           createdByName: current.createdByName,
           createdByEmail: current.createdByEmail,
           members,
+          authzManifest,
+          publicPaths,
           caller: { sub: Option.getOrNull(sub), isAdmin: admin, isSuperadmin: superadmin },
           cloudflareLinks,
         });
@@ -250,7 +272,7 @@ export const aclRoutes = (
         );
       })));
 
-      // Admin-triggered manual re-sync of GitHub repo + Cloudflare Worker access.
+      // Admin-triggered manual re-sync of GitHub repo access.
       yield* router.add("POST", "/apps/:name/acl/sync", gated(Effect.gen(function*() {
         const params = yield* HttpRouter.params;
         const name = params.name;
@@ -269,6 +291,118 @@ export const aclRoutes = (
         }
         yield* enqueueAccessSync(name);
         return yield* HttpServerResponse.json({ app: name, queued: true }, { status: 202 });
+      })));
+
+      // Opt-in app RBAC: assign custom roles to an app member or service account.
+      yield* router.add("PUT", "/apps/:name/acl/members/:sub/roles", gated(Effect.gen(function*() {
+        const params = yield* HttpRouter.params;
+        const name = params.name;
+        const target = params.sub;
+        if (name === undefined || !dnsLabel.test(name)) {
+          return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
+        }
+        if (target === undefined || target === "") {
+          return yield* HttpServerResponse.json({ error: "Missing member sub" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor) && !(yield* acl.isAdmin(name, actor.value.sub))) {
+          return yield* HttpServerResponse.json({ error: `Only admins of ${name} can assign roles` }, { status: 403 });
+        }
+        const request = yield* HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
+        const decoded = yield* Schema.decodeUnknownEffect(SetMemberRolesInput)(body).pipe(Effect.result);
+        if (Result.isFailure(decoded)) {
+          return yield* HttpServerResponse.json(
+            { error: "Expected { roles: string[] }", details: decoded.failure.message },
+            { status: 400 },
+          );
+        }
+        return yield* respond(
+          acl.setMemberAppRoles(name, decodeURIComponent(target), decoded.success.roles).pipe(
+            Effect.map((roles) => ({ app: name, sub: decodeURIComponent(target), roles })),
+          ),
+        );
+      })));
+
+      // Opt-in app RBAC: declare or update an app's roles/permissions manifest.
+      yield* router.add("PUT", "/apps/:name/authz/manifest", gated(Effect.gen(function*() {
+        const params = yield* HttpRouter.params;
+        const name = params.name;
+        if (name === undefined || !dnsLabel.test(name)) {
+          return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor) && !(yield* acl.isAdmin(name, actor.value.sub))) {
+          return yield* HttpServerResponse.json({ error: `Only admins of ${name} can update authz manifest` }, { status: 403 });
+        }
+        const request = yield* HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
+        const decoded = yield* Schema.decodeUnknownEffect(UpsertManifestInput)(body).pipe(Effect.result);
+        if (Result.isFailure(decoded)) {
+          return yield* HttpServerResponse.json(
+            { error: "Invalid authz manifest", details: decoded.failure.message },
+            { status: 400 },
+          );
+        }
+        return yield* respond(acl.upsertAuthzManifest(name, decoded.success));
+      })));
+
+      // Platform-managed public path exceptions (Edge Gateway bypass allowlist).
+      yield* router.add("GET", "/apps/:name/public-paths", gated(Effect.gen(function*() {
+        const params = yield* HttpRouter.params;
+        const name = params.name;
+        if (name === undefined || !dnsLabel.test(name)) {
+          return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor) && !(yield* acl.canAccess(name, actor.value.sub))) {
+          return yield* HttpServerResponse.json({ error: `You do not have access to ${name}` }, { status: 403 });
+        }
+        const publicPaths = yield* acl.listPublicPaths(name);
+        return yield* HttpServerResponse.json({ publicPaths });
+      })));
+
+      yield* router.add("POST", "/apps/:name/public-paths", gated(Effect.gen(function*() {
+        const params = yield* HttpRouter.params;
+        const name = params.name;
+        if (name === undefined || !dnsLabel.test(name)) {
+          return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor) && !(yield* acl.isAdmin(name, actor.value.sub))) {
+          return yield* HttpServerResponse.json({ error: `Only admins of ${name} can manage public paths` }, { status: 403 });
+        }
+        const request = yield* HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
+        const decoded = yield* Schema.decodeUnknownEffect(AddPublicPathInput)(body).pipe(Effect.result);
+        if (Result.isFailure(decoded)) {
+          return yield* HttpServerResponse.json(
+            { error: "Expected { pathPattern, method? }", details: decoded.failure.message },
+            { status: 400 },
+          );
+        }
+        return yield* respond(
+          acl.addPublicPath(name, {
+            method: decoded.success.method ?? "*",
+            pathPattern: decoded.success.pathPattern,
+            createdBy: Option.isSome(actor) ? actor.value.sub : undefined,
+          }),
+          201,
+        );
+      })));
+
+      yield* router.add("DELETE", "/apps/:name/public-paths/:id", gated(Effect.gen(function*() {
+        const params = yield* HttpRouter.params;
+        const name = params.name;
+        const id = params.id;
+        if (name === undefined || !dnsLabel.test(name) || id === undefined || id === "") {
+          return yield* HttpServerResponse.json({ error: "Invalid app name or public path id" }, { status: 400 });
+        }
+        const actor = yield* Effect.serviceOption(CurrentActor);
+        if (Option.isSome(actor) && !(yield* acl.isAdmin(name, actor.value.sub))) {
+          return yield* HttpServerResponse.json({ error: `Only admins of ${name} can manage public paths` }, { status: 403 });
+        }
+        return yield* respond(acl.removePublicPath(name, id).pipe(Effect.as({ removed: id })));
       })));
 
       // Signed-in user's own developer account links (GitHub handle + optional CF email).

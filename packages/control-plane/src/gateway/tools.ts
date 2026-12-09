@@ -8,7 +8,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Acl } from "../acl/index.ts";
+import { Credentials, isApiKeyToken } from "../credentials/index.ts";
 import { Directory, type DirectoryTool } from "../discovery/directory.ts";
+import { OAuthBroker } from "../oauth-broker/index.ts";
 import { Registry } from "../registry/index.ts";
 import { toolFields } from "../tool-descriptor.ts";
 import { AppProxy } from "./proxy.ts";
@@ -57,34 +59,90 @@ const callerHeaders = Effect.map(
 type CallerAccess =
   | { readonly _tag: "unrestricted" }
   | { readonly _tag: "denied" }
-  | { readonly _tag: "actor"; readonly sub: string };
+  | {
+      readonly _tag: "actor";
+      readonly sub: string;
+      readonly principalType: "user" | "service";
+      readonly appScopeMode: "all" | "selected";
+      readonly allowedApps: ReadonlyArray<string>;
+      readonly allowControlTools: boolean;
+    };
 
 /**
- * Resolve the caller's identity for MCP tool visibility / directory queries.
- * Because `/mcp` forwards over HTTP to `/__mcp-internal`, `CurrentActor` is not
- * propagated across the hop — we verify the forwarded Bearer token via `Auth`
- * when auth is enabled (never trusting an unverified header).
+ * Resolve the caller's identity + token-level restrictions for MCP tool
+ * visibility and directory queries. Supports:
+ * 1. Service API keys (`vv_sk_*`) and human PATs (`vv_pat_*`)
+ * 2. Control-plane OAuth 2.1 Broker JWTs (scoped per-app grants + control_* toggle)
+ * 3. Upstream IdP OIDC JWTs (full user access, filtered by app_acl)
  */
 export const resolveCallerAccess = (
   authOption: Option.Option<Context.Service.Shape<typeof Auth>>,
 ): Effect.Effect<CallerAccess> =>
   Effect.gen(function*() {
+    const credentialsOption = yield* Effect.serviceOption(Credentials);
+    const brokerOption = yield* Effect.serviceOption(OAuthBroker);
+    const headers = yield* callerHeaders;
+    const match = headers.authorization?.match(/^Bearer\s+(\S+)$/i);
+
+    if (match) {
+      const token = match[1]!;
+      if (isApiKeyToken(token)) {
+        if (Option.isNone(credentialsOption)) return { _tag: "denied" } as const;
+        const result = yield* credentialsOption.value.introspectRawKey(token);
+        if (!result.active) return { _tag: "denied" } as const;
+        return {
+          _tag: "actor",
+          sub: result.sub,
+          principalType: result.principalType,
+          appScopeMode: result.appScopeMode,
+          allowedApps: result.allowedApps,
+          allowControlTools: result.principalType === "user" && result.allowControlPlane,
+        } as const;
+      }
+
+      if (Option.isSome(brokerOption)) {
+        const brokerVerified = yield* brokerOption.value.verifyAccessToken(token).pipe(Effect.option);
+        if (Option.isSome(brokerVerified)) {
+          return {
+            _tag: "actor",
+            sub: brokerVerified.value.sub,
+            principalType: "user",
+            appScopeMode: brokerVerified.value.appScope.mode,
+            allowedApps: brokerVerified.value.appScope.apps,
+            allowControlTools: brokerVerified.value.allowControlTools,
+          } as const;
+        }
+      }
+    }
+
     const actor = yield* Effect.serviceOption(CurrentActor);
     if (Option.isSome(actor)) {
-      return { _tag: "actor", sub: actor.value.sub } as const;
+      return {
+        _tag: "actor",
+        sub: actor.value.sub,
+        principalType: "user",
+        appScopeMode: "all",
+        allowedApps: [],
+        allowControlTools: true,
+      } as const;
     }
     if (Option.isNone(authOption) || authOption.value.issuer === "auth-disabled") {
       return { _tag: "unrestricted" } as const;
     }
-    const headers = yield* callerHeaders;
-    const match = headers.authorization?.match(/^Bearer\s+(\S+)$/i);
     if (!match) {
       return { _tag: "denied" } as const;
     }
-    const verified = yield* authOption.value.verify(match[1]).pipe(Effect.option);
+    const verified = yield* authOption.value.verify(match[1]!).pipe(Effect.option);
     return Option.match(verified, {
       onNone: () => ({ _tag: "denied" }) as const,
-      onSome: (verifiedActor) => ({ _tag: "actor", sub: verifiedActor.sub }) as const,
+      onSome: (verifiedActor) => ({
+        _tag: "actor",
+        sub: verifiedActor.sub,
+        principalType: "user",
+        appScopeMode: "all",
+        allowedApps: [],
+        allowControlTools: true,
+      }) as const,
     });
   });
 
@@ -93,13 +151,22 @@ export const canCallerAccessApp = (
   access: CallerAccess,
   appName: string,
 ): Effect.Effect<boolean> => {
-  if (Option.isNone(aclOption) || access._tag === "unrestricted") {
+  if (access._tag === "unrestricted") {
     return Effect.succeed(true);
   }
   if (access._tag === "denied") {
     return Effect.succeed(false);
   }
-  return aclOption.value.canAccess(appName, access.sub);
+  return Effect.gen(function*() {
+    const policyApp = Option.isSome(aclOption) ? (yield* aclOption.value.policyApp(appName)) ?? appName : appName;
+    if (access.appScopeMode === "selected") {
+      if (!access.allowedApps.includes(appName) && !access.allowedApps.includes(policyApp)) {
+        return false;
+      }
+    }
+    if (Option.isNone(aclOption)) return true;
+    return yield* aclOption.value.canAccess(appName, access.sub);
+  });
 };
 
 export const syncGatewayTools = Effect.gen(function*() {
@@ -187,14 +254,21 @@ export const directoryVisibility = McpServer.visibility(
     const authOption = yield* Effect.serviceOption(Auth);
     const aclOption = yield* Effect.serviceOption(Acl);
     return ({ target }: McpServer.MiddlewareOptions) =>
-      directoryToolNames.has(target) || target.startsWith(CONTROL_TOOL_PREFIX)
+      directoryToolNames.has(target)
         ? Effect.succeed(true)
-        : Effect.gen(function*() {
-            const found = yield* directory.find(target);
-            if (Option.isNone(found)) return false;
-            const access = yield* resolveCallerAccess(authOption);
-            return yield* canCallerAccessApp(aclOption, access, found.value.appName);
-          });
+        : target.startsWith(CONTROL_TOOL_PREFIX)
+          ? Effect.gen(function*() {
+              const access = yield* resolveCallerAccess(authOption);
+              if (access._tag === "unrestricted") return true;
+              if (access._tag === "denied") return false;
+              return access.allowControlTools;
+            })
+          : Effect.gen(function*() {
+              const found = yield* directory.find(target);
+              if (Option.isNone(found)) return false;
+              const access = yield* resolveCallerAccess(authOption);
+              return yield* canCallerAccessApp(aclOption, access, found.value.appName);
+            });
   }),
   { global: true },
 );

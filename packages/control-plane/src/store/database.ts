@@ -343,6 +343,107 @@ const BOOT_DDL = `
   );
   CREATE INDEX IF NOT EXISTS event_subscriptions_source_idx ON event_subscriptions(source, status);
   CREATE INDEX IF NOT EXISTS event_subscriptions_app_idx ON event_subscriptions(app);
+
+  -- Edge Gateway public path exceptions (platform-managed only).
+  CREATE TABLE IF NOT EXISTS app_public_paths (
+    id text PRIMARY KEY,
+    app text NOT NULL REFERENCES registry_apps(name) ON DELETE CASCADE,
+    method text NOT NULL DEFAULT '*',
+    path_pattern text NOT NULL,
+    created_by text,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS app_public_paths_app_idx ON app_public_paths(app);
+
+  -- Opt-in app RBAC manifests (discovered from GET /_vibevarium/authz).
+  CREATE TABLE IF NOT EXISTS app_authz_manifests (
+    app text PRIMARY KEY REFERENCES registry_apps(name) ON DELETE CASCADE,
+    roles jsonb NOT NULL DEFAULT '{}',
+    default_internal_role text,
+    platform_role_map jsonb NOT NULL DEFAULT '{}',
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+
+  -- Custom app RBAC role assignments for humans and service accounts.
+  CREATE TABLE IF NOT EXISTS app_role_assignments (
+    app text NOT NULL REFERENCES registry_apps(name) ON DELETE CASCADE,
+    principal_sub text NOT NULL,
+    role text NOT NULL,
+    source text NOT NULL DEFAULT 'local',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (app, principal_sub, role)
+  );
+
+  -- Unified service accounts (deny-by-default across all apps).
+  CREATE TABLE IF NOT EXISTS service_accounts (
+    id text PRIMARY KEY,
+    slug text NOT NULL UNIQUE,
+    name text NOT NULL,
+    owner_app text REFERENCES registry_apps(name) ON DELETE CASCADE,
+    created_by text,
+    disabled_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS service_accounts_owner_app_idx ON service_accounts(owner_app);
+
+  -- Unified API keys (vv_sk_* for service accounts, vv_pat_* for human PATs).
+  CREATE TABLE IF NOT EXISTS api_keys (
+    id text PRIMARY KEY,
+    principal_type text NOT NULL,
+    principal_sub text NOT NULL,
+    name text NOT NULL,
+    prefix text NOT NULL,
+    key_hash text NOT NULL UNIQUE,
+    app_scope_mode text NOT NULL DEFAULT 'all',
+    allowed_apps jsonb NOT NULL DEFAULT '[]',
+    permission_caps jsonb,
+    app_permission_caps jsonb,
+    allow_control_plane boolean NOT NULL DEFAULT false,
+    expires_at timestamptz,
+    revoked_at timestamptz,
+    last_used_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS app_permission_caps jsonb;
+  ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS allow_control_plane boolean NOT NULL DEFAULT false;
+  CREATE INDEX IF NOT EXISTS api_keys_principal_idx ON api_keys(principal_type, principal_sub);
+
+  -- Control-plane MCP OAuth 2.1 Broker (DCR clients, scoped grants, PKCE codes).
+  CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id text PRIMARY KEY,
+    client_name text NOT NULL,
+    redirect_uris jsonb NOT NULL DEFAULT '[]',
+    token_endpoint_auth_method text NOT NULL DEFAULT 'none',
+    client_secret_hash text,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+
+  CREATE TABLE IF NOT EXISTS oauth_grants (
+    id text PRIMARY KEY,
+    user_sub text NOT NULL,
+    user_name text,
+    client_id text NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+    app_scope_mode text NOT NULL DEFAULT 'all',
+    allowed_apps jsonb NOT NULL DEFAULT '[]',
+    allow_control_tools boolean NOT NULL DEFAULT false,
+    permission_caps jsonb,
+    refresh_token_hash text UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    revoked_at timestamptz
+  );
+  CREATE INDEX IF NOT EXISTS oauth_grants_user_idx ON oauth_grants(user_sub);
+
+  CREATE TABLE IF NOT EXISTS oauth_auth_codes (
+    code_hash text PRIMARY KEY,
+    grant_id text NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+    client_id text NOT NULL,
+    redirect_uri text NOT NULL,
+    code_challenge text NOT NULL,
+    resource text NOT NULL,
+    expires_at timestamptz NOT NULL,
+    consumed_at timestamptz
+  );
 `;
 
 export class Database extends Context.Service<Database, {
@@ -369,7 +470,9 @@ export class Database extends Context.Service<Database, {
   static readonly pgliteLayer = (dataDir?: string) =>
     Layer.effect(Database)(Effect.gen(function*() {
       const client = yield* Effect.acquireRelease(
-        Effect.promise(() => dataDir === undefined ? PGlite.create() : PGlite.create(dataDir)),
+        Effect.promise(() =>
+          dataDir === undefined || dataDir === ":memory:" ? PGlite.create() : PGlite.create(dataDir)
+        ),
         (openClient) => Effect.promise(() => openClient.close()).pipe(Effect.ignore),
       );
       yield* Effect.promise(() => client.exec(BOOT_DDL));

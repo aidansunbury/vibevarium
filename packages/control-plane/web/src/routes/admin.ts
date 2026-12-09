@@ -7,6 +7,7 @@ import { errorMessage, type PlatformUser } from "../api";
 import { GrantSuperadmin, PlatformUsers, UpdateUserAccounts } from "../data/platform";
 import { Session } from "../routes";
 import { isUnauthenticatedFailure, queryError } from "../components/connections/connection-logo";
+import { PlatformServiceAccountsCard } from "../components/platform-service-accounts-card";
 import { Badge } from "@vibevarium/ui/components/badge";
 import { Button } from "@vibevarium/ui/components/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@vibevarium/ui/components/card";
@@ -425,6 +426,7 @@ export const AdminPage = Html.component({
           ),
         ),
       ),
+      PlatformServiceAccountsCard(h, { props: { enabled: h.props.session.isSuperadmin } }),
     );
   },
 });

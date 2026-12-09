@@ -1,10 +1,10 @@
 /**
- * Resolves the auth mode and cookie-backed actor before the app mounts. A 401
- * starts a full-page login navigation and never resolves, so no logged-out UI
- * is rendered. The Worker owns tokens and the session cookie.
+ * Loads the edge-verified actor from `/whoami` before the app mounts.
+ * Unauthenticated or unauthorized browsers are blocked at the Edge Dispatch
+ * Worker before this SPA is ever served.
  */
 import { Effect } from "effect";
-import { api, isUnauthenticated, redirectToLogin } from "./client";
+import { api } from "./client";
 
 export interface Session {
   readonly authEnabled: boolean;
@@ -12,22 +12,14 @@ export interface Session {
 }
 
 export const loadSession = async (): Promise<Session> => {
-  let enabled = false;
   try {
-    enabled = (await api.auth.status()).enabled;
+    const res = await api.whoami();
+    return {
+      authEnabled: res.auth === "edge",
+      actor: res.actor === null ? null : { sub: res.actor.sub, ...(res.actor.name ? { name: res.actor.name } : {}) },
+    };
   } catch {
-    enabled = false;
-  }
-  if (!enabled) return { authEnabled: false, actor: null };
-  try {
-    const me = await api.auth.me();
-    return { authEnabled: true, actor: me.actor };
-  } catch (error) {
-    if (isUnauthenticated(error)) {
-      redirectToLogin();
-      await new Promise<never>(() => {});
-    }
-    throw error;
+    return { authEnabled: false, actor: null };
   }
 };
 

@@ -4,6 +4,7 @@ import * as Query from "effect/ui/Query";
 import * as Access from "./access";
 import * as Apps from "./apps";
 import * as Connections from "./connections";
+import * as Credentials from "./credentials";
 import * as Events from "./events";
 import * as Integrations from "./integrations";
 import * as Platform from "./platform";
@@ -33,6 +34,11 @@ export const QueriesLive = Layer.mergeAll(
   Events.EventSubscriptions.layer,
   Events.EventDeliveries.layer,
   Secrets.Secrets.layer,
+  Credentials.AppServiceAccounts.layer,
+  Credentials.PlatformServiceAccounts.layer,
+  Credentials.ServiceAccountKeys.layer,
+  Credentials.MyTokens.layer,
+  Credentials.MyOAuthGrants.layer,
 );
 
 export const CommandsLive = Layer.mergeAll(
@@ -41,6 +47,9 @@ export const CommandsLive = Layer.mergeAll(
   Access.SetVisibility.layer,
   Access.AddAclMember.layer,
   Access.RemoveAclMember.layer,
+  Access.SetMemberAppRoles.layer,
+  Access.AddPublicPath.layer,
+  Access.RemovePublicPath.layer,
   Access.SyncAppAccess.layer,
   Access.UpdateMyAccounts.layer,
   Platform.UpdateUserAccounts.layer,
@@ -58,6 +67,15 @@ export const CommandsLive = Layer.mergeAll(
   Events.UnsubscribeEvent.layer,
   Secrets.PutSecret.layer,
   Secrets.DeleteSecret.layer,
+  Credentials.CreateAppServiceAccount.layer,
+  Credentials.DeleteAppServiceAccount.layer,
+  Credentials.CreatePlatformServiceAccount.layer,
+  Credentials.DeletePlatformServiceAccount.layer,
+  Credentials.CreateServiceAccountKey.layer,
+  Credentials.RevokeServiceAccountKey.layer,
+  Credentials.CreateMyToken.layer,
+  Credentials.RevokeMyToken.layer,
+  Credentials.RevokeMyOAuthGrant.layer,
 );
 
 /** API/auth are injected below every fetcher and command implementation. */

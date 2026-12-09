@@ -20,6 +20,7 @@
  * - the `TERRARIUM_SUPERADMINS` env var (comma-separated subs), and
  * - the `platform_roles` table (runtime grants).
  */
+import { randomBytes } from "node:crypto";
 import { and, eq, ilike, inArray, or } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -30,15 +31,24 @@ import { Database } from "../store/database.ts";
 import {
   appAcl,
   appAclMembers,
+  appAuthzManifests,
+  appPublicPaths,
+  appRoleAssignments,
   apps,
   connections,
   platformRoles,
   platformUsers,
+  serviceAccounts,
   sessions,
   type AclRole,
   type AclSource,
+  type AppAuthzManifestData,
   type AppVisibility,
+  type PublicPathMethod,
 } from "../store/schema.ts";
+
+export const SERVICE_SUB_PREFIX = "svc:";
+export const isServiceSub = (sub: string): boolean => sub.startsWith(SERVICE_SUB_PREFIX);
 
 export class AclError extends Error {
   readonly status: number;
@@ -61,13 +71,49 @@ export interface AclView {
 export interface MemberView {
   readonly app: string;
   readonly userSub: string;
+  readonly principalType: "user" | "service";
   readonly userName: string | null;
   readonly userEmail: string | null;
   readonly githubUsername: string | null;
   readonly cloudflareEmail: string | null;
   readonly role: AclRole;
+  readonly appRoles: ReadonlyArray<string>;
   readonly source: AclSource;
   readonly createdAt: string;
+}
+
+export interface PublicPathView {
+  readonly id: string;
+  readonly app: string;
+  readonly method: PublicPathMethod;
+  readonly pathPattern: string;
+  readonly createdBy: string | null;
+  readonly createdAt: string;
+}
+
+export interface RuntimeMemberPolicy {
+  readonly appRole: AclRole;
+  readonly roles: ReadonlyArray<string>;
+}
+
+/** Runtime policy snapshot served to the Edge Dispatch Worker for edge enforcement. */
+export interface RuntimeAclPolicy {
+  readonly app: string;
+  readonly policyApp: string;
+  readonly visibility: AppVisibility;
+  /** Platform superadmin subs (bypass restricted visibility, get admin appRole). */
+  readonly superadmins: ReadonlyArray<string>;
+  /** Human members of `policyApp` with their platform appRole + custom RBAC roles. */
+  readonly members: Readonly<Record<string, RuntimeMemberPolicy>>;
+  /** Explicitly authorized service accounts (`svc:<slug>`) for `policyApp` (deny-by-default). */
+  readonly servicePrincipals: Readonly<Record<string, RuntimeMemberPolicy>>;
+  /** Platform system subs (e.g. discovery M2M) allowed on restricted apps. */
+  readonly systemSubs: ReadonlyArray<string>;
+  /** Platform-managed unauthenticated route exceptions for `policyApp`. */
+  readonly publicPaths: ReadonlyArray<{ readonly method: PublicPathMethod; readonly pathPattern: string }>;
+  /** Optional app-declared RBAC manifest (roles -> permissions, defaultInternalRole, platformRoleMap). */
+  readonly authzManifest: AppAuthzManifestData | null;
+  readonly updatedAt: string;
 }
 
 export interface PlatformUserView {
@@ -119,6 +165,20 @@ export class Acl extends Context.Service<Acl, {
   readonly listPolicySummaries: () => Effect.Effect<ReadonlyMap<string, AppPolicySummary>>;
   /** Effective visibility and the requested app's own creator attribution. */
   readonly getAcl: (app: string) => Effect.Effect<Option.Option<AclView>>;
+  /** Full runtime policy snapshot for the Edge Dispatch Worker (follows preview lineage). */
+  readonly getRuntimePolicy: (app: string) => Effect.Effect<Option.Option<RuntimeAclPolicy>>;
+  /** Opt-in app RBAC manifest (roles -> permissions). */
+  readonly getAuthzManifest: (app: string) => Effect.Effect<AppAuthzManifestData | null>;
+  readonly upsertAuthzManifest: (app: string, manifest: AppAuthzManifestData) => Effect.Effect<AppAuthzManifestData, AclError>;
+  /** Replace the local custom RBAC roles assigned to a member/service account on an app. */
+  readonly setMemberAppRoles: (app: string, sub: string, roles: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>, AclError>;
+  /** Platform-managed unauthenticated public path exceptions. */
+  readonly listPublicPaths: (app: string) => Effect.Effect<ReadonlyArray<PublicPathView>>;
+  readonly addPublicPath: (
+    app: string,
+    input: { readonly method: PublicPathMethod; readonly pathPattern: string; readonly createdBy?: string | undefined },
+  ) => Effect.Effect<PublicPathView, AclError>;
+  readonly removePublicPath: (app: string, id: string) => Effect.Effect<void, AclError>;
   /** Create the ACL row if missing, then set visibility. */
   readonly setVisibility: (app: string, visibility: AppVisibility) => Effect.Effect<AclView, AclError>;
   readonly listMembers: (app: string) => Effect.Effect<ReadonlyArray<MemberView>>;
@@ -143,10 +203,14 @@ export class Acl extends Context.Service<Acl, {
     input: UpdateUserAccountsInput,
   ) => Effect.Effect<UpdateUserAccountsResult, AclError>;
 }>()("@vibevarium/control-plane/acl/Acl") {
-  static readonly layer = (options: { readonly superadmins?: ReadonlyArray<string> | undefined } = {}) =>
+  static readonly layer = (options: {
+    readonly superadmins?: ReadonlyArray<string> | undefined;
+    readonly systemSubs?: ReadonlyArray<string> | undefined;
+  } = {}) =>
     Layer.effect(Acl)(Effect.gen(function*() {
       const { db } = yield* Database;
       const envSuperadmins = new Set(options.superadmins ?? []);
+      const systemSubs = Array.from(new Set((options.systemSubs ?? []).filter((sub) => sub.length > 0))).sort();
 
       const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -160,7 +224,11 @@ export class Acl extends Context.Service<Acl, {
         }>();
         if (uniqueSubs.length === 0) return profiles;
 
-        const [userRows, sessionRows, ghConnectionRows] = yield* Effect.promise(() =>
+        const serviceSlugs = uniqueSubs
+          .filter(isServiceSub)
+          .map((sub) => sub.slice(SERVICE_SUB_PREFIX.length));
+
+        const [userRows, sessionRows, ghConnectionRows, svcRows] = yield* Effect.promise(() =>
           Promise.all([
             db.select({
               sub: platformUsers.sub,
@@ -183,8 +251,23 @@ export class Acl extends Context.Service<Acl, {
                 eq(connections.status, "active"),
               ),
             ),
+            serviceSlugs.length === 0
+              ? Promise.resolve([])
+              : db.select({
+                  slug: serviceAccounts.slug,
+                  name: serviceAccounts.name,
+                }).from(serviceAccounts).where(inArray(serviceAccounts.slug, serviceSlugs)),
           ])
         );
+
+        for (const row of svcRows) {
+          profiles.set(`${SERVICE_SUB_PREFIX}${row.slug}`, {
+            name: row.name,
+            email: null,
+            githubUsername: null,
+            cloudflareEmail: null,
+          });
+        }
 
         for (const row of userRows) {
           profiles.set(row.sub, {
@@ -299,6 +382,184 @@ export class Acl extends Context.Service<Acl, {
         });
       });
 
+      const getAuthzManifest = Effect.fnUntraced(function*(app: string) {
+        const policy = yield* policyApp(app);
+        if (policy === undefined) return null;
+        const [row] = yield* Effect.promise(() =>
+          db.select().from(appAuthzManifests).where(eq(appAuthzManifests.app, policy)).limit(1)
+        );
+        if (row === undefined) return null;
+        return {
+          roles: row.roles,
+          defaultInternalRole: row.defaultInternalRole,
+          platformRoleMap: row.platformRoleMap,
+        } satisfies AppAuthzManifestData;
+      });
+
+      const upsertAuthzManifest = Effect.fnUntraced(function*(app: string, manifest: AppAuthzManifestData) {
+        const policy = yield* policyApp(app);
+        if (policy === undefined) {
+          return yield* Effect.fail(new AclError(404, `No app found for ${app}`));
+        }
+        const updatedAt = yield* nowIso;
+        yield* Effect.promise(() =>
+          db.insert(appAuthzManifests)
+            .values({
+              app: policy,
+              roles: manifest.roles,
+              defaultInternalRole: manifest.defaultInternalRole ?? null,
+              platformRoleMap: manifest.platformRoleMap ?? {},
+              updatedAt,
+            })
+            .onConflictDoUpdate({
+              target: appAuthzManifests.app,
+              set: {
+                roles: manifest.roles,
+                defaultInternalRole: manifest.defaultInternalRole ?? null,
+                platformRoleMap: manifest.platformRoleMap ?? {},
+                updatedAt,
+              },
+            })
+        );
+        return {
+          roles: manifest.roles,
+          defaultInternalRole: manifest.defaultInternalRole ?? null,
+          platformRoleMap: manifest.platformRoleMap ?? {},
+        } satisfies AppAuthzManifestData;
+      });
+
+      const listPublicPaths = Effect.fnUntraced(function*(app: string) {
+        const policy = yield* policyApp(app);
+        if (policy === undefined) return [];
+        const rows = yield* Effect.promise(() =>
+          db.select().from(appPublicPaths).where(eq(appPublicPaths.app, policy))
+        );
+        return rows.map((row) => ({
+          id: row.id,
+          app: row.app,
+          method: row.method,
+          pathPattern: row.pathPattern,
+          createdBy: row.createdBy,
+          createdAt: row.createdAt,
+        } satisfies PublicPathView));
+      });
+
+      const addPublicPath = Effect.fnUntraced(function*(
+        app: string,
+        input: { readonly method: PublicPathMethod; readonly pathPattern: string; readonly createdBy?: string | undefined },
+      ) {
+        yield* requireOwnPolicy(app);
+        const trimmed = input.pathPattern.trim();
+        if (!trimmed.startsWith("/") || trimmed.includes("..") || trimmed.includes("?")) {
+          return yield* Effect.fail(
+            new AclError(400, "Public path pattern must start with '/' and not contain '..' or query strings"),
+          );
+        }
+        const id = `pp_${randomBytes(9).toString("base64url")}`;
+        const [row] = yield* Effect.promise(() =>
+          db.insert(appPublicPaths)
+            .values({
+              id,
+              app,
+              method: input.method,
+              pathPattern: trimmed,
+              createdBy: input.createdBy ?? null,
+            })
+            .returning()
+        );
+        if (row === undefined) {
+          return yield* Effect.fail(new AclError(500, `Failed to add public path for ${app}`));
+        }
+        return {
+          id: row.id,
+          app: row.app,
+          method: row.method,
+          pathPattern: row.pathPattern,
+          createdBy: row.createdBy,
+          createdAt: row.createdAt,
+        } satisfies PublicPathView;
+      });
+
+      const removePublicPath = Effect.fnUntraced(function*(app: string, id: string) {
+        yield* requireOwnPolicy(app);
+        const [deleted] = yield* Effect.promise(() =>
+          db.delete(appPublicPaths)
+            .where(and(eq(appPublicPaths.app, app), eq(appPublicPaths.id, id)))
+            .returning()
+        );
+        if (deleted === undefined) {
+          return yield* Effect.fail(new AclError(404, `Public path ${id} not found on ${app}`));
+        }
+      });
+
+      const getRuntimePolicy = Effect.fnUntraced(function*(app: string) {
+        const policy = yield* policyApp(app);
+        if (policy === undefined) return Option.none<RuntimeAclPolicy>();
+        const [row, memberRows, superadminRows, roleRows, publicPathRows, manifestRows, disabledSvcRows] =
+          yield* Effect.promise(() =>
+            Promise.all([
+              db.select().from(appAcl).where(eq(appAcl.app, policy)).limit(1).then((rows) => rows[0]),
+              db.select().from(appAclMembers).where(eq(appAclMembers.app, policy)),
+              db.select({ userSub: platformRoles.userSub }).from(platformRoles).where(eq(platformRoles.role, "superadmin")),
+              db.select().from(appRoleAssignments).where(eq(appRoleAssignments.app, policy)),
+              db.select().from(appPublicPaths).where(eq(appPublicPaths.app, policy)),
+              db.select().from(appAuthzManifests).where(eq(appAuthzManifests.app, policy)).limit(1),
+              db.select({ slug: serviceAccounts.slug, disabledAt: serviceAccounts.disabledAt }).from(serviceAccounts),
+            ])
+          );
+
+        const disabledServices = new Set(
+          disabledSvcRows
+            .filter((s) => s.disabledAt !== null)
+            .map((s) => `${SERVICE_SUB_PREFIX}${s.slug}`),
+        );
+
+        const rolesBySub = new Map<string, Array<string>>();
+        for (const r of roleRows) {
+          const list = rolesBySub.get(r.principalSub) ?? [];
+          list.push(r.role);
+          rolesBySub.set(r.principalSub, list);
+        }
+
+        const superadminSet = new Set<string>(envSuperadmins);
+        for (const s of superadminRows) superadminSet.add(s.userSub);
+
+        const members: Record<string, RuntimeMemberPolicy> = {};
+        const servicePrincipals: Record<string, RuntimeMemberPolicy> = {};
+        for (const member of memberRows) {
+          const customRoles = Array.from(new Set(rolesBySub.get(member.userSub) ?? [])).sort();
+          if (isServiceSub(member.userSub)) {
+            if (disabledServices.has(member.userSub)) continue;
+            servicePrincipals[member.userSub] = { appRole: member.role, roles: customRoles };
+          } else {
+            members[member.userSub] = { appRole: member.role, roles: customRoles };
+          }
+        }
+
+        const manifestRow = manifestRows[0];
+        const authzManifest: AppAuthzManifestData | null = manifestRow === undefined
+          ? null
+          : {
+              roles: manifestRow.roles,
+              defaultInternalRole: manifestRow.defaultInternalRole,
+              platformRoleMap: manifestRow.platformRoleMap,
+            };
+
+        const updatedAt = row?.updatedAt ?? manifestRow?.updatedAt ?? (yield* nowIso);
+        return Option.some<RuntimeAclPolicy>({
+          app,
+          policyApp: policy,
+          visibility: row?.visibility ?? "internal",
+          superadmins: Array.from(superadminSet).sort(),
+          members,
+          servicePrincipals,
+          systemSubs,
+          publicPaths: publicPathRows.map((p) => ({ method: p.method, pathPattern: p.pathPattern })),
+          authzManifest,
+          updatedAt,
+        });
+      });
+
       const requireOwnPolicy = Effect.fnUntraced(function*(app: string) {
         const policy = yield* policyApp(app);
         if (policy === undefined) {
@@ -344,23 +605,34 @@ export class Acl extends Context.Service<Acl, {
       const listMembers = Effect.fnUntraced(function*(app: string) {
         const policy = yield* policyApp(app);
         if (policy === undefined) return [];
-        const rows = yield* Effect.promise(() =>
-          db.select().from(appAclMembers).where(eq(appAclMembers.app, policy))
+        const [rows, roleRows] = yield* Effect.promise(() =>
+          Promise.all([
+            db.select().from(appAclMembers).where(eq(appAclMembers.app, policy)),
+            db.select().from(appRoleAssignments).where(eq(appRoleAssignments.app, policy)),
+          ])
         );
+        const rolesBySub = new Map<string, Array<string>>();
+        for (const r of roleRows) {
+          const list = rolesBySub.get(r.principalSub) ?? [];
+          list.push(r.role);
+          rolesBySub.set(r.principalSub, list);
+        }
         const profiles = yield* resolveUserProfiles(rows.map((row) => row.userSub));
         return rows.map((row) => {
           const profile = profiles.get(row.userSub);
           return {
             app: row.app,
             userSub: row.userSub,
+            principalType: isServiceSub(row.userSub) ? "service" : "user",
             userName: profile?.name ?? null,
             userEmail: profile?.email ?? null,
             githubUsername: profile?.githubUsername ?? null,
             cloudflareEmail: profile?.cloudflareEmail ?? null,
             role: row.role,
+            appRoles: Array.from(new Set(rolesBySub.get(row.userSub) ?? [])).sort(),
             source: row.source,
             createdAt: row.createdAt,
-          };
+          } satisfies MemberView;
         });
       });
 
@@ -378,19 +650,55 @@ export class Acl extends Context.Service<Acl, {
         if (row === undefined) {
           return yield* Effect.fail(new AclError(500, `Failed to add member ${sub} to ${app}`));
         }
-        const profiles = yield* resolveUserProfiles([row.userSub]);
+        const [profiles, roleRows] = yield* Effect.all([
+          resolveUserProfiles([row.userSub]),
+          Effect.promise(() =>
+            db.select().from(appRoleAssignments)
+              .where(and(eq(appRoleAssignments.app, app), eq(appRoleAssignments.principalSub, sub)))
+          ),
+        ]);
         const profile = profiles.get(row.userSub);
         return {
           app: row.app,
           userSub: row.userSub,
+          principalType: isServiceSub(row.userSub) ? "service" : "user",
           userName: profile?.name ?? null,
           userEmail: profile?.email ?? null,
           githubUsername: profile?.githubUsername ?? null,
           cloudflareEmail: profile?.cloudflareEmail ?? null,
           role: row.role,
+          appRoles: roleRows.map((r) => r.role).sort(),
           source: row.source,
           createdAt: row.createdAt,
-        };
+        } satisfies MemberView;
+      });
+
+      const setMemberAppRoles = Effect.fnUntraced(function*(app: string, sub: string, roles: ReadonlyArray<string>) {
+        yield* requireOwnPolicy(app);
+        const [member] = yield* Effect.promise(() =>
+          db.select().from(appAclMembers)
+            .where(and(eq(appAclMembers.app, app), eq(appAclMembers.userSub, sub)))
+            .limit(1)
+        );
+        if (member === undefined) {
+          return yield* Effect.fail(new AclError(404, `${sub} is not a member of ${app}`));
+        }
+        const normalized = Array.from(new Set(roles.map((r) => r.trim()).filter((r) => r.length > 0))).sort();
+        yield* Effect.promise(async () => {
+          await db.delete(appRoleAssignments).where(
+            and(
+              eq(appRoleAssignments.app, app),
+              eq(appRoleAssignments.principalSub, sub),
+              eq(appRoleAssignments.source, "local"),
+            ),
+          );
+          if (normalized.length > 0) {
+            await db.insert(appRoleAssignments)
+              .values(normalized.map((role) => ({ app, principalSub: sub, role, source: "local" as const })))
+              .onConflictDoNothing();
+          }
+        });
+        return normalized;
       });
 
       const removeMember = Effect.fnUntraced(function*(app: string, sub: string) {
@@ -411,15 +719,33 @@ export class Acl extends Context.Service<Acl, {
           ));
         }
         yield* Effect.promise(() =>
-          db.delete(appAclMembers)
-            .where(and(eq(appAclMembers.app, app), eq(appAclMembers.userSub, sub)))
+          Promise.all([
+            db.delete(appAclMembers)
+              .where(and(eq(appAclMembers.app, app), eq(appAclMembers.userSub, sub))),
+            db.delete(appRoleAssignments)
+              .where(and(eq(appRoleAssignments.app, app), eq(appRoleAssignments.principalSub, sub))),
+          ])
         );
       });
 
       const canAccess = Effect.fnUntraced(function*(app: string, userSub: string) {
-        if (yield* isSuperadmin(userSub)) return true;
         const policy = yield* policyApp(app);
         if (policy === undefined) return false;
+        // Service accounts are strictly deny-by-default across ALL apps (even internal ones).
+        if (isServiceSub(userSub)) {
+          const slug = userSub.slice(SERVICE_SUB_PREFIX.length);
+          const [svcRows, memberRows] = yield* Effect.promise(() =>
+            Promise.all([
+              db.select({ disabledAt: serviceAccounts.disabledAt }).from(serviceAccounts)
+                .where(eq(serviceAccounts.slug, slug)).limit(1),
+              db.select().from(appAclMembers)
+                .where(and(eq(appAclMembers.app, policy), eq(appAclMembers.userSub, userSub)))
+                .limit(1),
+            ])
+          );
+          return svcRows[0] !== undefined && svcRows[0].disabledAt === null && memberRows[0] !== undefined;
+        }
+        if (yield* isSuperadmin(userSub)) return true;
         const row = yield* aclRow(policy);
         if (row?.visibility !== "restricted") return true;
         const rows = yield* Effect.promise(() =>
@@ -714,6 +1040,13 @@ export class Acl extends Context.Service<Acl, {
         policyApp,
         listPolicySummaries,
         getAcl,
+        getRuntimePolicy,
+        getAuthzManifest,
+        upsertAuthzManifest,
+        setMemberAppRoles,
+        listPublicPaths,
+        addPublicPath,
+        removePublicPath,
         setVisibility,
         listMembers,
         addMember,

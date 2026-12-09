@@ -27,6 +27,7 @@ import { r2BucketName } from "./template.ts";
 export interface CloudflareTeardownOptions {
   readonly accountId: string;
   readonly domain: string;
+  readonly dispatchNamespace?: string | undefined;
   readonly alchemyHome?: string | undefined;
   /** Override API token (defaults to CLOUDFLARE_API_TOKEN or Alchemy OAuth profile). */
   readonly token?: string | undefined;
@@ -187,10 +188,13 @@ export const teardownCloudflareResources = async (
     if (!deleted.notFound) customDomainsDeleted += 1;
   }
 
-  // 2. Delete the Worker script (force=true detaches bindings cleanly).
+  // 2. Delete the Worker script (dispatch namespace when WfP is enabled, plus legacy fallback).
+  const workerPath = options.dispatchNamespace !== undefined
+    ? `/accounts/${encodeURIComponent(accountId)}/workers/dispatch/namespaces/${encodeURIComponent(options.dispatchNamespace)}/scripts/${encodeURIComponent(name)}?force=true`
+    : `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(name)}?force=true`;
   const workerResponse = await cfRequest<unknown>(
     "DELETE",
-    `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(name)}?force=true`,
+    workerPath,
     { allow404: true },
   );
   const workerDeleted = !workerResponse.notFound;

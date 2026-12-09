@@ -19,6 +19,8 @@ export interface CloudflareDeployerOptions {
   readonly workersSubdomain: string;
   /** Base domain app hostnames hang off of, e.g. `vibevarium.com`. */
   readonly domain: string;
+  /** Workers for Platforms Dispatch Namespace for user Workers (e.g. `vibevarium-apps`). */
+  readonly dispatchNamespace?: string | undefined;
   readonly packageManager?: "pnpm" | "symlink" | undefined;
   readonly telemetry?: {
     readonly baseUrl: string;
@@ -78,6 +80,12 @@ export class CloudflareDeployer {
       WORKER_NAME: name,
       D1_DATABASE_NAME: `${name}-data`,
       APP_HOSTNAME: `${name}.${this.#options.domain}`,
+      ...(this.#options.dispatchNamespace === undefined
+        ? {}
+        : {
+            CLOUDFLARE_DISPATCH_NAMESPACE: this.#options.dispatchNamespace,
+            TERRARIUM_EDGE_MODE: "on",
+          }),
       R2_BUCKET_NAME: features.includes("r2") ? r2BucketName(name) : undefined,
       // Option B′: the app's own audience + the platform audience it also accepts.
       TERRARIUM_AUDIENCE: `${name}.${this.#options.domain}`,
@@ -166,6 +174,7 @@ export class CloudflareDeployer {
       {
         accountId: this.#options.accountId,
         domain: this.#options.domain,
+        dispatchNamespace: this.#options.dispatchNamespace,
         alchemyHome: this.#options.alchemyHome,
       },
       {

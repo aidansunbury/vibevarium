@@ -42,6 +42,7 @@ export interface DeployRoutesOptions {
     readonly accountId: string;
     readonly domain: string;
     readonly zoneId?: string | undefined;
+    readonly dispatchNamespace?: string | undefined;
   } | undefined;
   readonly casdoor?: (CasdoorAdminOptions & {
     readonly platformAudience: string;
@@ -320,6 +321,12 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
               ...((deployState?.r2Enabled ?? parentState.r2Enabled) ? { R2_BUCKET_NAME: r2BucketName(targetName) } : {}),
               CLOUDFLARE_ACCOUNT_ID: cloudflare.accountId,
               ...(cloudflare.zoneId ? { CLOUDFLARE_ZONE_ID: cloudflare.zoneId } : {}),
+              ...(cloudflare.dispatchNamespace
+                ? {
+                    CLOUDFLARE_DISPATCH_NAMESPACE: cloudflare.dispatchNamespace,
+                    TERRARIUM_EDGE_MODE: "on",
+                  }
+                : {}),
               STACK_NAME: `vibevarium-${targetName}`,
               WORKER_NAME: targetName,
               D1_DATABASE_NAME: `${targetName}-data`,

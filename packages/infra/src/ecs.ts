@@ -249,6 +249,7 @@ export const EcsInfra = (options: EcsInfraOptions) =>
         CLOUDFLARE_ACCOUNT_ID: "7bbaa8f97d6ababf1a5e29eb79491ce3",
         CLOUDFLARE_WORKERS_SUBDOMAIN: "modal-opencode-test",
         CLOUDFLARE_ZONE_ID: "c6ae3b555628f3c6c0fb3883c479dcc4",
+        CLOUDFLARE_DISPATCH_NAMESPACE: "vibevarium-apps",
         ALCHEMY_HOME: "/data/alchemy-home",
         TERRARIUM_DOMAIN: options.domain,
         SECRETS_PROVIDER: "aws",

@@ -35,11 +35,13 @@ import {
   type ProvisionStatus,
 } from "../api";
 import { AppSecretsPanel } from "../components/app-secrets-panel";
+import { AppAccessExtrasPanel } from "../components/app-service-accounts-panel";
 import {
   AddAclMember,
   AppAclQuery,
   RemoveAclMember,
   SearchAppUsers,
+  SetMemberAppRoles,
   SetVisibility,
   SyncAppAccess,
 } from "../data/access";
@@ -71,6 +73,8 @@ const AppDetailMessage = UiSchema.TaggedEnum({
   PickedUser: { sub: Schema.NullOr(Schema.String) },
   SubmittedMember: {},
   ClickedRemoveMember: { sub: Schema.String },
+  ToggledMemberAppRole: { sub: Schema.String, role: Schema.String, currentRoles: Schema.Array(Schema.String) },
+  SucceededSetMemberRoles: { sub: Schema.String },
   ClickedSync: {},
   RequestedDelete: {},
   RequestedCloseDelete: {},
@@ -345,23 +349,54 @@ const accessPanel = AppDetailDef.fragment((
         )
         : h.ul.class("flex flex-col gap-2").children(acl.members.map((member) => {
           const display = member.userName?.trim() || member.userEmail?.trim() || member.userSub;
-          return h.li.key(member.userSub).class("flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm").children(
-            h.span.class("flex min-w-0 flex-wrap items-center gap-2").attr("title", member.userSub).children(
-              !member.userName && !member.userEmail
-                ? h.code.class("rounded bg-muted px-1.5 py-0.5 text-xs").children(display)
-                : h.span.class("font-medium text-foreground").children(display),
-              member.userName && member.userEmail && member.userEmail !== member.userName &&
-                h.span.class("text-xs text-muted-foreground").children(member.userEmail),
-              Badge(h, { variant: member.role === "admin" ? "default" : "secondary" }).children(member.role),
-              member.githubUsername
-                ? Badge(h, { variant: "outline" }).children(`@${member.githubUsername}`)
-                : h.span.class("text-xs text-muted-foreground").children("no GitHub handle"),
-              member.source === "external" && Badge(h, { variant: "secondary" }).children("synced"),
+          const isBot = member.principalType === "service" || member.userSub.startsWith("svc:");
+          const memberAppRoles = member.appRoles ?? [];
+          const manifestRoles = acl.authzManifest ? Object.keys(acl.authzManifest.roles) : [];
+          return h.li.key(member.userSub).class("flex flex-col gap-2 rounded-md border px-3 py-2 text-sm").children(
+            h.div.class("flex items-center justify-between gap-3").children(
+              h.span.class("flex min-w-0 flex-wrap items-center gap-2").attr("title", member.userSub).children(
+                !member.userName && !member.userEmail
+                  ? h.code.class("rounded bg-muted px-1.5 py-0.5 text-xs").children(display)
+                  : h.span.class("font-medium text-foreground").children(display),
+                isBot && Badge(h, { variant: "outline" }).children("bot"),
+                member.userName && member.userEmail && member.userEmail !== member.userName &&
+                  h.span.class("text-xs text-muted-foreground").children(member.userEmail),
+                Badge(h, { variant: member.role === "admin" ? "default" : "secondary" }).children(member.role),
+                !isBot && (member.githubUsername
+                  ? Badge(h, { variant: "outline" }).children(`@${member.githubUsername}`)
+                  : h.span.class("text-xs text-muted-foreground").children("no GitHub handle")),
+                member.source === "external" && Badge(h, { variant: "secondary" }).children("synced"),
+                manifestRoles.length === 0 && memberAppRoles.map((r) =>
+                  Badge(h, { variant: "outline" }).key(r).children(r),
+                ),
+              ),
+              isAdmin && Button(h, {
+                variant: "ghost", size: "sm", disabled: h.isRunning(RemoveAclMember),
+                onPress: AppDetailMessage.ClickedRemoveMember({ sub: member.userSub }),
+              }).children("Remove"),
             ),
-            isAdmin && Button(h, {
-              variant: "ghost", size: "sm", disabled: h.isRunning(RemoveAclMember),
-              onPress: AppDetailMessage.ClickedRemoveMember({ sub: member.userSub }),
-            }).children("Remove"),
+            manifestRoles.length > 0 &&
+              h.div.class("flex flex-wrap items-center gap-1.5 border-t pt-2 text-xs").children(
+                h.span.class("text-muted-foreground").children("App roles:"),
+                manifestRoles.map((r) => {
+                  const active = memberAppRoles.includes(r);
+                  return isAdmin
+                    ? Button(h, {
+                        variant: active ? "default" : "outline",
+                        size: "sm",
+                        className: "h-6 px-2 text-xs",
+                        disabled: h.isRunning(SetMemberAppRoles),
+                        onPress: AppDetailMessage.ToggledMemberAppRole({
+                          sub: member.userSub,
+                          role: r,
+                          currentRoles: [...memberAppRoles],
+                        }),
+                      }).key(r).children(r)
+                    : active
+                    ? Badge(h, { variant: "default" }).key(r).children(r)
+                    : null;
+                }),
+              ),
           );
         })),
     ),
@@ -527,6 +562,19 @@ export const AppDetailPage = AppDetailDef.make({
         onFailure: (error) => failed("remove-member", error),
       })),
     ),
+    ToggledMemberAppRole: ($, { sub, role, currentRoles }) => {
+      const nextRoles = currentRoles.includes(role)
+        ? currentRoles.filter((r) => r !== role)
+        : [...currentRoles, role];
+      return $.run(
+        SetMemberAppRoles.make({ name: $.props.route.params.name, sub, roles: nextRoles }).pipe(Command.match({
+          onSuccess: () => AppDetailMessage.SucceededSetMemberRoles({ sub }),
+          onFailure: (error) => failed("member-roles", error),
+        })),
+      );
+    },
+    SucceededSetMemberRoles: ($, { sub }) =>
+      $.send(ToastProvider, notify(`roles-${sub}`, `Updated app roles for ${sub}`, "success")),
     ClickedSync: ($) => $.run(SyncAppAccess.make({ name: $.props.route.params.name }).pipe(Command.match({
       onSuccess: () => AppDetailMessage.SucceededSync(),
       onFailure: (error) => failed("sync", error),
@@ -695,6 +743,16 @@ export const AppDetailPage = AppDetailDef.make({
                     ".",
                   ),
                   accessPanel(h, value, value.caller.isAdmin && !inherits && policyApp !== null, { ...model, users }),
+                  !inherits && policyApp !== null && h.div.class("contents").children(
+                    Separator(h),
+                    AppAccessExtrasPanel(h, {
+                      props: {
+                        app: name,
+                        isAdmin: value.caller.isAdmin,
+                        publicPaths: [...(value.publicPaths ?? [])],
+                      },
+                    }),
+                  ),
                   value.caller.isAdmin && h.div.class("contents").children(Separator(h), AppSecretsPanel(h, { props: { app: name } })),
                 ),
               }),

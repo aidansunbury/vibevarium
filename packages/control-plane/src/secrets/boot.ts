@@ -52,6 +52,9 @@ export const AWS_BOOT_SECRETS = {
   TELEMETRY_SIGNING_SECRET: "TELEMETRY_SIGNING_SECRET",
   AXIOM_API_TOKEN: "AXIOM_API_TOKEN",
   AXIOM_INGEST_TOKEN: "AXIOM_INGEST_TOKEN",
+  // Workers for Platforms Edge Gateway shared secret + MCP OAuth 2.1 Broker signing key.
+  EDGE_GATEWAY_SECRET: "EDGE_GATEWAY_SECRET",
+  OAUTH_BROKER_SIGNING_KEY: "OAUTH_BROKER_SIGNING_KEY",
 } as const;
 
 const hasAwsCredentials = () =>

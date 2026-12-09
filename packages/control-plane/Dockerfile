@@ -35,6 +35,7 @@ COPY packages/fake-oauth/package.json packages/fake-oauth/
 COPY packages/cli/package.json packages/cli/
 COPY packages/template-cloudflare/package.json packages/template-cloudflare/
 COPY packages/connections/package.json packages/connections/
+COPY packages/edge-gateway/package.json packages/edge-gateway/
 
 # Install all workspace deps (control-plane has heavy transitive deps)
 RUN pnpm install --frozen-lockfile
