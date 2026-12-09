@@ -107,7 +107,11 @@ describe("Cloudflare app template materialization", () => {
     expect(paths.some((p) => p === "SPIKE.md" || p === "pnpm-workspace.yaml")).toBe(false);
     expect(paths.some((p) => p.startsWith("web/") || p.startsWith("ui/"))).toBe(false);
     expect(paths.some((p) => p.endsWith(".tsx") || p.includes("routeTree.gen"))).toBe(false);
-    expect(files["package.json"]).not.toMatch(/react|tanstack|lucide|sonner|base-ui|@alchemy\.run\/domain|@effect\/platform-node/);
+    expect(files["package.json"]).not.toMatch(/react|tanstack|lucide|sonner|base-ui|@alchemy\.run\/domain/);
+    const manifest = JSON.parse(files["package.json"]!);
+    // Alchemy's Workerd bridge imports this during stack loading.
+    expect(manifest.devDependencies["@effect/platform-node"]).toEqual(expect.any(String));
+    expect(manifest.dependencies["@effect/platform-node"]).toBeUndefined();
     expect(files["README.md"]?.startsWith("# demo-app\n\n")).toBe(true);
     expect(files["README.md"]).not.toContain("# Vibevarium App");
     expect(files[".gitignore"]).toContain("dist/");
