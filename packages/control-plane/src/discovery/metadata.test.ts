@@ -80,6 +80,31 @@ describe("app metadata & favicon scraper", () => {
           res.end(SAMPLE_SVG);
           return;
         }
+        if (url === "/protected-app" || url === "/protected-icon.svg" || url === "/favicon.svg") {
+          if (req.headers.authorization !== "Bearer discovery-token") {
+            res.writeHead(302, { location: "/sso-login" });
+            res.end();
+            return;
+          }
+          if (url === "/protected-icon.svg" || url === "/favicon.svg") {
+            res.writeHead(200, { "content-type": "image/svg+xml" });
+            res.end(SAMPLE_SVG);
+            return;
+          }
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+          res.end(`<head><title>Folio</title><meta name="description" content="Shared artifacts"><link rel="icon" type="image/svg+xml" href="/protected-icon.svg"></head>`);
+          return;
+        }
+        if (url === "/sso-login") {
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+          res.end(`<head><title>vibevarium</title><meta name="description" content="vibevarium"><link rel="icon" type="image/png" href="/sso-icon.png"></head>`);
+          return;
+        }
+        if (url === "/sso-icon.png") {
+          res.writeHead(200, { "content-type": "image/png" });
+          res.end(SAMPLE_PNG);
+          return;
+        }
         if (url === "/spa-trap") {
           // Simulates Cloudflare Workers Assets notFoundHandling: "single-page-application"
           // where missing /favicon.svg returns 200 text/html, while /icon.png is real.
@@ -121,6 +146,28 @@ describe("app metadata & favicon scraper", () => {
       expect(result.icon?.sourceUrl).toBe(`${baseUrl}/assets/canopy.svg`);
       expect(result.icon?.hash).toMatch(/^[0-9a-f]{12}$/);
       expect(Buffer.from(result.icon!.data, "base64").toString("utf8")).toBe(SAMPLE_SVG);
+    });
+
+    it("uses discovery credentials for app HTML and icons without scraping an SSO redirect", async () => {
+      const authenticated = await Effect.runPromise(
+        scrapeSiteMetadata({
+          siteUrl: `${baseUrl}/protected-app`,
+          timeoutMs: 3_000,
+          headers: { authorization: "Bearer discovery-token" },
+        }).pipe(Effect.provide(FetchHttpClient.layer)),
+      );
+      expect(authenticated.displayTitle).toBe("Folio");
+      expect(authenticated.description).toBe("Shared artifacts");
+      expect(authenticated.icon?.sourceUrl).toBe(`${baseUrl}/protected-icon.svg`);
+
+      const anonymous = await Effect.runPromise(
+        scrapeSiteMetadata({ siteUrl: `${baseUrl}/protected-app`, timeoutMs: 3_000 }).pipe(
+          Effect.provide(FetchHttpClient.layer),
+        ),
+      );
+      expect(anonymous.displayTitle).toBeNull();
+      expect(anonymous.description).toBeNull();
+      expect(anonymous.icon).toBeNull();
     });
 
     it("rejects 200 text/html SPA fallback responses and falls through to the next real image", async () => {

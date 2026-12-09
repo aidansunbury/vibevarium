@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
@@ -291,7 +292,10 @@ export const scrapeSiteMetadata = Effect.fnUntraced(function*(options: {
     if (options.headers !== undefined) {
       request = HttpClientRequest.setHeaders(request, options.headers);
     }
-    const response = yield* httpClient.execute(request);
+    // Never scrape the SSO login page a protected app redirects anonymous clients to.
+    const response = yield* httpClient.execute(request).pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+    );
     if (response.status < 200 || response.status >= 300) return null;
     const contentType = (response.headers["content-type"] ?? "").toLowerCase();
     if (!contentType.includes("text/html") && !contentType.includes("application/xhtml+xml")) {
@@ -328,7 +332,9 @@ export const scrapeSiteMetadata = Effect.fnUntraced(function*(options: {
       if (options.headers !== undefined) {
         request = HttpClientRequest.setHeaders(request, options.headers);
       }
-      const response = yield* httpClient.execute(request);
+      const response = yield* httpClient.execute(request).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      );
       if (response.status < 200 || response.status >= 300) return null;
       const mime = normalizeImageMime(response.headers["content-type"], candidate.url);
       if (mime === null) return null;
