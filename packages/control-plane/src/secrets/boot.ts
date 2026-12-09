@@ -8,11 +8,9 @@ import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-sec
  * When `SECRETS_PROVIDER=aws`, the keys in {@link AWS_BOOT_SECRETS} are fetched
  * from Secrets Manager under `SECRETS_PREFIX` (default `/vibevarium/prod/`) and
  * set into `process.env` before `src/main.ts` reads its config — so every
- * existing `process.env.X` consumer (main.ts, router-directory.ts, …) works
- * unchanged in both modes. With any other value (default `env`) this is a
- * no-op and the process relies on real environment variables.
- *
- * See SECRETS-SPIKE.md for the boot order and rationale.
+ * existing `process.env.X` consumer works unchanged in both modes. With any
+ * other value (default `env`) this is a no-op and the process relies on real
+ * environment variables.
  */
 
 /**
@@ -32,7 +30,7 @@ export const AWS_BOOT_SECRETS = {
   GUI_APP_SECRET: "GUI_APP_SECRET",
   // Durable GUI sessions: AES-256-GCM encryption + separated cookie/HMAC keys.
   SESSION_ENCRYPTION_KEY: "SESSION_ENCRYPTION_KEY",
-  // WorkOS AuthKit (TERRARIUM_AUTH_PROVIDER=workos): the public OAuth client +
+  // WorkOS AuthKit (VIBEVARIUM_AUTH_PROVIDER=workos): the public OAuth client +
   // server-side API key for user/org reads and DCR administration.
   WORKOS_CLIENT_ID: "WORKOS_CLIENT_ID",
   WORKOS_API_KEY: "WORKOS_API_KEY",
@@ -44,7 +42,7 @@ export const AWS_BOOT_SECRETS = {
   LINEAR_OAUTH_CLIENT_ID: "LINEAR_OAUTH_CLIENT_ID",
   LINEAR_OAUTH_CLIENT_SECRET: "LINEAR_OAUTH_CLIENT_SECRET",
   CONNECTIONS_TOKEN_ENCRYPTION_KEY: "CONNECTIONS_TOKEN_ENCRYPTION_KEY",
-  // Control-plane database (DB-SPIKE.md): the full postgres:// URL for RDS.
+  // Control-plane database: the full postgres:// URL for RDS.
   // When unset the box falls back to embedded PGlite via DATABASE_PATH.
   DATABASE_URL: "DATABASE_URL",
   // Observability / OTel (docs/observability.md): HMAC master key for per-app

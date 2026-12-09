@@ -169,4 +169,48 @@ describe("teardownCloudflareResources", () => {
       ),
     ).rejects.toSatisfy((error: unknown) => error instanceof ScaffoldError && error.status === 403);
   });
+
+  it("skips already-completed resource steps when resuming with step hooks", async () => {
+    const called: Array<string> = [];
+    const done = new Set<"worker" | "d1" | "r2">(["worker"]);
+    const started: Array<string> = [];
+    const finished: Array<string> = [];
+    const bucket = r2BucketName("resume-app");
+
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const parsed = new URL(url);
+      called.push(`${method} ${parsed.pathname}`);
+      if (method === "GET" && parsed.pathname.endsWith("/d1/database")) {
+        return jsonResponse({ success: true, result: [{ uuid: "d1-uuid-9", name: "resume-app-data" }] });
+      }
+      if (method === "DELETE" && parsed.pathname.endsWith("/d1/database/d1-uuid-9")) {
+        return jsonResponse({ success: true, result: {} });
+      }
+      if (method === "GET" && parsed.pathname.endsWith(`/r2/buckets/${bucket}`)) {
+        return jsonResponse({ success: false, errors: [{ code: 10006, message: "not found" }] }, 404);
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    };
+
+    const result = await teardownCloudflareResources(
+      { accountId: "acct-1", domain: "example.com", token: "cf-token", fetch: fakeFetch },
+      { name: "resume-app" },
+      {
+        isDone: (step) => done.has(step),
+        onStart: async (step) => { started.push(step); },
+        onDone: async (step) => {
+          finished.push(step);
+          done.add(step);
+        },
+      },
+    );
+
+    expect(started).toEqual(["d1", "r2"]);
+    expect(finished).toEqual(["d1", "r2"]);
+    expect(called.some((entry) => entry.includes("/workers/"))).toBe(false);
+    expect(result.d1Deleted).toBe(true);
+    expect(result.r2Deleted).toBe(false);
+  });
 });

@@ -26,11 +26,16 @@ import { Database } from "../store/database.ts";
 import { apps, jobs, type JobRow, type JobStepRow } from "../store/schema.ts";
 import { and, desc, eq as dEq, inArray, isNotNull } from "drizzle-orm";
 import { PlatformConfigService, validateCapabilities, type CapabilityReport } from "../config/index.ts";
-import { Scaffold } from "../scaffold/index.ts";
+import { Scaffold, type ScaffoldRemoveOptions } from "../scaffold/index.ts";
 import { ScaffoldError } from "../scaffold/errors.ts";
 import { SecretsProvider } from "../integrations/secrets.ts";
 import { JobRunner } from "../jobs/index.ts";
-import { provisionStepPlan, type ProvisionPayload } from "../jobs/handlers.ts";
+import {
+  provisionStepPlan,
+  teardownStepPlan,
+  type ProvisionPayload,
+  type TeardownAppPayload,
+} from "../jobs/handlers.ts";
 import { Acl } from "../acl/index.ts";
 import { CurrentActor, requireAuth } from "@vibevarium/auth";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
@@ -66,6 +71,12 @@ export type ProvisionSpec = typeof ProvisionSpec.Type;
 
 export interface ProvisionStart {
   readonly jobId: string;
+}
+
+export interface TeardownStart {
+  readonly jobId: string;
+  readonly name: string;
+  readonly status: "pending" | "running";
 }
 
 export interface ProvisionStep {
@@ -107,10 +118,12 @@ const toStatus = (job: JobRow, steps: ReadonlyArray<JobStepRow>): ProvisionStatu
 
 export class Provisioning extends Context.Service<Provisioning, {
   readonly start: (spec: ProvisionSpec, actorSub?: string) => Effect.Effect<ProvisionStart, ScaffoldError>;
+  readonly startTeardown: (name: string, options?: ScaffoldRemoveOptions) => Effect.Effect<TeardownStart, ScaffoldError>;
   readonly get: (jobId: string) => Effect.Effect<ProvisionStatus, ScaffoldError>;
+  readonly getJob: (jobId: string) => Effect.Effect<ProvisionStatus, ScaffoldError>;
   readonly options: () => Effect.Effect<CapabilityReport>;
   readonly requirements: (name: string) => Effect.Effect<import("../scaffold/index.ts").ScaffoldRequirements, ScaffoldError>;
-  /** Deploy history: all provision jobs for an app (previews included), newest first. */
+  /** Deploy history: all provision, deploy, and teardown jobs for an app, newest first. */
   readonly history: (appName: string) => Effect.Effect<ReadonlyArray<ProvisionStatus>>;
   /** Every preview app of a parent (or all previews when parent is undefined), including in-flight/failed preview jobs. */
   readonly previews: (parentApp?: string) => Effect.Effect<ReadonlyArray<{
@@ -208,6 +221,34 @@ export class Provisioning extends Context.Service<Provisioning, {
         return { jobId } satisfies ProvisionStart;
       });
 
+      const startTeardown = Effect.fnUntraced(function*(name: string, options?: ScaffoldRemoveOptions) {
+        const plan = yield* scaffold.prepareRemove(name, options);
+        // Reuse an already in-flight teardown job for the same app so duplicate
+        // DELETE /apps/:name requests stay idempotent.
+        const existingJobs = yield* runner.history(plan.name, "teardown_app");
+        const inFlight = existingJobs.find(({ job }) => job.status === "pending" || job.status === "running");
+        if (inFlight !== undefined) {
+          return {
+            jobId: inFlight.job.id,
+            name: plan.name,
+            status: inFlight.job.status as "pending" | "running",
+          } satisfies TeardownStart;
+        }
+        const payload: TeardownAppPayload = {
+          name: plan.name,
+          deleteRepo: plan.deleteRepo,
+          isPreview: plan.isPreview,
+          ...(plan.previewOf === null ? {} : { previewOf: plan.previewOf }),
+        };
+        const { jobId } = yield* runner.enqueue({
+          kind: "teardown_app",
+          name: plan.name,
+          payload: payload as unknown as Record<string, unknown>,
+          steps: teardownStepPlan({ isPreview: plan.isPreview, deleteRepo: plan.deleteRepo }),
+        });
+        return { jobId, name: plan.name, status: "pending" } satisfies TeardownStart;
+      });
+
       const get = Effect.fnUntraced(function*(jobId: string) {
         const found = yield* runner.get(jobId);
         if (found === undefined || found.job.kind !== "provision") {
@@ -216,14 +257,23 @@ export class Provisioning extends Context.Service<Provisioning, {
         return toStatus(found.job, found.steps);
       });
 
+      const getJob = Effect.fnUntraced(function*(jobId: string) {
+        const found = yield* runner.get(jobId);
+        if (found === undefined) {
+          return yield* Effect.fail(new ScaffoldError(404, `Job ${jobId} not found`));
+        }
+        return toStatus(found.job, found.steps);
+      });
+
       const options = () => validateCapabilities(config, secrets);
 
       const history = Effect.fnUntraced(function*(appName: string) {
-        const [provisions, deploys] = yield* Effect.all([
+        const [provisions, deploys, teardowns] = yield* Effect.all([
           runner.history(appName, "provision"),
           runner.history(appName, "deploy_app"),
+          runner.history(appName, "teardown_app"),
         ]);
-        return [...provisions, ...deploys]
+        return [...provisions, ...deploys, ...teardowns]
           .sort((a, b) => b.job.createdAt.localeCompare(a.job.createdAt))
           .map(({ job, steps }) => toStatus(job, steps));
       });
@@ -257,7 +307,7 @@ export class Provisioning extends Context.Service<Provisioning, {
         // shows previews immediately while Cloudflare/Casdoor provisioning runs.
         const previewJobs = yield* Effect.promise(() =>
           db.select().from(jobs)
-            .where(inArray(jobs.kind, ["provision", "deploy_preview", "teardown_preview"]))
+            .where(inArray(jobs.kind, ["provision", "deploy_preview", "teardown_preview", "teardown_app"]))
             .orderBy(desc(jobs.createdAt))
             .limit(100)
         );
@@ -290,7 +340,7 @@ export class Provisioning extends Context.Service<Provisioning, {
               previewOf,
               previewPr: existing?.previewPr ?? previewPr,
               url: existing?.url ?? null,
-              status: job.kind === "teardown_preview" ? "tearing_down" : "deploying",
+              status: job.kind === "teardown_preview" || job.kind === "teardown_app" ? "tearing_down" : "deploying",
               jobId: job.id,
               ...runLink,
             });
@@ -313,7 +363,7 @@ export class Provisioning extends Context.Service<Provisioning, {
         return [...byName.values()];
       });
 
-      return Provisioning.of({ start, get, options, requirements: scaffold.requirements, history, previews });
+      return Provisioning.of({ start, startTeardown, get, getJob, options, requirements: scaffold.requirements, history, previews });
     }),
   );
 
@@ -378,6 +428,42 @@ export class Provisioning extends Context.Service<Provisioning, {
                 { status: status.failure.status },
               )
             : yield* HttpServerResponse.json(status.success);
+        })));
+
+        yield* router.add("GET", "/jobs/:jobId", gated(Effect.gen(function*() {
+          const params = yield* HttpRouter.params;
+          const jobId = params.jobId;
+          if (jobId === undefined) {
+            return yield* HttpServerResponse.json({ error: "Missing job id" }, { status: 400 });
+          }
+          const status = yield* provisioning.getJob(jobId).pipe(Effect.result);
+          return Result.isFailure(status)
+            ? yield* HttpServerResponse.json(
+                { error: status.failure.message },
+                { status: status.failure.status },
+              )
+            : yield* HttpServerResponse.json(status.success);
+        })));
+
+        // Durable, resumable app teardown via JobRunner across previews, Casdoor,
+        // Cloudflare (Worker, D1, R2), optional GitHub repo, and registry.
+        yield* router.add("DELETE", "/apps/:name", gated(Effect.gen(function*() {
+          const params = yield* HttpRouter.params;
+          const name = params.name;
+          if (name === undefined || !dnsLabel.test(name)) {
+            return yield* HttpServerResponse.json({ error: "Invalid app name" }, { status: 400 });
+          }
+          const request = yield* HttpServerRequest;
+          const url = new URL(request.url, "http://localhost");
+          const queryDeleteRepo = url.searchParams.get("deleteRepo");
+          const deleteRepo = queryDeleteRepo === "true" || queryDeleteRepo === "1";
+          const started = yield* provisioning.startTeardown(name, { deleteRepo }).pipe(Effect.result);
+          return Result.isFailure(started)
+            ? yield* HttpServerResponse.json(
+                { error: started.failure.message },
+                { status: started.failure.status },
+              )
+            : yield* HttpServerResponse.json(started.success, { status: 202 });
         })));
 
         // Preview deploys (docs/previews-and-acl.md): a PR-scoped preview is a

@@ -13,13 +13,11 @@
     "gui:build": "pnpm --dir web build",
     "gui:dev": "pnpm --dir web dev",
     "demo": "node --experimental-strip-types scripts/demo.ts",
-    "demo:auth": "node --experimental-strip-types scripts/logto-auth-demo.ts",
     "proxy:demo": "node --experimental-strip-types scripts/proxy-demo.ts",
     "connections:demo": "node --experimental-strip-types scripts/connections-demo.ts",
     "scaffold:demo": "tsx scripts/scaffold-demo.ts",
     "real:demo": "tsx scripts/real-deploy-demo.ts",
     "github:demo": "tsx scripts/github-provider-proof.ts",
-    "router:deploy": "alchemy deploy --config src/router/alchemy.run.ts",
     "test": "vitest run src/proof.test.ts src/mcp-gate.test.ts src/config.test.ts src/config/connections-schema.test.ts src/secrets.test.ts src/auth-flow.test.ts src/acl/admin.test.ts src/access-sync/access-sync.test.ts src/credentials/credentials.test.ts src/oauth-broker/oauth-broker.test.ts src/connections/oauth.test.ts src/connections/routes.test.ts src/connections/meta-oauth.test.ts src/app-auth.test.ts src/discovery/metadata.test.ts src/integrations/static-definitions.test.ts src/events.test.ts src/jobs.test.ts src/previews/pr-comment.test.ts src/scaffold/cloudflare-teardown.test.ts src/telemetry/telemetry.test.ts",
     "typecheck": "tsrs --noEmit -p tsconfig.json"
   },

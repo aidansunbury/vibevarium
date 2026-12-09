@@ -5,9 +5,16 @@ import { loadPlatformConfig, validateCapabilities } from "./config/index.ts";
 import { SecretsProvider } from "./integrations/secrets.ts";
 
 const ENV_KEYS = [
+  "VIBEVARIUM_AUTH_PROVIDER",
+  "VIBEVARIUM_DEPLOY_TARGETS",
+  "VIBEVARIUM_DOMAIN",
+  "VIBEVARIUM_FEATURES",
   "TERRARIUM_AUTH_PROVIDER",
   "TERRARIUM_DEPLOY_TARGETS",
+  "TERRARIUM_DOMAIN",
+  "TERRARIUM_FEATURES",
   "GIT_PROVIDER",
+  "GITHUB_ORG",
   "GUI_APP_ID",
   "GUI_APP_SECRET",
   "SESSION_ENCRYPTION_KEY",
@@ -18,7 +25,6 @@ const ENV_KEYS = [
   "CLOUDFLARE_WORKERS_SUBDOMAIN",
   "CLOUDFLARE_ZONE_ID",
   "ALCHEMY_HOME",
-  "ROUTER_KV_NAMESPACE_ID",
   "GITHUB_APP_ID",
   "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_APP_PRIVATE_KEY_PATH",
@@ -34,8 +40,8 @@ const ENV_KEYS = [
 type EnvOverrides = Partial<Record<(typeof ENV_KEYS)[number], string | undefined>>;
 
 const BASE_ENV = {
-  TERRARIUM_AUTH_PROVIDER: "casdoor",
-  TERRARIUM_DEPLOY_TARGETS: "",
+  VIBEVARIUM_AUTH_PROVIDER: "casdoor",
+  VIBEVARIUM_DEPLOY_TARGETS: "",
   GIT_PROVIDER: "local",
   GUI_APP_ID: "gui-client",
   GUI_APP_SECRET: "gui-secret",
@@ -108,7 +114,7 @@ describe("configuration-dependent required secrets", () => {
     expect(casdoorError).toContain("SESSION_ENCRYPTION_KEY");
 
     const workosError = await expectConfigError({
-      TERRARIUM_AUTH_PROVIDER: "workos",
+      VIBEVARIUM_AUTH_PROVIDER: "workos",
       WORKOS_CLIENT_ID: "workos-client",
       WORKOS_API_KEY: "workos-key",
       SESSION_ENCRYPTION_KEY: undefined,
@@ -117,11 +123,11 @@ describe("configuration-dependent required secrets", () => {
   });
 
   it("requires Cloudflare credentials only when its deploy target is enabled", async () => {
-    const error = await expectConfigError({ TERRARIUM_DEPLOY_TARGETS: "cloudflare", CLOUDFLARE_API_TOKEN: undefined });
+    const error = await expectConfigError({ VIBEVARIUM_DEPLOY_TARGETS: "cloudflare", CLOUDFLARE_API_TOKEN: undefined });
     expect(error).toContain("Cloudflare deploy target");
     expect(error).toContain("CLOUDFLARE_API_TOKEN");
 
-    const disabled = await withEnv({ TERRARIUM_DEPLOY_TARGETS: "none", CLOUDFLARE_API_TOKEN: undefined }, load);
+    const disabled = await withEnv({ VIBEVARIUM_DEPLOY_TARGETS: "none", CLOUDFLARE_API_TOKEN: undefined }, load);
     expect(disabled._tag).toBe("Success");
     if (disabled._tag === "Success") {
       expect(disabled.success.deployTargets).toEqual([]);
@@ -130,7 +136,7 @@ describe("configuration-dependent required secrets", () => {
 
   it("offers direct Cloudflare deployments without a router KV namespace", async () => {
     await withEnv({
-      TERRARIUM_DEPLOY_TARGETS: "cloudflare",
+      VIBEVARIUM_DEPLOY_TARGETS: "cloudflare",
       CLOUDFLARE_ACCOUNT_ID: "account",
       CLOUDFLARE_WORKERS_SUBDOMAIN: "workers",
       CLOUDFLARE_ZONE_ID: "zone",
@@ -139,7 +145,6 @@ describe("configuration-dependent required secrets", () => {
       const result = await load();
       if (result._tag === "Failure") throw result.failure;
       const config = result.success;
-      expect(config.cloudflare?.routerNamespaceId).toBeUndefined();
       const report = await Effect.runPromise(Effect.gen(function*() {
         return yield* validateCapabilities(config, yield* SecretsProvider);
       }).pipe(Effect.provide(SecretsProvider.envLayer)));
@@ -152,19 +157,57 @@ describe("configuration-dependent required secrets", () => {
   });
 
   it("requires WorkOS credentials only when WorkOS auth is enabled", async () => {
-    const error = await expectConfigError({ TERRARIUM_AUTH_PROVIDER: "workos" });
+    const error = await expectConfigError({ VIBEVARIUM_AUTH_PROVIDER: "workos" });
     expect(error).toContain("WorkOS auth");
     expect(error).toContain("WORKOS_CLIENT_ID");
     expect(error).toContain("WORKOS_API_KEY");
     expect(error).not.toContain("GUI_APP_SECRET");
   });
 
-  it("allows the GitHub App private key to come from a file instead of a secret", async () => {
+  it("requires GITHUB_ORG when GitHub App provisioning is enabled and allows private key path", async () => {
+    const missingOrg = await expectConfigError({
+      GIT_PROVIDER: "github",
+      GITHUB_APP_ID: "12345",
+      GITHUB_APP_PRIVATE_KEY_PATH: "/run/secrets/github-app-key.pem",
+    });
+    expect(missingOrg).toContain("GITHUB_ORG");
+
     const result = await withEnv({
       GIT_PROVIDER: "github",
+      GITHUB_ORG: "acme-internal",
       GITHUB_APP_ID: "12345",
       GITHUB_APP_PRIVATE_KEY_PATH: "/run/secrets/github-app-key.pem",
     }, load);
     expect(result._tag).toBe("Success");
+    if (result._tag === "Success") {
+      expect(result.success.github?.org).toBe("acme-internal");
+    }
+  });
+
+  it("prefers VIBEVARIUM_* env vars and falls back to legacy TERRARIUM_* aliases", async () => {
+    const legacy = await withEnv({
+      VIBEVARIUM_AUTH_PROVIDER: undefined,
+      VIBEVARIUM_DEPLOY_TARGETS: undefined,
+      VIBEVARIUM_DOMAIN: undefined,
+      VIBEVARIUM_FEATURES: undefined,
+      TERRARIUM_AUTH_PROVIDER: "casdoor",
+      TERRARIUM_DEPLOY_TARGETS: "none",
+      TERRARIUM_DOMAIN: "legacy.example.com",
+      TERRARIUM_FEATURES: "r2",
+    }, load);
+    expect(legacy._tag).toBe("Success");
+    if (legacy._tag === "Success") {
+      expect(legacy.success.domain).toBe("legacy.example.com");
+      expect(legacy.success.features).toEqual(["r2"]);
+    }
+
+    const overridden = await withEnv({
+      VIBEVARIUM_DOMAIN: "primary.example.com",
+      TERRARIUM_DOMAIN: "legacy.example.com",
+    }, load);
+    expect(overridden._tag).toBe("Success");
+    if (overridden._tag === "Success") {
+      expect(overridden.success.domain).toBe("primary.example.com");
+    }
   });
 });

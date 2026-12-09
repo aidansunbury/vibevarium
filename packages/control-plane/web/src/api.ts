@@ -485,9 +485,18 @@ export const ProvisionStatus = Schema.Struct({
 });
 export type ProvisionStatus = typeof ProvisionStatus.Type;
 
-export const DeleteAppResult = Schema.Struct({
+export const TeardownStart = Schema.Struct({
+  jobId: Schema.String,
   name: Schema.String,
-  deleted: Schema.Literal(true),
+  status: Schema.Literals(["pending", "running"]),
+});
+export type TeardownStart = typeof TeardownStart.Type;
+
+export const DeleteAppResult = Schema.Struct({
+  jobId: Schema.String,
+  name: Schema.String,
+  deleted: Schema.Boolean,
+  pending: Schema.optional(Schema.Boolean),
   repoDeleted: Schema.optional(Schema.Boolean),
   repoKept: Schema.optional(Schema.String),
   workerDeleted: Schema.optional(Schema.Boolean),
@@ -609,11 +618,11 @@ const OpsApi = HttpApi.make("ControlPlane")
       .add(HttpApiEndpoint["delete"]("deleteApp", "/apps/:name", {
         params: { name: Schema.String },
         query: Schema.Struct({ deleteRepo: Schema.optional(Schema.String) }),
-        success: DeleteAppResult,
+        success: TeardownStart.pipe(HttpApiSchema.status(202)),
       }))
-      .add(HttpApiEndpoint.post("scaffold", "/scaffold", {
-        payload: Schema.Struct({ name: Schema.String }),
-        success: Schema.Unknown.pipe(HttpApiSchema.status(201)),
+      .add(HttpApiEndpoint.get("jobStatus", "/jobs/:jobId", {
+        params: { jobId: Schema.String },
+        success: ProvisionStatus,
       }))
       .add(HttpApiEndpoint.get("provisioningOptions", "/provisioning/options", {
         success: ProvisioningOptions,
@@ -959,8 +968,8 @@ export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
   readonly apps: Effect.Effect<typeof AppsResponse.Type, ControlPlaneError>;
   readonly directory: Effect.Effect<typeof DirectoryResponse.Type, ControlPlaneError>;
   readonly discover: Effect.Effect<unknown, ControlPlaneError>;
-  readonly deleteApp: (name: string, options?: { readonly deleteRepo?: boolean | undefined }) => Effect.Effect<DeleteAppResult, ControlPlaneError>;
-  readonly scaffold: (name: string) => Effect.Effect<unknown, ControlPlaneError>;
+  readonly deleteApp: (name: string, options?: { readonly deleteRepo?: boolean | undefined }) => Effect.Effect<TeardownStart, ControlPlaneError>;
+  readonly jobStatus: (jobId: string) => Effect.Effect<ProvisionStatus, ControlPlaneError>;
   readonly provisioningOptions: Effect.Effect<ProvisioningOptions, ControlPlaneError>;
   readonly provision: (spec: ProvisionSpec) => Effect.Effect<{ readonly jobId: string }, ControlPlaneError>;
   readonly provisionRequirements: (name: string) => Effect.Effect<ProvisionRequirements, ControlPlaneError>;
@@ -1035,7 +1044,7 @@ export class ControlPlaneApi extends Context.Service<ControlPlaneApi, {
         params: { name },
         query: options?.deleteRepo === true ? { deleteRepo: "true" } : {},
       })),
-      scaffold: (name) => call(client.scaffold({ payload: { name } })),
+      jobStatus: (jobId) => call(client.jobStatus({ params: { jobId } })),
       provisioningOptions: call(client.provisioningOptions()),
       provision: (spec) => call(client.provision({ payload: spec })),
       provisionRequirements: (name) => call(client.provisionRequirements({ params: { name } })),

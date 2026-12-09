@@ -86,7 +86,7 @@ export const connectionsConfig = {
   },
 
   // Each subscribed app needs a delivery credential. The same value must also
-  // be installed as TERRARIUM_EVENTS_SECRET in that app's Worker.
+  // be installed as VIBEVARIUM_EVENTS_SECRET (or legacy TERRARIUM_EVENTS_SECRET) in that app's Worker.
   webhookDeliverySecrets: {
     // "my-app": "my-app-webhook-delivery",
   },

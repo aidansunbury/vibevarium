@@ -334,7 +334,7 @@ export const LandingPage = Html.component({
                 " the product — you fork it, deploy it, and own every byte of state.",
               ]),
               Card(h, "your cloud", "Bring your own infra", [
-                "The control plane runs on your AWS (EC2 + RDS, one ",
+                "The control plane runs on your AWS (ECS Fargate + RDS, one ",
                 h.code("alchemy deploy"),
                 "); apps deploy to your Cloudflare; repos live in your GitHub org. Nothing phones home.",
               ]),
@@ -345,7 +345,7 @@ export const LandingPage = Html.component({
                 "OAuth tokens and API keys live in your AWS Secrets Manager, encrypted at rest. The control plane reads them at boot; they never leave your account.",
               ]),
               Card(h, "your domain", "One knob re-domains", [
-                h.code("TERRARIUM_DOMAIN=yourcompany.com"),
+                h.code("VIBEVARIUM_DOMAIN=yourcompany.com"),
                 " and everything — auth, control plane, every app hostname — re-roots to your domain.",
               ]),
               Card(h, "your rules", "Audit everything", [

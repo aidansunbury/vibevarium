@@ -9,17 +9,21 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
  *
  * Env:
  *   APP_HOSTNAME       — public hostname (default vibevarium.com)
- *   CLOUDFLARE_ZONE_ID — zone for the hostname (defaults to the vibevarium.com zone)
+ *   CLOUDFLARE_ZONE_ID — Cloudflare zone ID for the hostname (required when deploying with a custom domain)
  */
+const zoneId = process.env.CLOUDFLARE_ZONE_ID?.trim();
+
 export default class LandingWorker extends Cloudflare.Worker<LandingWorker>()(
   "LandingWorker",
   {
     name: process.env.WORKER_NAME ?? "vibevarium-landing",
     main: import.meta.url,
-    domain: {
-      name: process.env.APP_HOSTNAME ?? "vibevarium.com",
-      zoneId: process.env.CLOUDFLARE_ZONE_ID ?? "c6ae3b555628f3c6c0fb3883c479dcc4",
-    },
+    domain: zoneId
+      ? {
+          name: process.env.APP_HOSTNAME ?? "vibevarium.com",
+          zoneId,
+        }
+      : null,
     assets: {
       directory: "./dist",
     },

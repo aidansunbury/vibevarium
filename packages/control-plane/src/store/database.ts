@@ -8,7 +8,7 @@ import * as Layer from "effect/Layer";
 import * as schema from "./schema.ts";
 
 /**
- * Driver-pluggable database layer (see DB-SPIKE.md).
+ * Driver-pluggable database layer (Postgres via DATABASE_URL, PGlite fallback via DATABASE_PATH).
  *
  * - `databaseUrl` set (prod: `postgres://user:pass@host:5432/control_plane`)
  *   → real Postgres via postgres.js (`drizzle-orm/postgres-js`). RDS is the

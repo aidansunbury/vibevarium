@@ -1,4 +1,8 @@
 #!/usr/bin/env -S node --experimental-strip-types
+/**
+ * Workspace dev/test fixture entrypoint for the statically composed CLI
+ * (`src/composed.ts`). The published `vibevarium` binary builds from `src/dynamic.ts`.
+ */
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Command from "effect/cli/Command";

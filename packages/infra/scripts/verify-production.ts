@@ -1,5 +1,5 @@
-const domain = process.env.TERRARIUM_DOMAIN;
-if (!domain) throw new Error("Set TERRARIUM_DOMAIN");
+const domain = process.env.VIBEVARIUM_DOMAIN || process.env.TERRARIUM_DOMAIN;
+if (!domain) throw new Error("Set VIBEVARIUM_DOMAIN (or legacy TERRARIUM_DOMAIN)");
 
 const expectedSha = process.argv[2] ?? process.env.EXPECTED_GIT_SHA;
 

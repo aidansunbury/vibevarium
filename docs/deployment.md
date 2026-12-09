@@ -1,6 +1,7 @@
 # Production deployment
 
-The production stack is `VibevariumEcs` in the `live_aidan` stage:
+The production stack is `VibevariumEcs`, deployed to your chosen Alchemy stage
+(`ALCHEMY_STAGE`, e.g. `prod`):
 
 - **API + auth:** ECS Fargate behind an ALB, with PostgreSQL on RDS. Casdoor and
   the control plane use separate logical databases on the same RDS instance.
@@ -22,12 +23,18 @@ pnpm --dir packages/infra exec alchemy state bootstrap \
   --config ./src/main-ecs.ts --backend aws
 ```
 
-Set the domain, zone, certificate, secret ARN, and Secrets Manager policy
-variables required by `packages/infra/src/main-ecs.ts`, then provision the
-GitHub OIDC role, scoped Cloudflare token, and Actions configuration:
+Set the domain, stage, GitHub org/installation, Cloudflare account/zone/subdomain,
+certificate, secret ARN, and Secrets Manager policy variables required by
+`packages/infra/src/main-ecs.ts` and `packages/infra/src/github.ts`
+(`GITHUB_REPOSITORY_OWNER`, `GITHUB_REPOSITORY_NAME`, `ALCHEMY_STAGE`,
+`VIBEVARIUM_DOMAIN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`,
+`CLOUDFLARE_WORKERS_SUBDOMAIN`, `GITHUB_ORG`, `GITHUB_APP_INSTALLATION_ID`,
+`ACM_CERTIFICATE_ARN`, `CASDOOR_ADMIN_PASSWORD_ARN`, `CLOUDFLARE_API_TOKEN_ARN`,
+`SECRETS_POLICY_ARN`), then provision the GitHub OIDC role, scoped Cloudflare
+token, and Actions configuration:
 
 ```bash
-pnpm --dir packages/infra deploy:ci --stage live_aidan --yes
+pnpm --dir packages/infra deploy:ci --stage "$ALCHEMY_STAGE" --yes
 ```
 
 The CI stack must be run with an AWS identity allowed to create IAM roles and
@@ -138,7 +145,8 @@ to Postgres before redirecting to Casdoor.
 ## Deploy manually
 
 ```bash
-pnpm --dir packages/infra deploy --stage live_aidan --yes
+export ALCHEMY_STAGE=prod   # or your existing stage name
+pnpm --dir packages/infra deploy --stage "$ALCHEMY_STAGE" --yes
 node --experimental-strip-types packages/infra/scripts/bootstrap-database.ts
 bash packages/infra/scripts/casdoor-bootstrap.sh
 node --experimental-strip-types packages/infra/scripts/verify-production.ts

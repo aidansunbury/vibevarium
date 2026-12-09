@@ -324,6 +324,7 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
               ...(cloudflare.dispatchNamespace
                 ? {
                     CLOUDFLARE_DISPATCH_NAMESPACE: cloudflare.dispatchNamespace,
+                    VIBEVARIUM_EDGE_MODE: "on",
                     TERRARIUM_EDGE_MODE: "on",
                   }
                 : {}),
@@ -331,6 +332,14 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
               WORKER_NAME: targetName,
               D1_DATABASE_NAME: `${targetName}-data`,
               APP_HOSTNAME: `${targetName}.${cloudflare.domain}`,
+              VIBEVARIUM_AUDIENCE: `${targetName}.${cloudflare.domain}`,
+              VIBEVARIUM_PLATFORM_AUDIENCE: options.casdoor?.platformAudience ?? `https://api.${cloudflare.domain}/mcp`,
+              ...(options.casdoor ? { VIBEVARIUM_ISSUER: options.casdoor.issuer } : {}),
+              ...(oidcClientId ? { VIBEVARIUM_CLIENT_ID: oidcClientId } : {}),
+              ...(oidcClientSecret ? { VIBEVARIUM_CLIENT_SECRET: oidcClientSecret } : {}),
+              ...(m2mClientId ? { VIBEVARIUM_M2M_CLIENT_ID: m2mClientId } : {}),
+              ...(m2mClientSecret ? { VIBEVARIUM_M2M_CLIENT_SECRET: m2mClientSecret } : {}),
+              // Legacy TERRARIUM_* transition aliases for previously provisioned app repos.
               TERRARIUM_AUDIENCE: `${targetName}.${cloudflare.domain}`,
               TERRARIUM_PLATFORM_AUDIENCE: options.casdoor?.platformAudience ?? `https://api.${cloudflare.domain}/mcp`,
               ...(options.casdoor ? { TERRARIUM_ISSUER: options.casdoor.issuer } : {}),
@@ -473,7 +482,7 @@ export const deployRoutes = (options: DeployRoutesOptions) =>
             return yield* HttpServerResponse.json({ ok: true, status: "succeeded", targetName: body.targetName, deleted: true });
           }
 
-          const domain = options.cloudflare?.domain ?? "vibevarium.com";
+          const domain = options.cloudflare?.domain ?? "vibevarium.local";
           const appUrl = `https://${body.targetName}.${domain}`;
           const registered = yield* registry.get(body.targetName);
           if (Option.isNone(registered)) {

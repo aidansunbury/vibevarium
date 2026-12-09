@@ -48,8 +48,8 @@ if (version !== cliVersion || version !== packageVersion) {
   process.exit(1);
 }
 
-// Published decision: the dynamic, manifest-driven CLI is the only shipped
-// binary; the composed variant stays a workspace dev tool (see SPIKE.md).
+// Published decision: the dynamic, manifest-driven CLI (src/dynamic.ts) is the
+// only shipped binary; src/composed.ts stays a local workspace dev/test fixture.
 const targets = ["bun-linux-x64", "bun-darwin-arm64", "bun-darwin-x64"] as const;
 
 const artifactName = (target: string) => `${cliName}-${target.replace(/^bun-/, "")}`;

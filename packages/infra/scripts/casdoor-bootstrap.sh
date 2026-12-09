@@ -6,18 +6,22 @@
 # organization provisioner for client-credentials applications.
 #
 # Usage:
-#   CASDOOR_URL=https://auth.vibevarium.com \
+#   VIBEVARIUM_DOMAIN=internal.example.com \
 #   CASDOOR_ADMIN_PASSWORD=… \        # from AWS SM /vibevarium/prod/CASDOOR_ADMIN_PASSWORD
-#   GUI_REDIRECT_BASE=https://platform.vibevarium.com \
 #   bash scripts/casdoor-bootstrap.sh
 #
+# Or set CASDOOR_URL, GUI_REDIRECT_BASE, and CONTROL_PLANE_BASE_URL explicitly.
 # Idempotent: safe to run repeatedly; each step is a no-op when already done.
 set -euo pipefail
 
-CASDOOR_URL="${CASDOOR_URL:-https://auth.vibevarium.com}"
+DOMAIN="${VIBEVARIUM_DOMAIN:-${TERRARIUM_DOMAIN:-}}"
+CASDOOR_URL="${CASDOOR_URL:-${DOMAIN:+https://auth.${DOMAIN}}}"
 ORG="${CASDOOR_ORG:-vibevarium}"
-GUI_REDIRECT_BASE="${GUI_REDIRECT_BASE:-https://platform.vibevarium.com}"
-CONTROL_PLANE_BASE_URL="${CONTROL_PLANE_BASE_URL:-https://api.vibevarium.com}"
+GUI_REDIRECT_BASE="${GUI_REDIRECT_BASE:-${DOMAIN:+https://platform.${DOMAIN}}}"
+CONTROL_PLANE_BASE_URL="${CONTROL_PLANE_BASE_URL:-${DOMAIN:+https://api.${DOMAIN}}}"
+: "${CASDOOR_URL:?Set VIBEVARIUM_DOMAIN or CASDOOR_URL}"
+: "${GUI_REDIRECT_BASE:?Set VIBEVARIUM_DOMAIN or GUI_REDIRECT_BASE}"
+: "${CONTROL_PLANE_BASE_URL:?Set VIBEVARIUM_DOMAIN or CONTROL_PLANE_BASE_URL}"
 : "${CASDOOR_ADMIN_PASSWORD:?Set CASDOOR_ADMIN_PASSWORD (from AWS SM)}"
 
 JAR="$(mktemp)"

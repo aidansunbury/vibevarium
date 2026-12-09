@@ -73,15 +73,15 @@ export interface TicketsServerOptions {
 const authConfigFromEnv = (appName: string, configured: TicketsServerOptions["auth"]) => {
   if (configured === false) return undefined;
   if (configured !== undefined) return configured;
-  const mode = process.env.TERRARIUM_AUTH;
-  const issuer = process.env.TERRARIUM_ISSUER;
+  const mode = process.env.VIBEVARIUM_AUTH ?? process.env.TERRARIUM_AUTH;
+  const issuer = process.env.VIBEVARIUM_ISSUER ?? process.env.TERRARIUM_ISSUER;
   if (mode === "off" || (mode === undefined && issuer === undefined)) return undefined;
   if (issuer === undefined || issuer.length === 0) {
-    throw new Error("TERRARIUM_ISSUER is required when TERRARIUM_AUTH is on");
+    throw new Error("VIBEVARIUM_ISSUER (or legacy TERRARIUM_ISSUER) is required when VIBEVARIUM_AUTH is on");
   }
   return {
     issuer,
-    audience: process.env.TERRARIUM_AUDIENCE ?? `${appName}.vibevarium.local`,
+    audience: process.env.VIBEVARIUM_AUDIENCE ?? process.env.TERRARIUM_AUDIENCE ?? `${appName}.vibevarium.local`,
   } satisfies AuthConfig;
 };
 

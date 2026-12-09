@@ -13,9 +13,13 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { createEdgeGatewayHandler, type DispatchNamespaceLike } from "./handler.ts";
 
-const domain = process.env.TERRARIUM_DOMAIN ?? "vibevarium.com";
-const zoneId = process.env.CLOUDFLARE_ZONE_ID ?? "c6ae3b555628f3c6c0fb3883c479dcc4";
+const envValue = (primary: string, legacy?: string): string | undefined =>
+  process.env[primary] ?? (legacy === undefined ? undefined : process.env[legacy]);
+
+const domain = envValue("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN") ?? "vibevarium.local";
+const zoneId = process.env.CLOUDFLARE_ZONE_ID?.trim();
 const dispatchNamespaceName = process.env.CLOUDFLARE_DISPATCH_NAMESPACE ?? "vibevarium-apps";
+const issuerEnv = envValue("VIBEVARIUM_ISSUER", "TERRARIUM_ISSUER");
 
 export const AppsDispatchNamespace = Cloudflare.WorkersForPlatforms.DispatchNamespace(
   "VibevariumApps",
@@ -30,16 +34,14 @@ export default class EdgeGatewayWorker extends Cloudflare.Worker<EdgeGatewayWork
     name: process.env.EDGE_GATEWAY_WORKER_NAME ?? "vibevarium-edge-gateway",
     main: import.meta.url,
     workersDev: false,
-    routes: [
-      { zoneId, pattern: `*.${domain}/*` },
-    ],
+    ...(zoneId ? { routes: [{ zoneId, pattern: `*.${domain}/*` }] } : {}),
     env: {
-      TERRARIUM_DOMAIN: domain,
-      TERRARIUM_CONTROL_PLANE_URL: process.env.CONTROL_PLANE_BASE_URL ?? `https://api.${domain}`,
-      ...(process.env.TERRARIUM_ISSUER === undefined ? {} : { TERRARIUM_ISSUER: process.env.TERRARIUM_ISSUER }),
+      VIBEVARIUM_DOMAIN: domain,
+      VIBEVARIUM_CONTROL_PLANE_URL: process.env.CONTROL_PLANE_BASE_URL ?? `https://api.${domain}`,
+      ...(issuerEnv === undefined ? {} : { VIBEVARIUM_ISSUER: issuerEnv }),
       ...(process.env.PLATFORM_OIDC_AUDIENCE === undefined
         ? {}
-        : { TERRARIUM_PLATFORM_AUDIENCE: process.env.PLATFORM_OIDC_AUDIENCE }),
+        : { VIBEVARIUM_PLATFORM_AUDIENCE: process.env.PLATFORM_OIDC_AUDIENCE }),
       ...(process.env.EDGE_GATEWAY_SECRET === undefined
         ? {}
         : { EDGE_GATEWAY_SECRET: Redacted.make(process.env.EDGE_GATEWAY_SECRET) }),
@@ -62,15 +64,18 @@ export default class EdgeGatewayWorker extends Cloudflare.Worker<EdgeGatewayWork
       },
     };
 
+    const readWorkerEnv = (primary: string, legacy: string): string | undefined => {
+      const value = env[primary] ?? env[legacy];
+      return typeof value === "string" && value.length > 0 ? value : undefined;
+    };
+
     const handle = createEdgeGatewayHandler(
       {
-        domain: String(env["TERRARIUM_DOMAIN"] ?? domain),
-        controlPlaneUrl: String(env["TERRARIUM_CONTROL_PLANE_URL"] ?? `https://api.${domain}`),
+        domain: readWorkerEnv("VIBEVARIUM_DOMAIN", "TERRARIUM_DOMAIN") ?? domain,
+        controlPlaneUrl: readWorkerEnv("VIBEVARIUM_CONTROL_PLANE_URL", "TERRARIUM_CONTROL_PLANE_URL") ?? `https://api.${domain}`,
         edgeSecret: String(env["EDGE_GATEWAY_SECRET"] ?? ""),
-        oidcIssuer: typeof env["TERRARIUM_ISSUER"] === "string" ? env["TERRARIUM_ISSUER"] : undefined,
-        platformAudience: typeof env["TERRARIUM_PLATFORM_AUDIENCE"] === "string"
-          ? env["TERRARIUM_PLATFORM_AUDIENCE"]
-          : undefined,
+        oidcIssuer: readWorkerEnv("VIBEVARIUM_ISSUER", "TERRARIUM_ISSUER"),
+        platformAudience: readWorkerEnv("VIBEVARIUM_PLATFORM_AUDIENCE", "TERRARIUM_PLATFORM_AUDIENCE"),
       },
       { dispatcher: lazyDispatcher },
     );

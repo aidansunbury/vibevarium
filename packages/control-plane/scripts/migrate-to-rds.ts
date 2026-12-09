@@ -20,7 +20,7 @@
  * At swap time the PGlite store held exactly 2 registry rows (tickets, notes —
  * re-registrable in seconds through the normal /apps + /discover flow) and
  * ZERO integrations / connections / providers. Re-scaffolding the two apps was
- * the cheaper and cleaner path; see DB-SPIKE.md "Migration choice".
+ * the cheaper and cleaner path.
  */
 import { PGlite } from "@electric-sql/pglite";
 import postgres from "postgres";

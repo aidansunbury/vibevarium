@@ -75,10 +75,10 @@ export const decodeActorHeader = (raw: string | undefined): Actor | undefined =>
 };
 
 export const isEdgeMode = (env: Record<string, unknown>): boolean =>
-  env["TERRARIUM_EDGE_MODE"] === "on";
+  (env["VIBEVARIUM_EDGE_MODE"] ?? env["TERRARIUM_EDGE_MODE"]) === "on";
 
 const devFallbackActor = (env: Record<string, unknown>): Actor | undefined => {
-  const raw = env["TERRARIUM_DEV_ACTOR"];
+  const raw = env["VIBEVARIUM_DEV_ACTOR"] ?? env["TERRARIUM_DEV_ACTOR"];
   if (typeof raw !== "string" || raw.trim().length === 0) return undefined;
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -103,7 +103,7 @@ const forbidden = (description: string) =>
 
 /**
  * Require a verified platform actor injected by the Edge Dispatch Worker.
- * In local dev (`TERRARIUM_EDGE_MODE !== "on"`), falls back to `TERRARIUM_DEV_ACTOR`
+ * In local dev (`VIBEVARIUM_EDGE_MODE !== "on"`), falls back to `VIBEVARIUM_DEV_ACTOR`
  * if set, or allows an unauthenticated local dev actor so `alchemy dev` works
  * without running Workers for Platforms locally.
  */

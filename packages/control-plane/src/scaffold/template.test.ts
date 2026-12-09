@@ -19,6 +19,9 @@ describe("Cloudflare template features", () => {
   it("writes the selected per-app R2 bucket into the generated deploy config", async () => {
     await withTemplate(async (root) => {
       const withoutR2 = await materializeCloudflareTemplate(root, "demo");
+      expect(withoutR2[".env.example"]).toContain("CLOUDFLARE_ACCOUNT_ID=\n");
+      expect(withoutR2[".env.example"]).toContain("CLOUDFLARE_ZONE_ID=\n");
+      expect(withoutR2[".env.example"]).not.toContain("7bbaa8f97d6ababf1a5e29eb79491ce3");
       expect(withoutR2[".env.example"]).not.toContain("R2_BUCKET_NAME");
 
       const withR2 = await materializeCloudflareTemplate(root, "demo", ["r2"]);

@@ -18,7 +18,7 @@ export const DEFAULT_ALLOWED_WORKFLOW_REF = "aidansunbury/vibevarium/.github/wor
 export interface GitHubOidcConfig {
   /** Expected JWT audience (typically the control plane base URL, e.g. https://api.vibevarium.com). */
   readonly audience: string;
-  /** Expected GitHub org/owner (e.g. terrarium-sandbox). */
+  /** Expected GitHub org/owner (e.g. acme-internal). */
   readonly repositoryOwner: string;
   /** Trusted reusable workflow ref pinned in `job_workflow_ref` (exact match). */
   readonly allowedWorkflowRef: string;

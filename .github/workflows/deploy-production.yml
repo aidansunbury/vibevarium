@@ -15,10 +15,14 @@ permissions:
 
 env:
   CI: true
-  TERRARIUM_DOMAIN: ${{ vars.TERRARIUM_DOMAIN }}
+  ALCHEMY_STAGE: ${{ vars.ALCHEMY_STAGE }}
+  VIBEVARIUM_DOMAIN: ${{ vars.VIBEVARIUM_DOMAIN || vars.TERRARIUM_DOMAIN }}
   CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
   CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+  CLOUDFLARE_WORKERS_SUBDOMAIN: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  GITHUB_ORG: ${{ vars.GITHUB_ORG }}
+  GITHUB_APP_INSTALLATION_ID: ${{ vars.GITHUB_APP_INSTALLATION_ID }}
   ACM_CERTIFICATE_ARN: ${{ vars.ACM_CERTIFICATE_ARN }}
   CASDOOR_ADMIN_PASSWORD_ARN: ${{ vars.CASDOOR_ADMIN_PASSWORD_ARN }}
   CLOUDFLARE_API_TOKEN_ARN: ${{ vars.CLOUDFLARE_API_TOKEN_ARN }}
@@ -117,15 +121,16 @@ jobs:
       - name: Deploy production
         working-directory: packages/infra
         run: |
+          : "${ALCHEMY_STAGE:?Set repository variable ALCHEMY_STAGE before deploying}"
           export EDGE_GATEWAY_SECRET="$(aws secretsmanager get-secret-value \
             --secret-id /vibevarium/prod/EDGE_GATEWAY_SECRET \
             --query 'SecretString' --output text)"
           echo "::add-mask::$EDGE_GATEWAY_SECRET"
           export CLOUDFLARE_DISPATCH_NAMESPACE="vibevarium-apps"
-          export CONTROL_PLANE_BASE_URL="https://api.${TERRARIUM_DOMAIN}"
-          export TERRARIUM_ISSUER="https://auth.${TERRARIUM_DOMAIN}/orgs/vibevarium"
-          export PLATFORM_OIDC_AUDIENCE="https://api.${TERRARIUM_DOMAIN}/mcp"
-          pnpm exec alchemy deploy --config ./src/main-ecs.ts --stage live_aidan --yes
+          export CONTROL_PLANE_BASE_URL="https://api.${VIBEVARIUM_DOMAIN}"
+          export VIBEVARIUM_ISSUER="https://auth.${VIBEVARIUM_DOMAIN}/orgs/vibevarium"
+          export PLATFORM_OIDC_AUDIENCE="https://api.${VIBEVARIUM_DOMAIN}/mcp"
+          pnpm exec alchemy deploy --config ./src/main-ecs.ts --stage "$ALCHEMY_STAGE" --yes
 
       - name: Initialize databases
         run: node --experimental-strip-types packages/infra/scripts/bootstrap-database.ts
@@ -148,7 +153,8 @@ jobs:
       - name: Report ECS rollout failures
         if: failure()
         run: |
-          cluster=$(aws ecs list-clusters --query "clusterArns[?contains(@, 'vibevariumecs-cluster-live-aidan-')] | [0]" --output text)
+          stage_slug="${ALCHEMY_STAGE//_/-}"
+          cluster=$(aws ecs list-clusters --query "clusterArns[?contains(@, 'vibevariumecs-cluster-${stage_slug}-')] | [0]" --output text)
           if [[ -z "$cluster" || "$cluster" == "None" ]]; then exit 0; fi
           for service in $(aws ecs list-services --cluster "$cluster" --query 'serviceArns[]' --output text); do
             aws ecs describe-services --cluster "$cluster" --services "$service" \

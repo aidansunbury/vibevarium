@@ -1,7 +1,7 @@
 /**
  * Platform event hooks seam (docs/internal/events.md), vendored into generated apps.
  *
- * Off by default. Setting TERRARIUM_EVENTS_SECRET turns it on: the app exposes
+ * Off by default. Setting VIBEVARIUM_EVENTS_SECRET (legacy alias: TERRARIUM_EVENTS_SECRET) turns it on: the app exposes
  * `POST /hooks/platform`, where the control plane delivers events the app
  * subscribed to. Every delivery is signed by the platform (Standard Webhooks
  * shape): `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<hex>`
@@ -67,7 +67,7 @@ const invalid = (description: string) =>
 
 /**
  * The /hooks/platform route. Returns undefined when the events seam is off
- * (no TERRARIUM_EVENTS_SECRET) so the worker falls through to its normal 404;
+ * (no VIBEVARIUM_EVENTS_SECRET) so the worker falls through to its normal 404;
  * the app's `onEvent` receives the verified envelope.
  */
 export const platformHookRoute = (
@@ -106,6 +106,6 @@ export const platformHookRoute = (
 
 /** Read the events secret from the worker environment; undefined means off. */
 export const eventsSecretFromEnv = (env: Record<string, unknown>): string | undefined => {
-  const secret = env.TERRARIUM_EVENTS_SECRET;
+  const secret = env.VIBEVARIUM_EVENTS_SECRET ?? env.TERRARIUM_EVENTS_SECRET;
   return typeof secret === "string" && secret.length > 0 ? secret : undefined;
 };

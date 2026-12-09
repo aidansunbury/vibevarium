@@ -1,5 +1,6 @@
 {
   "name": "@vibevarium/template",
+  "description": "Local Node test and dev fixture app (tickets). Production apps are materialized from packages/template-cloudflare.",
   "version": "0.0.1",
   "private": true,
   "type": "module",

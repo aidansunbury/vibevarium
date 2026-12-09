@@ -15,7 +15,7 @@
  * Optional env knobs:
  *   APP_NAME (tickets)          sample app name
  *   DATABASE_PATH               PGlite dir (default packages/control-plane/.data/dev-control-plane)
- *   TERRARIUM_SUPERADMINS       comma-separated subs (default dev-admin)
+ *   VIBEVARIUM_SUPERADMINS      comma-separated subs (default dev-admin; legacy TERRARIUM_SUPERADMINS)
  *   DEV_ALLOW_CLOUD_ENV=1       keep cloud env vars (CLOUDFLARE_*, AXIOM_*, etc.) from shell
  */
 import { DEFAULT_DEV_USERS, startDevIssuer } from "@vibevarium/dev-issuer";
@@ -46,7 +46,7 @@ const CONTROL_AUDIENCE = `https://api.${DOMAIN}/mcp`;
 const APP_AUDIENCE = `${APP_NAME}.${DOMAIN}`;
 const GUI_APP_ID = "vibevarium-local-gui";
 const APP_SECRET = process.env.APP_SECRET ?? "dev-tickets-secret";
-const SUPERADMINS = process.env.TERRARIUM_SUPERADMINS ?? "dev-admin";
+const SUPERADMINS = process.env.VIBEVARIUM_SUPERADMINS ?? process.env.TERRARIUM_SUPERADMINS ?? "dev-admin";
 
 const CLOUD_ENV_KEYS = [
   "DATABASE_URL",
@@ -58,7 +58,6 @@ const CLOUD_ENV_KEYS = [
   "CLOUDFLARE_ACCOUNT_ID",
   "CLOUDFLARE_ZONE_ID",
   "CLOUDFLARE_WORKERS_SUBDOMAIN",
-  "ROUTER_KV_NAMESPACE_ID",
   "GITHUB_APP_ID",
   "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_APP_PRIVATE_KEY_PATH",
@@ -378,12 +377,12 @@ const controlPlane = spawn(
       DISCOVERY_TIMEOUT_MS: "10000",
       CALL_TIMEOUT_MS: "10000",
       DISCOVERY_TOKEN: discoveryToken,
-      TERRARIUM_DOMAIN: DOMAIN,
-      TERRARIUM_AUTH_PROVIDER: "casdoor",
-      TERRARIUM_DEPLOY_TARGETS: "none",
+      VIBEVARIUM_DOMAIN: DOMAIN,
+      VIBEVARIUM_AUTH_PROVIDER: "casdoor",
+      VIBEVARIUM_DEPLOY_TARGETS: "none",
       GIT_PROVIDER: "local",
       CASDOOR_ISSUER: authUrl,
-      TERRARIUM_ISSUER: authUrl,
+      VIBEVARIUM_ISSUER: authUrl,
       PLATFORM_OIDC_AUDIENCE: CONTROL_AUDIENCE,
       GUI_APP_ID,
       GUI_APP_SECRET: devSecrets.guiAppSecret,
@@ -391,7 +390,7 @@ const controlPlane = spawn(
       CONNECTIONS_TOKEN_ENCRYPTION_KEY: devSecrets.connectionsTokenEncryptionKey,
       TELEMETRY_PROVIDER: "memory",
       TELEMETRY_SIGNING_SECRET: devSecrets.telemetrySigningSecret,
-      TERRARIUM_SUPERADMINS: SUPERADMINS,
+      VIBEVARIUM_SUPERADMINS: SUPERADMINS,
       APP_SECRETS: JSON.stringify({ [APP_NAME]: APP_SECRET }),
     },
     stdio: ["ignore", "inherit", "inherit"],
@@ -408,9 +407,9 @@ const app = spawn(
       ...baseEnv,
       APP_NAME,
       PORT: String(appPort),
-      TERRARIUM_AUTH: "on",
-      TERRARIUM_ISSUER: authUrl,
-      TERRARIUM_AUDIENCE: APP_AUDIENCE,
+      VIBEVARIUM_AUTH: "on",
+      VIBEVARIUM_ISSUER: authUrl,
+      VIBEVARIUM_AUDIENCE: APP_AUDIENCE,
     },
     stdio: ["ignore", "inherit", "inherit"],
   },
@@ -516,7 +515,7 @@ console.log(`
   - Linus Torvalds (sub: dev-outsider) External user
 
 [dev] Worktree-isolated CLI env (optional):
-  TERRARIUM_CONFIG_DIR="${cliConfigDir}" \\
+  VIBEVARIUM_CONFIG_DIR="${cliConfigDir}" \\
   PLATFORM_CONTROL_PLANE_URL="${guiUrl}" \\
   PLATFORM_OIDC_ISSUER="${authUrl}" \\
   PLATFORM_OIDC_AUDIENCE="${CONTROL_AUDIENCE}" \\

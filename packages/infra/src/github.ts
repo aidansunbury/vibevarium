@@ -5,9 +5,7 @@ import * as Alchemy from "alchemy";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-
-const owner = "aidansunbury";
-const repository = "vibevarium";
+import * as Option from "effect/Option";
 
 /** One-shot, admin-run stack for the credentials and variables used by GitHub Actions. */
 export default Alchemy.Stack(
@@ -17,15 +15,30 @@ export default Alchemy.Stack(
     state: AWS.state(),
   },
   Effect.gen(function* () {
-    const accountId = yield* Config.String("CLOUDFLARE_ACCOUNT_ID");
-    const zoneId = yield* Config.String("CLOUDFLARE_ZONE_ID");
-    const region = yield* Config.String("AWS_REGION");
+    const owner = yield* Config.NonEmptyString("GITHUB_REPOSITORY_OWNER");
+    const repository = yield* Config.NonEmptyString("GITHUB_REPOSITORY_NAME");
+    const numericSubject = yield* Config.option(Config.NonEmptyString("GITHUB_OIDC_NUMERIC_SUBJECT"));
+    const accountId = yield* Config.NonEmptyString("CLOUDFLARE_ACCOUNT_ID");
+    const zoneId = yield* Config.NonEmptyString("CLOUDFLARE_ZONE_ID");
+    const workersSubdomain = yield* Config.NonEmptyString("CLOUDFLARE_WORKERS_SUBDOMAIN");
+    const githubOrg = yield* Config.NonEmptyString("GITHUB_ORG");
+    const githubAppInstallationId = yield* Config.NonEmptyString("GITHUB_APP_INSTALLATION_ID");
+    const stage = yield* Config.NonEmptyString("ALCHEMY_STAGE");
+    const domain = yield* Config.NonEmptyString("VIBEVARIUM_DOMAIN").pipe(
+      Config.orElse(() => Config.NonEmptyString("TERRARIUM_DOMAIN")),
+    );
+    const region = yield* Config.NonEmptyString("AWS_REGION");
 
     const oidc = yield* AWS.IAM.OpenIDConnectProvider("GitHubOidc", {
       url: "https://token.actions.githubusercontent.com",
       clientIDList: ["sts.amazonaws.com"],
       thumbprintList: ["6938fd4d98bab03faadb97b34396831e3780aea1"],
     });
+
+    const oidcSubjects = [
+      `repo:${owner}/${repository}:*`,
+      ...(Option.isSome(numericSubject) ? [numericSubject.value] : []),
+    ];
 
     const role = yield* AWS.IAM.Role("GitHubActionsRole", {
       roleName: "vibevarium-github-actions",
@@ -40,11 +53,7 @@ export default Alchemy.Stack(
               "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
             },
             StringLike: {
-              "token.actions.githubusercontent.com:sub": [
-                `repo:${owner}/${repository}:*`,
-                // GitHub's current OIDC subject format uses stable numeric owner/repo IDs.
-                "repo:aidansunbury@64103161/vibevarium@1465974306:*",
-              ],
+              "token.actions.githubusercontent.com:sub": oidcSubjects,
             },
           },
         }],
@@ -86,15 +95,19 @@ export default Alchemy.Stack(
     });
 
     const variables = {
+      ALCHEMY_STAGE: stage,
       AWS_ROLE_ARN: role.roleArn,
       AWS_REGION: region,
       CLOUDFLARE_ACCOUNT_ID: accountId,
       CLOUDFLARE_ZONE_ID: zoneId,
-      TERRARIUM_DOMAIN: yield* Config.String("TERRARIUM_DOMAIN"),
-      ACM_CERTIFICATE_ARN: yield* Config.String("ACM_CERTIFICATE_ARN"),
-      CASDOOR_ADMIN_PASSWORD_ARN: yield* Config.String("CASDOOR_ADMIN_PASSWORD_ARN"),
-      CLOUDFLARE_API_TOKEN_ARN: yield* Config.String("CLOUDFLARE_API_TOKEN_ARN"),
-      SECRETS_POLICY_ARN: yield* Config.String("SECRETS_POLICY_ARN"),
+      CLOUDFLARE_WORKERS_SUBDOMAIN: workersSubdomain,
+      GITHUB_ORG: githubOrg,
+      GITHUB_APP_INSTALLATION_ID: githubAppInstallationId,
+      VIBEVARIUM_DOMAIN: domain,
+      ACM_CERTIFICATE_ARN: yield* Config.NonEmptyString("ACM_CERTIFICATE_ARN"),
+      CASDOOR_ADMIN_PASSWORD_ARN: yield* Config.NonEmptyString("CASDOOR_ADMIN_PASSWORD_ARN"),
+      CLOUDFLARE_API_TOKEN_ARN: yield* Config.NonEmptyString("CLOUDFLARE_API_TOKEN_ARN"),
+      SECRETS_POLICY_ARN: yield* Config.NonEmptyString("SECRETS_POLICY_ARN"),
     };
 
     yield* Effect.forEach(

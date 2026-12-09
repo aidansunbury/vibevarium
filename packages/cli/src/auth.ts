@@ -23,7 +23,7 @@ const ISSUER = (process.env.PLATFORM_OIDC_ISSUER ?? "https://auth.vibevarium.com
 const CLIENT_ID = process.env.CASDOOR_CLI_CLIENT_ID ?? "e0c1d4118c92dcd9167a";
 /** RFC 8707 resource indicator: keeps the access token audience-restricted. */
 const RESOURCE = process.env.PLATFORM_OIDC_AUDIENCE ?? "https://api.vibevarium.com/mcp";
-const LOOPBACK_PORT = Number(process.env.TERRARIUM_CLI_CALLBACK_PORT ?? 8919);
+const LOOPBACK_PORT = Number(process.env.VIBEVARIUM_CLI_CALLBACK_PORT ?? process.env.TERRARIUM_CLI_CALLBACK_PORT ?? 8919);
 const REDIRECT_URI = `http://127.0.0.1:${LOOPBACK_PORT}/callback`;
 // offline_access requests a refresh token alongside the OIDC identity claims.
 const SCOPES = "openid profile email offline_access";
@@ -339,7 +339,7 @@ export const ssoProtocolHttp = (url: string) =>
   ).pipe(Layer.provide(RpcSerialization.layerNdjson));
 
 // ---------------------------------------------------------------------------
-// Dev-issuer fallback (local development without the hosted Logto). Enabled
+// Dev-issuer fallback (local development without a hosted OIDC provider). Enabled
 // only by env switch so production behavior is the live flow by default.
 // ---------------------------------------------------------------------------
 const DevTokenResponse = Schema.Struct({
