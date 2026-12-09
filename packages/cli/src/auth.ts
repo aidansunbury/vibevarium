@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, createHash } from "node:crypto";
 import * as CliError from "effect/cli/CliError";
 import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
@@ -13,17 +14,19 @@ import * as Option from "effect/Option";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Schema from "effect/Schema";
-import { authFile, directoryFile, readJsonFile, writeJsonFile } from "./config.ts";
+import { authFile, controlPlaneUrl, directoryFile, readJsonFile, writeJsonFile } from "./config.ts";
+import { formatExpiry, formatKeyValues, jsonFlag, printJson } from "./format.ts";
+import { cliName } from "./name.ts";
 
 // ---------------------------------------------------------------------------
-// OIDC client configuration (Casdoor). The CLI is a native/public application:
-// no client secret, PKCE only. Defaults are the live tenant; overridable by env.
+// OIDC client configuration. The CLI is a native/public application:
+// no client secret, PKCE only. Defaults target production; overridable by env.
 // ---------------------------------------------------------------------------
-const ISSUER = (process.env.PLATFORM_OIDC_ISSUER ?? "https://auth.vibevarium.com/orgs/vibevarium").replace(/\/+$/, "");
-const CLIENT_ID = process.env.CASDOOR_CLI_CLIENT_ID ?? "e0c1d4118c92dcd9167a";
+const ISSUER = (process.env.VIBEVARIUM_OIDC_ISSUER ?? "https://auth.vibevarium.com/orgs/vibevarium").replace(/\/+$/, "");
+const CLIENT_ID = process.env.VIBEVARIUM_OIDC_CLIENT_ID ?? "e0c1d4118c92dcd9167a";
 /** RFC 8707 resource indicator: keeps the access token audience-restricted. */
-const RESOURCE = process.env.PLATFORM_OIDC_AUDIENCE ?? "https://api.vibevarium.com/mcp";
-const LOOPBACK_PORT = Number(process.env.VIBEVARIUM_CLI_CALLBACK_PORT ?? process.env.TERRARIUM_CLI_CALLBACK_PORT ?? 8919);
+const RESOURCE = process.env.VIBEVARIUM_OIDC_AUDIENCE ?? "https://api.vibevarium.com/mcp";
+const LOOPBACK_PORT = Number(process.env.VIBEVARIUM_CLI_CALLBACK_PORT ?? 8919);
 const REDIRECT_URI = `http://127.0.0.1:${LOOPBACK_PORT}/callback`;
 // offline_access requests a refresh token alongside the OIDC identity claims.
 const SCOPES = "openid profile email offline_access";
@@ -46,6 +49,8 @@ export type CachedSession = typeof CachedSession.Type;
 const userError = (message: string, cause: unknown = message) =>
   new CliError.UserError({ cause, userMessage: message });
 
+const loginHint = `run \`${cliName} login\``;
+
 const decodeSession = Schema.decodeUnknownSync(CachedSession);
 
 const loadSession = async (): Promise<CachedSession> => {
@@ -53,12 +58,12 @@ const loadSession = async (): Promise<CachedSession> => {
   try {
     value = await readJsonFile(authFile);
     if (value === undefined) {
-      throw new Error("No cached SSO session; run platform login.");
+      throw new Error(`Not logged in; ${loginHint}.`);
     }
     return decodeSession(value);
   } catch (error) {
-    if (error instanceof Error && error.message.includes("run platform login")) throw error;
-    throw new Error("Cached SSO session is unreadable; run platform login.", { cause: error });
+    if (error instanceof Error && error.message.includes(loginHint)) throw error;
+    throw new Error(`Cached SSO session is unreadable; ${loginHint}.`, { cause: error });
   }
 };
 
@@ -97,8 +102,12 @@ const fetchDiscovery = async (): Promise<Discovery> => {
  * resource server / control plane side). */
 const decodeJwtPayload = (token: string): Record<string, unknown> => {
   const [, payload] = token.split(".");
+  if (payload === undefined) return {};
   return JSON.parse(Buffer.from(payload, "base64url").toString()) as Record<string, unknown>;
 };
+
+const nonEmptyString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 
 // ---------------------------------------------------------------------------
 // Token exchange / refresh against the token endpoint
@@ -137,9 +146,9 @@ const sessionFromTokens = (
   if (typeof claims.sub !== "string" || claims.sub === "") throw new Error("ID token has no sub claim");
   const subject = claims.sub;
   const name =
-    (claims.name as string | undefined) ??
-    (claims.preferred_username as string | undefined) ??
-    (claims.username as string | undefined) ??
+    nonEmptyString(claims.name) ??
+    nonEmptyString(claims.preferred_username) ??
+    nonEmptyString(claims.username) ??
     subject;
   return {
     version: 2,
@@ -194,7 +203,7 @@ const waitForCallback = (state: string): Promise<{ code: string }> =>
       const errorDescription = url.searchParams.get("error_description");
       if (error !== null) {
         response.writeHead(400, { "content-type": "text/html" }).end(
-          "<p>Sign-in failed. You can close this tab and retry <code>platform login</code>.</p>",
+          `<p>Sign-in failed. You can close this tab and retry <code>${cliName} login</code>.</p>`,
         );
         server.close();
         reject(new Error(`${error}: ${errorDescription ?? ""}`));
@@ -203,7 +212,7 @@ const waitForCallback = (state: string): Promise<{ code: string }> =>
       if (url.searchParams.get("state") !== state) {
         response.writeHead(400).end("state mismatch");
         server.close();
-        reject(new Error("Callback state mismatch — possible CSRF; retry platform login."));
+        reject(new Error(`Callback state mismatch — possible CSRF; retry \`${cliName} login\`.`));
         return;
       }
       const code = url.searchParams.get("code");
@@ -261,7 +270,7 @@ const liveLogin = async (): Promise<CachedSession> => {
 const refreshSession = async (session: CachedSession): Promise<CachedSession> => {
   if (session.refreshToken === undefined) {
     throw new Error(
-      `SSO token expired at ${new Date(session.expiresAt).toISOString()} and no refresh token is cached; run platform login.`,
+      `SSO token expired at ${new Date(session.expiresAt).toISOString()} and no refresh token is cached; ${loginHint}.`,
     );
   }
   try {
@@ -276,7 +285,7 @@ const refreshSession = async (session: CachedSession): Promise<CachedSession> =>
     return next;
   } catch (error) {
     throw new Error(
-      `SSO token refresh failed (${error instanceof Error ? error.message : String(error)}); run platform login.`,
+      `SSO token refresh failed (${error instanceof Error ? error.message : String(error)}); ${loginHint}.`,
       { cause: error },
     );
   }
@@ -291,7 +300,7 @@ export const requireSession = Effect.tryPromise({
     return session;
   },
   catch: (cause) =>
-    userError(cause instanceof Error ? cause.message : "SSO session unavailable; run platform login.", cause),
+    userError(cause instanceof Error ? cause.message : `SSO session unavailable; ${loginHint}.`, cause),
 });
 
 /** Non-failing session lookup for startup discovery (returns None when logged out). */
@@ -339,8 +348,8 @@ export const ssoProtocolHttp = (url: string) =>
   ).pipe(Layer.provide(RpcSerialization.layerNdjson));
 
 // ---------------------------------------------------------------------------
-// Dev-issuer fallback (local development without a hosted OIDC provider). Enabled
-// only by env switch so production behavior is the live flow by default.
+// Dev-issuer fallback (local development without a hosted IdP). Enabled only
+// when VIBEVARIUM_AUTH_MODE=dev so production behavior is live PKCE by default.
 // ---------------------------------------------------------------------------
 const DevTokenResponse = Schema.Struct({
   access_token: Schema.String,
@@ -350,10 +359,10 @@ const DevTokenResponse = Schema.Struct({
 const decodeDevToken = Schema.decodeUnknownSync(DevTokenResponse);
 
 const mintDevSession = async (): Promise<CachedSession> => {
-  const issuer = (process.env.PLATFORM_OIDC_ISSUER ?? "http://127.0.0.1:4010").replace(/\/+$/, "");
-  const audience = process.env.PLATFORM_OIDC_AUDIENCE ?? "my-app";
-  const subject = process.env.PLATFORM_DEV_SUB ?? "user-1";
-  const name = process.env.PLATFORM_DEV_NAME ?? "Ada";
+  const issuer = (process.env.VIBEVARIUM_OIDC_ISSUER ?? "http://127.0.0.1:4010").replace(/\/+$/, "");
+  const audience = process.env.VIBEVARIUM_OIDC_AUDIENCE ?? "my-app";
+  const subject = process.env.VIBEVARIUM_DEV_SUB ?? "user-1";
+  const name = process.env.VIBEVARIUM_DEV_NAME ?? "Ada";
   const query = new URLSearchParams({ sub: subject, name, aud: audience });
   const response = await fetch(`${issuer}/dev/token?${query}`);
   const body: unknown = await response.json();
@@ -380,20 +389,16 @@ const mintDevSession = async (): Promise<CachedSession> => {
 // ---------------------------------------------------------------------------
 export const login = Command.make("login", {}, () =>
   Effect.gen(function* () {
-    const useDevIssuer = process.env.PLATFORM_AUTH_MODE === "dev";
+    const useDevIssuer = process.env.VIBEVARIUM_AUTH_MODE === "dev";
     const session = yield* Effect.tryPromise({
       try: useDevIssuer ? mintDevSession : liveLogin,
       catch: (cause) => userError(`Login failed: ${cause instanceof Error ? cause.message : String(cause)}`, cause),
     });
     yield* Console.log(
-      `Logged in as ${session.name} (${session.subject}); token expires ${new Date(session.expiresAt).toISOString()}.`,
+      `Logged in as ${session.name} (${formatExpiry(session.expiresAt)}).`,
     );
   }),
-).pipe(
-  Command.withDescription(
-    "Log in via the OIDC issuer (loopback PKCE against Casdoor; PLATFORM_AUTH_MODE=dev uses the local dev issuer)",
-  ),
-);
+).pipe(Command.withDescription("Sign in to Vibevarium in your browser"));
 
 export const logout = Command.make("logout", {}, () =>
   Effect.gen(function* () {
@@ -422,29 +427,102 @@ export const logout = Command.make("logout", {}, () =>
       },
       catch: (cause) => userError(`Logout failed: ${String(cause)}`, cause),
     });
-    yield* Console.log("Logged out; cached SSO token removed.");
+    yield* Console.log("Logged out; cached credentials cleared.");
   }),
-).pipe(Command.withDescription("Revoke and remove the cached SSO session"));
+).pipe(Command.withDescription("Sign out and remove cached credentials"));
 
-export const whoami = Command.make("whoami", {}, () =>
+const verifyWithControlPlane = (session: CachedSession) =>
   Effect.gen(function* () {
-    const session = yield* requireSession;
-    const claims = session.idToken !== undefined ? decodeJwtPayload(session.idToken) : {};
-    yield* Console.log(
-      JSON.stringify(
-        {
-          subject: session.subject,
-          name: session.name,
-          issuer: session.issuer,
-          audience: session.audience,
-          expiresAt: new Date(session.expiresAt).toISOString(),
-          claims,
-        },
-        null,
-        2,
-      ),
+    const client = yield* HttpClient.HttpClient;
+    const request = HttpClientRequest.get(`${controlPlaneUrl}/whoami`).pipe(
+      HttpClientRequest.setHeader("Authorization", `${session.tokenType} ${session.accessToken}`),
     );
-  }),
-).pipe(Command.withDescription("Show the cached SSO identity (ID-token claims) without printing the access token"));
+    const response = yield* client.execute(request).pipe(
+      Effect.mapError((cause) => userError(`Could not reach ${controlPlaneUrl}/whoami: ${String(cause)}`, cause)),
+    );
+    const text = yield* response.text.pipe(
+      Effect.mapError((cause) => userError(`Could not read /whoami response: ${String(cause)}`, cause)),
+    );
+    if (response.status >= 400) {
+      return yield* userError(`Control plane rejected session (HTTP ${response.status}): ${text.slice(0, 200)}`);
+    }
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return { status: response.status };
+    }
+  });
+
+export const whoami = Command.make(
+  "whoami",
+  {
+    json: jsonFlag,
+    claims: Flag.Boolean("claims").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Print the raw decoded ID-token JWT claims"),
+    ),
+    verify: Flag.Boolean("verify").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Verify the cached session live against the control plane"),
+    ),
+  },
+  ({ json, claims: showClaims, verify }) =>
+    Effect.gen(function* () {
+      const session = yield* requireSession;
+      const decodedClaims = session.idToken !== undefined ? decodeJwtPayload(session.idToken) : {};
+      const email = nonEmptyString(decodedClaims.email);
+      const displayName = nonEmptyString(decodedClaims.displayName);
+      const isAdmin = decodedClaims.isAdmin === true ? true : undefined;
+      const tag = nonEmptyString(decodedClaims.tag);
+      const verified = verify ? yield* verifyWithControlPlane(session) : undefined;
+
+      if (showClaims) {
+        yield* printJson(decodedClaims);
+        return;
+      }
+
+      const summary = {
+        user: session.name,
+        ...(displayName !== undefined && displayName !== session.name ? { displayName } : {}),
+        ...(email !== undefined ? { email } : {}),
+        subject: session.subject,
+        ...(isAdmin !== undefined ? { isAdmin } : {}),
+        ...(tag !== undefined ? { tag } : {}),
+        controlPlaneUrl,
+        issuer: session.issuer,
+        audience: session.audience,
+        expiresAt: new Date(session.expiresAt).toISOString(),
+        ...(verified !== undefined ? { verified } : {}),
+      };
+
+      if (json) {
+        yield* printJson(summary);
+        return;
+      }
+
+      const userLine =
+        displayName !== undefined && displayName !== session.name
+          ? email !== undefined
+            ? `${displayName} (${session.name}, ${email})`
+            : `${displayName} (${session.name})`
+          : email !== undefined
+            ? `${session.name} (${email})`
+            : session.name;
+
+      const roleParts = [isAdmin ? "admin" : undefined, tag].filter((part): part is string => part !== undefined);
+      const roleLine = roleParts.length > 0 ? roleParts.join(", ") : undefined;
+
+      yield* Console.log(
+        formatKeyValues([
+          ["User", userLine],
+          ["Subject", session.subject],
+          ["Role", roleLine],
+          ["Control plane", controlPlaneUrl],
+          ["Issuer", session.issuer],
+          ["Session", `${formatExpiry(session.expiresAt)}${verified !== undefined ? " — verified" : ""}`],
+        ]),
+      );
+    }),
+).pipe(Command.withDescription("Show your current signed-in account and session"));
 
 export const authCommands = [login, logout, whoami] as const;

@@ -7,7 +7,7 @@ import { CheckIcon, CopyIcon, type Icon, PlugIcon, TerminalIcon, XIcon } from "@
 import { API_ORIGIN } from "../api";
 
 export const CLI_INSTALL_CMD = "curl -fsSL https://github.com/aidansunbury/vibevarium/releases/latest/download/install.sh | sh";
-const CLI_LOGIN_CMD = "vibevarium login\nvibevarium whoami";
+const CLI_LOGIN_CMD = "vibevarium login\nvibevarium whoami\nvibevarium apps";
 
 export const getMcpUrl = (): string => {
   const origin = (API_ORIGIN || globalThis.location?.origin || "https://api.vibevarium.com").replace(/\/+$/, "");
@@ -149,7 +149,7 @@ export const CliInstallDialog = setupDialog(
     { label: "1. Download and install", code: CLI_INSTALL_CMD },
     { label: "2. Sign in and verify", code: CLI_LOGIN_CMD },
   ],
-  "Supports macOS (arm64, x64) and Linux (x64). If the repository is private, install the gh CLI and run gh auth login first.",
+  "Supports macOS (arm64, x64) and Linux (x64). Run `vibevarium upgrade` later to update in place.",
 );
 
 export const McpConnectDialog = setupDialog(

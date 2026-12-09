@@ -20,7 +20,17 @@ import { controlPlaneUrl } from "./config.ts";
 import type { DirectoryTool } from "./discovery.ts";
 import { cliVersion } from "./version.ts";
 
-const RESERVED_TOP_LEVEL = new Set(["control", "login", "logout", "whoami", "sync"]);
+export const RESERVED_TOP_LEVEL = new Set([
+  "control",
+  "login",
+  "logout",
+  "whoami",
+  "apps",
+  "tools",
+  "connections",
+  "sync",
+  "upgrade",
+]);
 
 const userError = (message: string, cause: unknown = message) =>
   new CliError.UserError({ cause, userMessage: message });
@@ -34,6 +44,23 @@ export const toKebab = (name: string): string =>
     .toLowerCase()
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
+
+/** Deterministically map each tool in an app to its CLI subcommand name. */
+export const assignToolCommandNames = (
+  appTools: ReadonlyArray<DirectoryTool>,
+): ReadonlyArray<{ readonly tool: DirectoryTool; readonly commandName: string }> => {
+  const usedNames = new Set<string>();
+  return appTools.map((tool) => {
+    const base = toKebab(tool.remoteName) || tool.remoteName;
+    let name = base;
+    let suffix = 2;
+    while (usedNames.has(name)) {
+      name = `${base}-${suffix++}`;
+    }
+    usedNames.add(name);
+    return { tool, commandName: name };
+  });
+};
 
 interface JsonSchemaObject {
   readonly type?: string | ReadonlyArray<string> | undefined;
@@ -123,7 +150,7 @@ const callMcpTool = (
 ) =>
   Effect.gen(function* () {
     const headers: Record<string, string> = {};
-    if (process.env.PLATFORM_AUTH_MODE !== "none") {
+    if (process.env.VIBEVARIUM_AUTH_MODE !== "none") {
       const session = yield* requireSession;
       headers["authorization"] = `${session.tokenType} ${session.accessToken}`;
     }
@@ -308,22 +335,14 @@ export const buildAppCommands = (tools: ReadonlyArray<DirectoryTool>) => {
 
   const appCommands = [];
   for (const [appName, appTools] of [...byApp.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
-    const usedNames = new Set<string>();
-    const subcommands = appTools.map((tool) => {
-      const base = toKebab(tool.remoteName) || tool.remoteName;
-      let name = base;
-      let suffix = 2;
-      while (usedNames.has(name)) {
-        name = `${base}-${suffix++}`;
-      }
-      usedNames.add(name);
-      return buildToolCommand(tool, name);
-    });
+    const assigned = assignToolCommandNames(appTools);
+    const subcommands = assigned.map(({ tool, commandName }) => buildToolCommand(tool, commandName));
     const staleCount = appTools.filter((tool) => tool.stale === true).length;
+    const toolNoun = appTools.length === 1 ? "tool" : "tools";
     const description =
       staleCount === appTools.length
-        ? `${appName} tools (currently stale — app unreachable on last discovery)`
-        : `${appName} tools (dynamically discovered via control plane)`;
+        ? `${appName} (${appTools.length} ${toolNoun}, stale — unreachable on last check)`
+        : `${appName} (${appTools.length} ${toolNoun})`;
     appCommands.push(
       Command.make(appName).pipe(
         Command.withSubcommands(subcommands),

@@ -2,13 +2,16 @@ name: cli-release
 
 on:
   push:
-    tags:
-      - "cli-v*"
+    branches:
+      - main
+    paths:
+      - "packages/cli/**"
+      - ".github/workflows/cli-release.yml"
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to stamp (must match packages/cli src/version.ts + package.json)"
-        required: true
+        description: "Version to stamp (optional; defaults to packages/cli/package.json)"
+        required: false
         type: string
 
 permissions:
@@ -23,46 +26,66 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/cli-v* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/cli-v}"
-          else
+          if [[ -n "${{ inputs.version }}" ]]; then
             VERSION="${{ inputs.version }}"
+          else
+            VERSION="$(node -p "require('./packages/cli/package.json').version")"
           fi
           if [[ -z "${VERSION}" ]]; then
-            echo "No version resolved (tag cli-v* or workflow_dispatch input.version required)" >&2
+            echo "No version resolved" >&2
             exit 1
           fi
           if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
             echo "Version '${VERSION}' is not a valid semver" >&2
             exit 1
           fi
+          TAG="cli-v${VERSION}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Building CLI version ${VERSION}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          # On main branch pushes, only cut a release when this version has not been released yet.
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            if gh release view "${TAG}" > /dev/null 2>&1; then
+              echo "Release ${TAG} already exists; skipping automatic release (bump packages/cli version to publish)."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "Building CLI version ${VERSION} (${TAG})"
 
       - name: Setup pnpm
+        if: steps.version.outputs.should_release == 'true'
         uses: pnpm/action-setup@v4
 
       - name: Setup Node
+        if: steps.version.outputs.should_release == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "26"
           cache: pnpm
 
       - name: Setup bun
+        if: steps.version.outputs.should_release == 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.8"
 
       - name: Install dependencies
+        if: steps.version.outputs.should_release == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Build release artifacts
+        if: steps.version.outputs.should_release == 'true'
         working-directory: packages/cli
         run: node --experimental-strip-types scripts/build.ts --version "${{ steps.version.outputs.version }}"
 
       - name: Generate install.sh
+        if: steps.version.outputs.should_release == 'true'
         working-directory: packages/cli
         shell: bash
         env:
@@ -74,10 +97,11 @@ jobs:
           chmod +x dist/install.sh
 
       - name: Create GitHub Release
+        if: steps.version.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TAG: cli-v${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
           TITLE: Vibevarium CLI v${{ steps.version.outputs.version }}
         working-directory: packages/cli/dist
         shell: bash
@@ -87,7 +111,12 @@ jobs:
 
           ## Install
           \`\`\`sh
-          curl -fsSL https://github.com/${REPO}/releases/download/${TAG}/install.sh | sh
+          curl -fsSL https://github.com/${REPO}/releases/latest/download/install.sh | sh
+          \`\`\`
+
+          ## Upgrade
+          \`\`\`sh
+          vibevarium upgrade
           \`\`\`
 
           Binaries: linux-x64, darwin-arm64, darwin-x64 (with .sha256 checksums).
@@ -98,7 +127,7 @@ jobs:
 
           if gh release view "${TAG}" > /dev/null 2>&1; then
             gh release upload "${TAG}" "${files[@]}" --clobber
-            gh release edit "${TAG}" --title "${TITLE}" --notes-file notes.md
+            gh release edit "${TAG}" --title "${TITLE}" --notes-file notes.md --latest
           else
-            gh release create "${TAG}" "${files[@]}" --title "${TITLE}" --notes-file notes.md
+            gh release create "${TAG}" "${files[@]}" --target "${GITHUB_SHA}" --title "${TITLE}" --notes-file notes.md --latest
           fi

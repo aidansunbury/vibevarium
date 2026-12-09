@@ -2,7 +2,8 @@
 # Install the Vibevarium CLI from a GitHub Release.
 # @REPO@ and @VERSION@ are substituted by the release workflow.
 #
-# The gh CLI fetches release assets and supports private forks.
+# Uses direct HTTPS download via curl for public repos and falls back to the
+# GitHub CLI (`gh`) for private forks.
 set -eu
 
 REPO="@REPO@"
@@ -22,14 +23,8 @@ case "${arch}" in
   arm64 | aarch64) target_arch="arm64" ;;
   *) echo "Unsupported architecture: ${arch}" >&2; exit 1 ;;
 esac
-cli_name="${VIBEVARIUM_CLI_NAME:-${TERRARIUM_CLI_NAME:-vibevarium}}"
+cli_name="${VIBEVARIUM_CLI_NAME:-vibevarium}"
 artifact="${cli_name}-${target_os}-${target_arch}"
-
-if ! command -v gh > /dev/null 2>&1; then
-  echo "The gh CLI is required to install ${cli_name}." >&2
-  echo "Install it from https://cli.github.com and run 'gh auth login', then retry." >&2
-  exit 1
-fi
 
 # --- pick an install dir ---------------------------------------------------
 if [ -w /usr/local/bin ]; then
@@ -42,13 +37,34 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 
+base_url="https://github.com/${REPO}/releases/download/${TAG}"
 echo "Downloading ${artifact} (v${VERSION})…"
-gh release download "${TAG}" --repo "${REPO}" \
-  --pattern "${artifact}" --pattern "${artifact}.sha256" --dir "${tmp}" --clobber
 
-# --- verify checksum when sha256sum is available ---------------------------
-if command -v sha256sum > /dev/null 2>&1 && [ -f "${tmp}/${artifact}.sha256" ]; then
-  (cd "${tmp}" && sha256sum -c "${artifact}.sha256")
+downloaded=0
+if command -v curl > /dev/null 2>&1; then
+  if curl -fsSL "${base_url}/${artifact}" -o "${tmp}/${artifact}"; then
+    curl -fsSL "${base_url}/${artifact}.sha256" -o "${tmp}/${artifact}.sha256" 2>/dev/null || true
+    downloaded=1
+  fi
+fi
+
+if [ "${downloaded}" -eq 0 ]; then
+  if ! command -v gh > /dev/null 2>&1; then
+    echo "Could not download ${artifact} directly and the gh CLI is not installed." >&2
+    echo "For private repositories, install https://cli.github.com and run 'gh auth login', then retry." >&2
+    exit 1
+  fi
+  gh release download "${TAG}" --repo "${REPO}" \
+    --pattern "${artifact}" --pattern "${artifact}.sha256" --dir "${tmp}" --clobber
+fi
+
+# --- verify checksum when sha256sum or shasum is available -----------------
+if [ -f "${tmp}/${artifact}.sha256" ]; then
+  if command -v sha256sum > /dev/null 2>&1; then
+    (cd "${tmp}" && sha256sum -c "${artifact}.sha256")
+  elif command -v shasum > /dev/null 2>&1; then
+    (cd "${tmp}" && shasum -a 256 -c "${artifact}.sha256")
+  fi
 fi
 
 install -m 0755 "${tmp}/${artifact}" "${bin_dir}/${cli_name}"

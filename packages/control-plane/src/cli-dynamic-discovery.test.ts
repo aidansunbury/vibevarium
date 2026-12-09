@@ -23,15 +23,16 @@ const runCli = (env: NodeJS.ProcessEnv, args: ReadonlyArray<string>) =>
     encoding: "utf8",
   });
 
-describe("dynamic discovery CLI (Option B)", () => {
+describe("dynamic discovery CLI", () => {
   let issuer: Awaited<ReturnType<typeof startDevIssuer>>;
   let controlPlane: { url: string };
   let scope: Scope.Closeable;
   let configDir: string;
-  const previousSuperadmins = process.env.TERRARIUM_SUPERADMINS;
+  let adminHeaders: Record<string, string>;
+  const previousSuperadmins = process.env.VIBEVARIUM_SUPERADMINS;
 
   beforeAll(async () => {
-    process.env.TERRARIUM_SUPERADMINS = "admin-1";
+    process.env.VIBEVARIUM_SUPERADMINS = "admin-1";
     issuer = await startDevIssuer({ audiences: [AUDIENCE] });
     scope = await Effect.runPromise(Scope.make());
     configDir = await mkdtemp(join(tmpdir(), "vibevarium-cli-dynamic-"));
@@ -60,38 +61,38 @@ describe("dynamic discovery CLI (Option B)", () => {
       await Effect.runPromise(fetchDevToken({ issuer: issuer.issuer, sub: "admin-1", audience: AUDIENCE, name: "Admin" }))
     ).access_token;
 
-    const headers = {
+    adminHeaders = {
       "content-type": "application/json",
       authorization: `Bearer ${adminToken}`,
     };
 
     const r1 = await fetch(`${controlPlane.url}/apps`, {
       method: "POST",
-      headers,
+      headers: adminHeaders,
       body: JSON.stringify({ name: "tickets", url: `${ticketsApp.url}/mcp` }),
     });
     expect(r1.status).toBe(201);
 
     const r2 = await fetch(`${controlPlane.url}/apps`, {
       method: "POST",
-      headers,
+      headers: adminHeaders,
       body: JSON.stringify({ name: "secret-tickets", url: `${secretApp.url}/mcp` }),
     });
     expect(r2.status).toBe(201);
 
-    const disc = await fetch(`${controlPlane.url}/discover`, { method: "POST", headers });
+    const disc = await fetch(`${controlPlane.url}/discover`, { method: "POST", headers: adminHeaders });
     expect(disc.status).toBe(200);
 
     const restrict = await fetch(`${controlPlane.url}/apps/secret-tickets/acl/visibility`, {
       method: "PUT",
-      headers,
+      headers: adminHeaders,
       body: JSON.stringify({ visibility: "restricted" }),
     });
     expect(restrict.status).toBe(200);
 
     const addAlice = await fetch(`${controlPlane.url}/apps/secret-tickets/acl/members`, {
       method: "POST",
-      headers,
+      headers: adminHeaders,
       body: JSON.stringify({ sub: "alice", role: "member" }),
     });
     expect(addAlice.status).toBe(201);
@@ -99,9 +100,9 @@ describe("dynamic discovery CLI (Option B)", () => {
 
   afterAll(async () => {
     if (previousSuperadmins === undefined) {
-      delete process.env.TERRARIUM_SUPERADMINS;
+      delete process.env.VIBEVARIUM_SUPERADMINS;
     } else {
-      process.env.TERRARIUM_SUPERADMINS = previousSuperadmins;
+      process.env.VIBEVARIUM_SUPERADMINS = previousSuperadmins;
     }
     await rm(configDir, { recursive: true, force: true });
     await Effect.runPromise(Scope.close(scope, Exit.void));
@@ -110,20 +111,73 @@ describe("dynamic discovery CLI (Option B)", () => {
 
   const envFor = (sub: string, name: string): NodeJS.ProcessEnv => ({
     ...process.env,
-    TERRARIUM_CONFIG_DIR: configDir,
-    PLATFORM_AUTH_MODE: "dev",
-    PLATFORM_OIDC_ISSUER: issuer.issuer,
-    PLATFORM_OIDC_AUDIENCE: AUDIENCE,
-    PLATFORM_CONTROL_PLANE_URL: controlPlane.url,
-    PLATFORM_DEV_SUB: sub,
-    PLATFORM_DEV_NAME: name,
+    VIBEVARIUM_CONFIG_DIR: configDir,
+    VIBEVARIUM_AUTH_MODE: "dev",
+    VIBEVARIUM_OIDC_ISSUER: issuer.issuer,
+    VIBEVARIUM_OIDC_AUDIENCE: AUDIENCE,
+    VIBEVARIUM_CONTROL_PLANE_URL: controlPlane.url,
+    VIBEVARIUM_DEV_SUB: sub,
+    VIBEVARIUM_DEV_NAME: name,
   });
 
-  it("discovers only authorized apps, executes tools via /mcp, and wipes cache on logout", async () => {
+  it("discovers only authorized apps, formats whoami/apps/tools/connections, executes tools via /mcp, and wipes cache on logout", async () => {
     const bobEnv = envFor("bob", "Bob");
 
     await runCli(bobEnv, ["login"]);
-    const syncRes = await runCli(bobEnv, ["sync"]);
+
+    // whoami: human-readable by default, structured with --json, verified with --verify.
+    const whoamiText = await runCli(bobEnv, ["whoami", "--verify"]);
+    expect(whoamiText.stdout).toContain("User:");
+    expect(whoamiText.stdout).toContain("Bob");
+    expect(whoamiText.stdout).toContain("verified");
+    expect(whoamiText.stdout).not.toContain('"claims"');
+
+    const whoamiJson = JSON.parse((await runCli(bobEnv, ["whoami", "--json"])).stdout) as {
+      user: string;
+      subject: string;
+      controlPlaneUrl: string;
+    };
+    expect(whoamiJson.user).toBe("Bob");
+    expect(whoamiJson.subject).toBe("bob");
+    expect(whoamiJson.controlPlaneUrl).toBe(controlPlane.url);
+
+    // apps: lists only authorized apps in human table and --json.
+    const appsTable = await runCli(bobEnv, ["apps"]);
+    expect(appsTable.stdout).toContain("APP");
+    expect(appsTable.stdout).toContain("tickets");
+    expect(appsTable.stdout).not.toContain("secret-tickets");
+
+    const appsJson = JSON.parse((await runCli(bobEnv, ["apps", "--json"])).stdout) as {
+      apps: Array<{ name: string; toolCount: number }>;
+    };
+    expect(appsJson.apps.map((a) => a.name)).toEqual(["tickets"]);
+    expect(appsJson.apps[0]?.toolCount).toBeGreaterThan(0);
+
+    // tools: lists exact CLI invocations and supports app & --search filters.
+    const toolsTable = await runCli(bobEnv, ["tools"]);
+    expect(toolsTable.stdout).toContain("COMMAND");
+    expect(toolsTable.stdout).toContain("vibevarium tickets tickets-api-open-ticket-send");
+    expect(toolsTable.stdout).not.toContain("secret-tickets");
+
+    const searchedTools = JSON.parse(
+      (await runCli(bobEnv, ["tools", "tickets", "--search", "open-ticket", "--json"])).stdout,
+    ) as { tools: Array<{ app: string; name: string; command: string }> };
+    expect(searchedTools.tools.length).toBeGreaterThan(0);
+    expect(searchedTools.tools.every((t) => t.app === "tickets")).toBe(true);
+
+    // connections + grants: gracefully renders empty state and --json.
+    const connsText = await runCli(bobEnv, ["connections"]);
+    expect(connsText.stdout).toContain("No third-party OAuth accounts connected.");
+    const grantsJson = JSON.parse((await runCli(bobEnv, ["connections", "grants", "--json"])).stdout) as {
+      grants: ReadonlyArray<unknown>;
+    };
+    expect(grantsJson.grants).toEqual([]);
+
+    // sync: human summary by default, JSON with --json.
+    const syncText = await runCli(bobEnv, ["sync"]);
+    expect(syncText.stdout).toContain("Synced 1 app");
+
+    const syncRes = await runCli(bobEnv, ["sync", "--json"]);
     const syncBody = JSON.parse(syncRes.stdout) as {
       apps: Array<{ name: string; toolCount: number }>;
       toolCount: number;
@@ -134,6 +188,15 @@ describe("dynamic discovery CLI (Option B)", () => {
     const directoryPath = join(configDir, "directory.json");
     const mode = (await stat(directoryPath)).mode & 0o777;
     expect(mode).toBe(0o600);
+
+    // control apps list: human table by default, raw JSON with --json.
+    const controlAppsTable = await runCli(bobEnv, ["control", "apps", "list"]);
+    expect(controlAppsTable.stdout).toContain("tickets");
+    expect(controlAppsTable.stdout).not.toContain("oidcClientId");
+    const controlAppsJson = JSON.parse((await runCli(bobEnv, ["control", "apps", "list", "--json"])).stdout) as {
+      apps: Array<{ name: string }>;
+    };
+    expect(controlAppsJson.apps.map((a) => a.name)).toEqual(["tickets"]);
 
     // Invoke OpenTicket using hoisted input flags (--title, --reporter).
     const openedRes = await runCli(bobEnv, [
@@ -196,7 +259,7 @@ describe("dynamic discovery CLI (Option B)", () => {
     const aliceEnv = envFor("alice", "Alice");
 
     await runCli(aliceEnv, ["login"]);
-    const syncRes = await runCli(aliceEnv, ["sync"]);
+    const syncRes = await runCli(aliceEnv, ["sync", "--json"]);
     const syncBody = JSON.parse(syncRes.stdout) as {
       apps: Array<{ name: string }>;
     };
@@ -221,4 +284,15 @@ describe("dynamic discovery CLI (Option B)", () => {
 
     await runCli(aliceEnv, ["logout"]);
   }, 30_000);
+
+  it("rejects registering apps whose names collide with reserved CLI commands", async () => {
+    for (const reserved of ["control", "apps", "tools", "connections", "upgrade"]) {
+      const response = await fetch(`${controlPlane.url}/apps`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({ name: reserved, url: "https://example.com/mcp" }),
+      });
+      expect(response.status).toBe(400);
+    }
+  });
 });

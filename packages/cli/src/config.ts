@@ -4,11 +4,10 @@ import { join } from "node:path";
 import * as Predicate from "effect/Predicate";
 
 export const configDirectory =
-  process.env.VIBEVARIUM_CONFIG_DIR ?? process.env.TERRARIUM_CONFIG_DIR ?? join(homedir(), ".config", "vibevarium");
+  process.env.VIBEVARIUM_CONFIG_DIR ?? join(homedir(), ".config", "vibevarium");
 export const authFile = join(configDirectory, "auth.json");
-export const appsFile = join(configDirectory, "apps.json");
 export const directoryFile = join(configDirectory, "directory.json");
-export const directoryTtlMs = Number(process.env.PLATFORM_DIRECTORY_TTL_MS ?? 60_000);
+export const directoryTtlMs = Number(process.env.VIBEVARIUM_DIRECTORY_TTL_MS ?? 60_000);
 
 const isMissing = (error: unknown) =>
   Predicate.hasProperty("code")(error) && error.code === "ENOENT";
@@ -32,10 +31,13 @@ export const writeJsonFile = async (path: string, value: unknown) => {
 export const rpcUrl = (appUrl: string) => `${appUrl.replace(/\/+$/, "")}/rpc`;
 
 /**
- * The control plane base URL the `control` CLI subtree talks to. Defaults to
- * the production platform; override with PLATFORM_CONTROL_PLANE_URL for local
- * development (e.g. http://127.0.0.1:4100).
+ * The control plane base URL the CLI talks to. Defaults to the production
+ * platform; override with VIBEVARIUM_CONTROL_PLANE_URL for local development
+ * (e.g. http://127.0.0.1:4100).
  */
 export const controlPlaneUrl = (
-  process.env.PLATFORM_CONTROL_PLANE_URL ?? "https://api.vibevarium.com"
+  process.env.VIBEVARIUM_CONTROL_PLANE_URL ?? "https://api.vibevarium.com"
 ).replace(/\/+$/, "");
+
+/** GitHub repository (`owner/repo`) serving CLI releases for `vibevarium upgrade`. */
+export const cliReleaseRepo = process.env.VIBEVARIUM_CLI_REPO ?? "aidansunbury/vibevarium";

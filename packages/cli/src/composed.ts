@@ -21,7 +21,7 @@ const exposed = [
   "TicketList.get",
 ] as const satisfies ReadonlyArray<Exposable<typeof TicketsApi>>;
 
-const ticketsUrl = process.env.PLATFORM_TICKETS_URL ?? "http://127.0.0.1:3000";
+const ticketsUrl = process.env.VIBEVARIUM_TICKETS_URL ?? "http://127.0.0.1:3000";
 
 export const tickets = toCli(TicketsApi, {
   name: "tickets",
