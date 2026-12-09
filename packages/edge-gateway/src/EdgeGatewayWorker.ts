@@ -29,6 +29,7 @@ export default class EdgeGatewayWorker extends Cloudflare.Worker<EdgeGatewayWork
   {
     name: process.env.EDGE_GATEWAY_WORKER_NAME ?? "vibevarium-edge-gateway",
     main: import.meta.url,
+    workersDev: false,
     routes: [
       { zoneId, pattern: `*.${domain}/*` },
     ],
@@ -42,36 +43,45 @@ export default class EdgeGatewayWorker extends Cloudflare.Worker<EdgeGatewayWork
       ...(process.env.EDGE_GATEWAY_SECRET === undefined
         ? {}
         : { EDGE_GATEWAY_SECRET: Redacted.make(process.env.EDGE_GATEWAY_SECRET) }),
-      DISPATCHER: AppsDispatchNamespace,
     },
   },
   Effect.gen(function*() {
+    const dispatch = yield* Cloudflare.WorkersForPlatforms.Get(yield* AppsDispatchNamespace);
     const env = Option.getOrElse(
       yield* Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment),
       () => ({} as Record<string, unknown>),
     );
 
-    const dispatcher = env["DISPATCHER"] as DispatchNamespaceLike | undefined;
-    const handle = dispatcher === undefined
-      ? undefined
-      : createEdgeGatewayHandler(
-          {
-            domain: String(env["TERRARIUM_DOMAIN"] ?? domain),
-            controlPlaneUrl: String(env["TERRARIUM_CONTROL_PLANE_URL"] ?? `https://api.${domain}`),
-            edgeSecret: String(env["EDGE_GATEWAY_SECRET"] ?? ""),
-            oidcIssuer: typeof env["TERRARIUM_ISSUER"] === "string" ? env["TERRARIUM_ISSUER"] : undefined,
-            platformAudience: typeof env["TERRARIUM_PLATFORM_AUDIENCE"] === "string"
-              ? env["TERRARIUM_PLATFORM_AUDIENCE"]
-              : undefined,
-          },
-          { dispatcher },
-        );
+    let activeDispatcher: DispatchNamespaceLike | undefined;
+    const lazyDispatcher: DispatchNamespaceLike = {
+      get: (name, args, options) => {
+        if (activeDispatcher === undefined) {
+          throw new Error("DispatchNamespace runtime binding is not initialized");
+        }
+        return activeDispatcher.get(name, args, options);
+      },
+    };
+
+    const handle = createEdgeGatewayHandler(
+      {
+        domain: String(env["TERRARIUM_DOMAIN"] ?? domain),
+        controlPlaneUrl: String(env["TERRARIUM_CONTROL_PLANE_URL"] ?? `https://api.${domain}`),
+        edgeSecret: String(env["EDGE_GATEWAY_SECRET"] ?? ""),
+        oidcIssuer: typeof env["TERRARIUM_ISSUER"] === "string" ? env["TERRARIUM_ISSUER"] : undefined,
+        platformAudience: typeof env["TERRARIUM_PLATFORM_AUDIENCE"] === "string"
+          ? env["TERRARIUM_PLATFORM_AUDIENCE"]
+          : undefined,
+      },
+      { dispatcher: lazyDispatcher },
+    );
 
     return {
       fetch: Effect.gen(function*() {
-        if (handle === undefined) {
+        const rawDispatcher = (yield* dispatch.raw) as unknown as DispatchNamespaceLike | undefined;
+        if (rawDispatcher === undefined) {
           return HttpServerResponse.text("Edge gateway dispatcher binding is missing", { status: 503 });
         }
+        activeDispatcher = rawDispatcher;
         const request = yield* HttpServerRequest;
         const webRequest = request.source instanceof Request
           ? request.source
@@ -83,5 +93,8 @@ export default class EdgeGatewayWorker extends Cloudflare.Worker<EdgeGatewayWork
         return HttpServerResponse.fromWeb(response);
       }),
     };
-  }).pipe(Effect.orDie),
+  }).pipe(
+    Effect.provide(Cloudflare.WorkersForPlatforms.GetBinding),
+    Effect.orDie,
+  ),
 ) {}

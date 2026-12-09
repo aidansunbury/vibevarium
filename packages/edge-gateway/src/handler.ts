@@ -378,15 +378,16 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
     }
   };
 
-  const extractAppName = (request: Request): string | null => {
+  const extractAppName = (request: Request): { readonly kind: "app"; readonly name: string } | { readonly kind: "reserved" } | { readonly kind: "invalid" } => {
     const incomingUrl = new URL(request.url);
     const hostHeader = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? incomingUrl.hostname;
     const hostname = hostHeader.split(":")[0]!.toLowerCase();
     const suffix = `.${domain}`;
-    if (!hostname.endsWith(suffix)) return null;
+    if (!hostname.endsWith(suffix)) return { kind: "invalid" };
     const label = hostname.slice(0, -suffix.length);
-    if (!DNS_LABEL.test(label) || reserved.has(label)) return null;
-    return label;
+    if (reserved.has(label)) return { kind: "reserved" };
+    if (!DNS_LABEL.test(label)) return { kind: "invalid" };
+    return { kind: "app", name: label };
   };
 
   const dispatchToApp = (appName: string, request: Request, actor?: VerifiedEdgeActor): Promise<Response> => {
@@ -396,10 +397,15 @@ export const createEdgeGatewayHandler = (config: EdgeGatewayConfig, deps: EdgeGa
   };
 
   return async (request: Request): Promise<Response> => {
-    const appName = extractAppName(request);
-    if (appName === null) {
+    const host = extractAppName(request);
+    if (host.kind === "reserved") {
+      // Reserved platform subdomains (api, auth, platform, www, ...) pass through untouched.
+      return fetchImpl(request);
+    }
+    if (host.kind === "invalid") {
       return new Response("Not a Vibevarium app hostname", { status: 404 });
     }
+    const appName = host.name;
 
     const url = new URL(request.url);
     const pathname = url.pathname;
