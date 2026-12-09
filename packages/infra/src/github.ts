@@ -21,8 +21,12 @@ export default Alchemy.Stack(
     const accountId = yield* Config.NonEmptyString("CLOUDFLARE_ACCOUNT_ID");
     const zoneId = yield* Config.NonEmptyString("CLOUDFLARE_ZONE_ID");
     const workersSubdomain = yield* Config.NonEmptyString("CLOUDFLARE_WORKERS_SUBDOMAIN");
-    const githubOrg = yield* Config.NonEmptyString("GITHUB_ORG");
-    const githubAppInstallationId = yield* Config.NonEmptyString("GITHUB_APP_INSTALLATION_ID");
+    const githubOrg = yield* Config.NonEmptyString("VIBEVARIUM_GITHUB_ORG").pipe(
+      Config.orElse(() => Config.NonEmptyString("GITHUB_ORG")),
+    );
+    const githubAppInstallationId = yield* Config.NonEmptyString("VIBEVARIUM_GITHUB_APP_INSTALLATION_ID").pipe(
+      Config.orElse(() => Config.NonEmptyString("GITHUB_APP_INSTALLATION_ID")),
+    );
     const stage = yield* Config.NonEmptyString("ALCHEMY_STAGE");
     const domain = yield* Config.NonEmptyString("VIBEVARIUM_DOMAIN").pipe(
       Config.orElse(() => Config.NonEmptyString("TERRARIUM_DOMAIN")),
@@ -101,8 +105,9 @@ export default Alchemy.Stack(
       CLOUDFLARE_ACCOUNT_ID: accountId,
       CLOUDFLARE_ZONE_ID: zoneId,
       CLOUDFLARE_WORKERS_SUBDOMAIN: workersSubdomain,
-      GITHUB_ORG: githubOrg,
-      GITHUB_APP_INSTALLATION_ID: githubAppInstallationId,
+      // GitHub Actions rejects repository variable names starting with `GITHUB_`.
+      VIBEVARIUM_GITHUB_ORG: githubOrg,
+      VIBEVARIUM_GITHUB_APP_INSTALLATION_ID: githubAppInstallationId,
       VIBEVARIUM_DOMAIN: domain,
       ACM_CERTIFICATE_ARN: yield* Config.NonEmptyString("ACM_CERTIFICATE_ARN"),
       CASDOOR_ADMIN_PASSWORD_ARN: yield* Config.NonEmptyString("CASDOOR_ADMIN_PASSWORD_ARN"),

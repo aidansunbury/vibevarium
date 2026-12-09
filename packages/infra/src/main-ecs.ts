@@ -47,8 +47,11 @@ export default Alchemy.Stack(
     const cloudflareAccountId = yield* requireEnv("CLOUDFLARE_ACCOUNT_ID");
     const zoneId = yield* requireEnv("CLOUDFLARE_ZONE_ID");
     const cloudflareWorkersSubdomain = yield* requireEnv("CLOUDFLARE_WORKERS_SUBDOMAIN");
-    const githubOrg = yield* requireEnv("GITHUB_ORG");
-    const githubAppInstallationId = yield* requireEnv("GITHUB_APP_INSTALLATION_ID");
+    const githubOrg = yield* requireEnv("GITHUB_ORG", "VIBEVARIUM_GITHUB_ORG");
+    const githubAppInstallationId = yield* requireEnv(
+      "GITHUB_APP_INSTALLATION_ID",
+      "VIBEVARIUM_GITHUB_APP_INSTALLATION_ID",
+    );
     const certificateArn = yield* requireEnv("ACM_CERTIFICATE_ARN");
 
     // The monorepo root is the Docker build context (the control-plane
