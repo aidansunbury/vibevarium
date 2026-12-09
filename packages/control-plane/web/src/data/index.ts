@@ -8,3 +8,4 @@ export * from "./connections";
 export * from "./integrations";
 export * from "./events";
 export * from "./secrets";
+export * from "./telemetry";

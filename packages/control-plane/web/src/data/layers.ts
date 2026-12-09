@@ -10,6 +10,7 @@ import * as Integrations from "./integrations";
 import * as Platform from "./platform";
 import * as Provisioning from "./provisioning";
 import * as Secrets from "./secrets";
+import * as Telemetry from "./telemetry";
 
 export const QueriesLive = Layer.mergeAll(
   Apps.Apps.layer,
@@ -39,6 +40,10 @@ export const QueriesLive = Layer.mergeAll(
   Credentials.ServiceAccountKeys.layer,
   Credentials.MyTokens.layer,
   Credentials.MyOAuthGrants.layer,
+  Telemetry.TelemetryStatusQuery.layer,
+  Telemetry.AppLogs.layer,
+  Telemetry.AppErrors.layer,
+  Telemetry.AppTrace.layer,
 );
 
 export const CommandsLive = Layer.mergeAll(

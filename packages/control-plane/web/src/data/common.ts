@@ -14,6 +14,7 @@ export const AppTag = Query.Tag("control-plane/app");
 export const ConnectionsTag = Query.Tag("control-plane/connections");
 export const IntegrationsTag = Query.Tag("control-plane/integrations");
 export const EventsTag = Query.Tag("control-plane/events");
+export const TelemetryTag = Query.Tag("control-plane/telemetry");
 
 export const USER_SEARCH_DEBOUNCE = "200 millis" as const;
 export const PROVISIONING_POLL_INTERVAL = "2 seconds" as const;

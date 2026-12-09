@@ -44,6 +44,7 @@ export const PlugIcon = icon("M12 22v-5 M9 8V2 M15 8V2 M18 8v5a6 6 0 0 1-6 6a6 6
 export const PlusIcon = icon("M12 5v14 M5 12h14");
 export const RadarIcon = icon("M19.07 4.93A10 10 0 0 0 6.99 3.34 M4 6h.01 M2.29 9.62a10 10 0 1 0 17.76-4.72 M16.24 7.76a6 6 0 1 0-8.01 8.91 M12 18h.01 M17.99 11.66a6 6 0 0 1-2.22 5.01 M12 12h.01");
 export const RefreshCwIcon = icon("M3 12a9 9 0 0 1 15-6.7L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-15 6.7L3 16 M3 21v-5h5");
+export const ScrollTextIcon = icon("M15 12h-5 M15 8h-5 M19 17V5a2 2 0 0 0-2-2H4 M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3");
 export const SearchIcon = icon("M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z M21 21l-4.35-4.35");
 export const ShieldIcon = icon("M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1 1 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1Z");
 export const SunIcon = icon("M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z M12 2v2 M12 20v2 M4.93 4.93l1.42 1.42 M17.66 17.66l1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41");
