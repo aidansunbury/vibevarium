@@ -3,8 +3,10 @@ import { startDevIssuer } from "@vibevarium/dev-issuer";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
+import * as Headers from "effect/http/Headers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startControlPlane } from "./server.ts";
+import { forwardedHeaders } from "./mcp.ts";
 
 const MCP_PROTOCOL_VERSION = "2026-07-28";
 
@@ -135,4 +137,14 @@ describe("meta-MCP gate", () => {
     const body = await response.json();
     expect(body.result.protocolVersion).toBe("2025-11-25");
   });
+});
+
+it("lets the upstream MCP client negotiate encodings it can decode", () => {
+  const forwarded = forwardedHeaders(Headers.fromInput({
+    "accept-encoding": "gzip, deflate, br, zstd",
+    authorization: "Bearer example",
+    "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+    "x-example-header": "keep",
+  }));
+  expect(forwarded).toEqual({ authorization: "Bearer example", "x-example-header": "keep" });
 });
