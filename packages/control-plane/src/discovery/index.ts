@@ -156,6 +156,7 @@ export class Discovery extends Context.Service<Discovery, {
         const scraped = yield* scrapeSiteMetadata({
           siteUrl,
           timeoutMs: Math.min(options.timeoutMs, 3_000),
+          headers: resolvedHeaders,
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
 
         if (scraped.displayTitle !== null || scraped.description !== null || scraped.icon !== null) {

@@ -87,6 +87,7 @@ describe("Cloudflare app template materialization", () => {
     expect(files["package.json"]).toContain('"name": "demo-app"');
     expect(files["alchemy.run.ts"]).toContain("./src/server/worker.ts");
     expect(files["index.html"]).toContain("<title>demo-app</title>");
+    expect(files["index.html"]).toContain('<meta name="description"');
     expect(files["vite.config.ts"]).toContain('outDir: "dist/web"');
     expect(files["tsconfig.json"]).toContain("./tsconfig.server.json");
     expect(files["tsconfig.server.json"]).toBeDefined();
