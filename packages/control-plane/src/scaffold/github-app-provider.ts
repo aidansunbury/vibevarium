@@ -45,8 +45,9 @@ export const GitHubAppProvider = {
       const shape: GitProviderShape = {
         repoExists: (name) => attempt(async () => {
           try {
-            await octokit.rest.repos.get({ owner: options.org, repo: name });
-            return true;
+            const { data } = await octokit.rest.repos.get({ owner: options.org, repo: name });
+            // GitHub follows a rename redirect even when the old name is available.
+            return data.full_name.toLowerCase() === `${options.org}/${name}`.toLowerCase();
           } catch (cause) {
             if ((cause as { status?: number }).status === 404) return false;
             throw asError(cause);
