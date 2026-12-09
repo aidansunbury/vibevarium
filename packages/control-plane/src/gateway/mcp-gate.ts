@@ -35,17 +35,21 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { Credentials, isApiKeyToken } from "../credentials/index.ts";
+import { OAuthBroker } from "../oauth-broker/index.ts";
 
 /** Internal-only mount for the Effect MCP transport; not routed publicly. */
 export const MCP_INTERNAL_PATH = "/__mcp-internal";
 
 export interface McpGateOptions {
-  /** Public origin of this control plane (https://platform.vibevarium.com). */
+  /** Public origin of this control plane (https://api.vibevarium.com). */
   readonly baseUrl: string;
   /** The platform resource indicator (audience), e.g. https://api.vibevarium.com/mcp. */
   readonly resource: string;
   /** Whether the gate is on (auth configured). Off → unauthenticated local dev. */
   readonly authEnabled: boolean;
+  /** When true (GUI login configured), advertise this control plane as the MCP OAuth 2.1 Broker AS. */
+  readonly advertiseBroker?: boolean | undefined;
 }
 
 const hopByHopHeaders = new Set([
@@ -147,21 +151,48 @@ export const mcpGateRoute = (options: McpGateOptions) =>
     if (!match) {
       return unauthorized(`${options.baseUrl}/.well-known/oauth-protected-resource`);
     }
-    const auth = yield* Auth;
-    return yield* auth.verify(match[1]).pipe(
-      Effect.matchEffect({
-        onFailure: () => Effect.succeed(unauthorized(`${options.baseUrl}/.well-known/oauth-protected-resource`)),
-        onSuccess: (actor) =>
-          forwardToInternalMcp(options, match[1]).pipe(
-            Effect.provideService(CurrentActor, actor),
-            Effect.catch((error) =>
-              Effect.gen(function*() {
-                yield* Effect.logWarning("MCP gate forward failed", { error: String(error) });
-                return HttpServerResponse.text("MCP upstream unavailable", { status: 502 });
-              }),
-            ),
-          ),
-      }),
+    const token = match[1]!;
+    const credentialsOption = yield* Effect.serviceOption(Credentials);
+    const brokerOption = yield* Effect.serviceOption(OAuthBroker);
+
+    const resolveActor = Effect.gen(function*() {
+      // 1. Service API keys (vv_sk_*) & Personal Access Tokens (vv_pat_*).
+      if (isApiKeyToken(token)) {
+        if (Option.isNone(credentialsOption)) return undefined;
+        const result = yield* credentialsOption.value.introspectRawKey(token);
+        if (!result.active) return undefined;
+        return { sub: result.sub, ...(result.name ? { name: result.name } : {}) };
+      }
+
+      // 2. Control-plane OAuth 2.1 Broker JWT (scoped per-app MCP grants).
+      if (Option.isSome(brokerOption)) {
+        const brokerVerified = yield* brokerOption.value.verifyAccessToken(token).pipe(Effect.option);
+        if (Option.isSome(brokerVerified)) {
+          return {
+            sub: brokerVerified.value.sub,
+            ...(brokerVerified.value.name ? { name: brokerVerified.value.name } : {}),
+          };
+        }
+      }
+
+      // 3. Upstream IdP OIDC JWT (Casdoor / WorkOS / dev-issuer).
+      const auth = yield* Auth;
+      const oidcVerified = yield* auth.verify(token).pipe(Effect.option);
+      return Option.isSome(oidcVerified) ? oidcVerified.value : undefined;
+    });
+
+    const actor = yield* resolveActor;
+    if (actor === undefined) {
+      return unauthorized(`${options.baseUrl}/.well-known/oauth-protected-resource`);
+    }
+    return yield* forwardToInternalMcp(options, token).pipe(
+      Effect.provideService(CurrentActor, actor),
+      Effect.catch((error) =>
+        Effect.gen(function*() {
+          yield* Effect.logWarning("MCP gate forward failed", { error: String(error) });
+          return HttpServerResponse.text("MCP upstream unavailable", { status: 502 });
+        }),
+      ),
     );
   }));
 
@@ -170,17 +201,40 @@ export const protectedResourceMetadataRoute = (options: McpGateOptions & { reado
   HttpRouter.add("GET", "/.well-known/oauth-protected-resource", Effect.succeed(
     HttpServerResponse.jsonUnsafe({
       resource: options.resource,
-      ...(options.issuer === undefined ? {} : { authorization_servers: [options.issuer] }),
+      ...(options.advertiseBroker
+        ? { authorization_servers: [options.baseUrl.replace(/\/+$/, "")] }
+        : options.issuer === undefined
+          ? {}
+          : { authorization_servers: [options.issuer] }),
       bearer_methods_supported: ["header"],
     }),
   ));
 
 /**
- * RFC 8414 Authorization Server Metadata, relayed from the issuer's discovery
- * document so clients that only check the resource host can proceed. Public.
+ * RFC 8414 Authorization Server Metadata.
+ * When the control-plane MCP OAuth 2.1 Broker is advertised, serves the broker's
+ * own endpoints (DCR + custom app-picker consent + PKCE S256 + EdDSA JWKS);
+ * otherwise relays the upstream OIDC issuer's discovery document.
  */
 export const authorizationServerMetadataRoute = (options: McpGateOptions & { readonly issuer: string | undefined }) =>
   HttpRouter.add("GET", "/.well-known/oauth-authorization-server", Effect.gen(function*() {
+    if (options.advertiseBroker) {
+      const base = options.baseUrl.replace(/\/+$/, "");
+      return HttpServerResponse.jsonUnsafe(
+        {
+          issuer: base,
+          authorization_endpoint: `${base}/oauth/authorize`,
+          token_endpoint: `${base}/oauth/token`,
+          registration_endpoint: `${base}/oauth/register`,
+          jwks_uri: `${base}/.well-known/jwks.json`,
+          response_types_supported: ["code"],
+          grant_types_supported: ["authorization_code", "refresh_token"],
+          code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
+        },
+        { headers: { "cache-control": "public, max-age=300" } },
+      );
+    }
     if (options.issuer === undefined) {
       return HttpServerResponse.jsonUnsafe(
         { error: "authorization_server_unknown", error_description: "No authorization server is configured" },

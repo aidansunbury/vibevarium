@@ -475,16 +475,36 @@ export const sessionRefreshErrorResponse = () => HttpServerResponse.jsonUnsafe(
   { status: 503, headers: { "retry-after": "5" } },
 );
 
+const safeReturnTo = (raw: string | null, cookieDomain: string | undefined): string | undefined => {
+  if (raw === null || raw.length === 0) return undefined;
+  if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
+  if (cookieDomain !== undefined && cookieDomain.length > 1) {
+    try {
+      const parsed = new URL(raw);
+      const suffix = cookieDomain.startsWith(".") ? cookieDomain : `.${cookieDomain}`;
+      if (
+        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+        parsed.username === "" &&
+        parsed.password === "" &&
+        (parsed.hostname.endsWith(suffix) || parsed.hostname === suffix.slice(1))
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+};
+
 /** GET /auth/login — 302 to the issuer's authorization endpoint with PKCE. */
 const loginRoute = Effect.gen(function*() {
   const guiAuth = yield* GuiAuth;
   const { options } = guiAuth;
   const request = yield* HttpServerRequest.HttpServerRequest;
-  // Local paths only — never an open redirect.
+  // Local paths or same-cookie-domain app URLs only — never an open redirect.
   const returnToRaw = new URL(request.url, options.baseUrl).searchParams.get("returnTo");
-  const returnTo = returnToRaw !== null && returnToRaw.startsWith("/") && !returnToRaw.startsWith("//")
-    ? returnToRaw
-    : undefined;
+  const returnTo = safeReturnTo(returnToRaw, options.cookieDomain);
   const discovery = yield* Effect.tryPromise({
     try: () => fetchDiscovery(options.issuer),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -661,6 +681,7 @@ export const authFlowRoutes = (authEnabled: boolean) => HttpRouter.use((router) 
     yield* router.add("GET", "/auth/login", loginRoute);
     yield* router.add("GET", "/auth/callback", callbackRoute);
     yield* router.add("POST", "/auth/logout", logoutRoute);
+    yield* router.add("GET", "/auth/logout", logoutRoute);
     const acl = yield* Acl;
     yield* router.add("GET", "/auth/me", authEnabled ? meRoute(acl) : Effect.succeed(
       HttpServerResponse.jsonUnsafe({ actor: null, auth: "off", isSuperadmin: false }),

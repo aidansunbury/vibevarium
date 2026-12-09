@@ -4,6 +4,7 @@ import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { fileURLToPath } from "node:url";
+import EdgeGatewayWorker, { AppsDispatchNamespace } from "@vibevarium/edge-gateway/worker";
 import { EcsInfra } from "./ecs.ts";
 
 // ECS Fargate stack for the Vibevarium auth server + control plane.
@@ -67,6 +68,20 @@ export default Alchemy.Stack(
       },
     });
 
+    // Workers for Platforms Edge Access Barrier (SUN-20): wildcard *.domain
+    // traffic enters through the platform Dispatch Worker before any app runs.
+    const dispatchNamespace = yield* AppsDispatchNamespace;
+    yield* Cloudflare.DNS.Record("AppsWildcardDns", {
+      zoneId,
+      name: `*.${domain}`,
+      type: "AAAA",
+      content: "100::",
+      proxied: true,
+      ttl: 1,
+      comment: "Vibevarium apps wildcard route (Edge Dispatch Worker)",
+    });
+    const edgeGateway = yield* EdgeGatewayWorker;
+
     return {
       domain,
       albDnsName: ecs.albDnsName,
@@ -80,6 +95,8 @@ export default Alchemy.Stack(
       apiUrl: `https://api.${domain}`,
       authUrl: `https://auth.${domain}`,
       platformUrl: website.url,
+      dispatchNamespace: dispatchNamespace.name,
+      edgeGatewayWorker: edgeGateway.workerName,
     };
   }),
 );

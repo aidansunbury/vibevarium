@@ -96,6 +96,8 @@ export interface ScaffoldOptions {
     readonly workersSubdomain: string;
     /** Base domain app hostnames hang off of, e.g. `vibevarium.com`. */
     readonly domain: string;
+    /** Workers for Platforms Dispatch Namespace for user Workers (e.g. `vibevarium-apps`). */
+    readonly dispatchNamespace?: string | undefined;
     /** Set only for deployments that also serve apps through the legacy router. */
     readonly routerNamespaceId?: string | undefined;
     readonly zoneId: string;

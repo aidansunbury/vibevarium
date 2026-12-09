@@ -57,6 +57,8 @@ const server = Layer.effectDiscard(HttpServer.logAddress).pipe(
     events: config.events,
     telemetry: config.telemetry,
     appSecrets: config.appSecrets,
+    edgeGatewaySecret: config.edgeGatewaySecret,
+    oauthBrokerSigningSecret: config.oauthBrokerSigningKey,
     guiDir: config.guiDir ?? join(packageRoot, "web", "dist"),
     scaffold: {
       issuer: config.issuer,
@@ -83,6 +85,7 @@ const server = Layer.effectDiscard(HttpServer.logAddress).pipe(
               alchemyHome: config.cloudflare.alchemyHome,
               workersSubdomain: config.cloudflare.workersSubdomain,
               domain: config.domain,
+              dispatchNamespace: config.cloudflare.dispatchNamespace,
               routerNamespaceId: config.cloudflare.routerNamespaceId,
               zoneId: config.cloudflare.zoneId,
             },

@@ -459,6 +459,153 @@ export const eventSubscriptions = pgTable(
 export type WebhookSourceRow = typeof webhookSources.$inferSelect;
 export type EventSubscriptionRow = typeof eventSubscriptions.$inferSelect;
 
+// --- Edge Gateway Public Paths, Opt-in App RBAC, Service Accounts, API Keys & MCP OAuth Broker ---
+
+export type PublicPathMethod = "*" | "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+/** Platform-managed unauthenticated route exceptions evaluated at the Edge Gateway. */
+export const appPublicPaths = pgTable(
+  "app_public_paths",
+  {
+    id: text("id").primaryKey(),
+    app: text("app").notNull().references(() => apps.name, { onDelete: "cascade" }),
+    method: text("method").$type<PublicPathMethod>().notNull().default("*"),
+    /** Exact path ("/webhook") or prefix wildcard ("/public/*"). */
+    pathPattern: text("path_pattern").notNull(),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (table) => [index("app_public_paths_app_idx").on(table.app)],
+);
+
+export interface AppAuthzManifestData {
+  readonly roles: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly defaultInternalRole?: string | null | undefined;
+  readonly platformRoleMap?: {
+    readonly admin?: string | undefined;
+    readonly member?: string | undefined;
+  } | undefined;
+}
+
+/** Opt-in app-defined RBAC role/permission manifest discovered from `GET /_vibevarium/authz`. */
+export const appAuthzManifests = pgTable("app_authz_manifests", {
+  app: text("app").primaryKey().references(() => apps.name, { onDelete: "cascade" }),
+  roles: jsonb("roles").$type<Readonly<Record<string, ReadonlyArray<string>>>>().notNull().default({}),
+  defaultInternalRole: text("default_internal_role"),
+  platformRoleMap: jsonb("platform_role_map")
+    .$type<{ readonly admin?: string | undefined; readonly member?: string | undefined }>()
+    .notNull()
+    .default({}),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+});
+
+/** Per-app custom RBAC role assignments for humans and service accounts (`svc:<slug>`). */
+export const appRoleAssignments = pgTable(
+  "app_role_assignments",
+  {
+    app: text("app").notNull().references(() => apps.name, { onDelete: "cascade" }),
+    principalSub: text("principal_sub").notNull(),
+    role: text("role").notNull(),
+    source: text("source").$type<AclSource>().notNull().default("local"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.app, table.principalSub, table.role] })],
+);
+
+/**
+ * Unified service accounts (deny-by-default across all apps).
+ * - `ownerApp !== null`: created/managed by that app's admins, cascades on app delete.
+ * - `ownerApp === null`: platform/cross-app service account managed by superadmins.
+ */
+export const serviceAccounts = pgTable(
+  "service_accounts",
+  {
+    id: text("id").primaryKey(),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    ownerApp: text("owner_app").references(() => apps.name, { onDelete: "cascade" }),
+    createdBy: text("created_by"),
+    disabledAt: timestamp("disabled_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (table) => [index("service_accounts_owner_app_idx").on(table.ownerApp)],
+);
+
+export type ApiKeyPrincipalType = "user" | "service";
+export type AppScopeMode = "all" | "selected";
+
+/** Unified API keys (`vv_sk_*` for service accounts, `vv_pat_*` for human PATs). SHA-256 hash only. */
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: text("id").primaryKey(),
+    principalType: text("principal_type").$type<ApiKeyPrincipalType>().notNull(),
+    principalSub: text("principal_sub").notNull(),
+    name: text("name").notNull(),
+    prefix: text("prefix").notNull(),
+    keyHash: text("key_hash").notNull().unique(),
+    appScopeMode: text("app_scope_mode").$type<AppScopeMode>().notNull().default("all"),
+    allowedApps: jsonb("allowed_apps").$type<ReadonlyArray<string>>().notNull().default([]),
+    permissionCaps: jsonb("permission_caps").$type<ReadonlyArray<string> | null>(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (table) => [index("api_keys_principal_idx").on(table.principalType, table.principalSub)],
+);
+
+/** RFC 7591 dynamically registered MCP OAuth 2.1 clients. */
+export const oauthClients = pgTable("oauth_clients", {
+  clientId: text("client_id").primaryKey(),
+  clientName: text("client_name").notNull(),
+  redirectUris: jsonb("redirect_uris").$type<ReadonlyArray<string>>().notNull().default([]),
+  tokenEndpointAuthMethod: text("token_endpoint_auth_method").notNull().default("none"),
+  clientSecretHash: text("client_secret_hash"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+});
+
+/** Per-user revocable & editable MCP OAuth grants (all apps vs selected apps + control_* toggle). */
+export const oauthGrants = pgTable(
+  "oauth_grants",
+  {
+    id: text("id").primaryKey(),
+    userSub: text("user_sub").notNull(),
+    userName: text("user_name"),
+    clientId: text("client_id").notNull().references(() => oauthClients.clientId, { onDelete: "cascade" }),
+    appScopeMode: text("app_scope_mode").$type<AppScopeMode>().notNull().default("all"),
+    allowedApps: jsonb("allowed_apps").$type<ReadonlyArray<string>>().notNull().default([]),
+    allowControlTools: boolean("allow_control_tools").notNull().default(false),
+    permissionCaps: jsonb("permission_caps").$type<ReadonlyArray<string> | null>(),
+    refreshTokenHash: text("refresh_token_hash").unique(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [index("oauth_grants_user_idx").on(table.userSub)],
+);
+
+/** Short-lived PKCE S256 authorization codes for the MCP OAuth 2.1 Broker. */
+export const oauthAuthCodes = pgTable("oauth_auth_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  grantId: text("grant_id").notNull().references(() => oauthGrants.id, { onDelete: "cascade" }),
+  clientId: text("client_id").notNull(),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  resource: text("resource").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true, mode: "string" }),
+});
+
+export type AppPublicPathRow = typeof appPublicPaths.$inferSelect;
+export type AppAuthzManifestRow = typeof appAuthzManifests.$inferSelect;
+export type AppRoleAssignmentRow = typeof appRoleAssignments.$inferSelect;
+export type ServiceAccountRow = typeof serviceAccounts.$inferSelect;
+export type ApiKeyRow = typeof apiKeys.$inferSelect;
+export type OAuthClientRow = typeof oauthClients.$inferSelect;
+export type OAuthGrantRow = typeof oauthGrants.$inferSelect;
+export type OAuthAuthCodeRow = typeof oauthAuthCodes.$inferSelect;
+
 export type AppRow = typeof apps.$inferSelect;
 export type DirectoryToolRow = typeof directoryTools.$inferSelect;
 export type IntegrationRow = typeof integrations.$inferSelect;

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Html } from "effect/ui/html";
 import { DeveloperAccounts } from "../components/connections/developer-accounts";
 import { OAuthConnections } from "../components/connections/oauth-connections";
+import { AuthorizedMcpClientsCard, PersonalTokensCard } from "../components/profile-credentials";
 import { Session } from "../routes";
 import { Badge } from "@vibevarium/ui/components/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@vibevarium/ui/components/card";
@@ -38,6 +39,8 @@ export const ProfilePage = Html.component({
         ),
       ),
       DeveloperAccounts(h, { props: { session } }),
+      PersonalTokensCard(h, { props: { signedIn: actor !== null } }),
+      AuthorizedMcpClientsCard(h, { props: { signedIn: actor !== null } }),
       OAuthConnections(h, {}),
     );
   },

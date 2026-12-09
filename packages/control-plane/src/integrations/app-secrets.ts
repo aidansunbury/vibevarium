@@ -25,6 +25,8 @@ import type { SecretMeta } from "./secrets.ts";
 export interface AppSecretsOptions {
   readonly accountId: string;
   readonly apiToken: string;
+  /** When set, targets Workers for Platforms dispatch-namespace script secrets. */
+  readonly dispatchNamespace?: string | undefined;
 }
 
 export class AppSecretsError extends Error {
@@ -44,13 +46,18 @@ export class AppSecrets extends Context.Service<AppSecrets, {
   readonly put: (worker: string, name: string, value: string) => Effect.Effect<void, AppSecretsError>;
   readonly remove: (worker: string, name: string) => Effect.Effect<void, AppSecretsError>;
 }>()("@vibevarium/control-plane/integrations/AppSecrets") {
-  static readonly layer = (options: AppSecretsOptions) =>
-    Layer.succeed(AppSecrets, AppSecrets.of({
+  static readonly layer = (options: AppSecretsOptions) => {
+    const secretsBase = (worker: string) =>
+      options.dispatchNamespace !== undefined
+        ? `${cfBase}/accounts/${options.accountId}/workers/dispatch/namespaces/${encodeURIComponent(options.dispatchNamespace)}/scripts/${encodeURIComponent(worker)}/secrets`
+        : `${cfBase}/accounts/${options.accountId}/workers/scripts/${encodeURIComponent(worker)}/secrets`;
+
+    return Layer.succeed(AppSecrets, AppSecrets.of({
       list: (worker) =>
         Effect.tryPromise({
           try: async () => {
             const response = await fetch(
-              `${cfBase}/accounts/${options.accountId}/workers/scripts/${worker}/secrets`,
+              secretsBase(worker),
               { headers: { authorization: `Bearer ${options.apiToken}` } },
             );
             const body = (await response.json()) as {
@@ -70,7 +77,7 @@ export class AppSecrets extends Context.Service<AppSecrets, {
         Effect.tryPromise({
           try: async () => {
             const response = await fetch(
-              `${cfBase}/accounts/${options.accountId}/workers/scripts/${worker}/secrets`,
+              secretsBase(worker),
               {
                 method: "PUT",
                 headers: { authorization: `Bearer ${options.apiToken}`, "content-type": "application/json" },
@@ -89,7 +96,7 @@ export class AppSecrets extends Context.Service<AppSecrets, {
         Effect.tryPromise({
           try: async () => {
             const response = await fetch(
-              `${cfBase}/accounts/${options.accountId}/workers/scripts/${worker}/secrets/${encodeURIComponent(name)}`,
+              `${secretsBase(worker)}/${encodeURIComponent(name)}`,
               { method: "DELETE", headers: { authorization: `Bearer ${options.apiToken}` } },
             );
             if (!response.ok) {
@@ -101,4 +108,5 @@ export class AppSecrets extends Context.Service<AppSecrets, {
             cause instanceof AppSecretsError ? cause : new AppSecretsError(502, cause instanceof Error ? cause.message : String(cause)),
         }),
     }));
+  };
 }

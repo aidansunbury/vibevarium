@@ -132,7 +132,10 @@ const flatConfig = Config.all({
   cloudflareAccountId: Config.option(Config.NonEmptyString("CLOUDFLARE_ACCOUNT_ID")),
   cloudflareZoneId: Config.option(Config.NonEmptyString("CLOUDFLARE_ZONE_ID")),
   cloudflareWorkersSubdomain: Config.option(Config.NonEmptyString("CLOUDFLARE_WORKERS_SUBDOMAIN")),
+  cloudflareDispatchNamespace: Config.option(Config.NonEmptyString("CLOUDFLARE_DISPATCH_NAMESPACE")),
   routerKvNamespaceId: Config.option(Config.NonEmptyString("ROUTER_KV_NAMESPACE_ID")),
+  edgeGatewaySecret: Config.option(Config.NonEmptyString("EDGE_GATEWAY_SECRET")),
+  oauthBrokerSigningKey: Config.option(Config.NonEmptyString("OAUTH_BROKER_SIGNING_KEY")),
   alchemyHome: Config.option(Config.NonEmptyString("ALCHEMY_HOME")),
   awsRegion: Config.String("AWS_REGION").pipe(Config.withDefault("us-east-1")),
 
@@ -238,10 +241,13 @@ export interface PlatformConfig {
         readonly accountId: string;
         readonly alchemyHome: string;
         readonly workersSubdomain: string;
+        readonly dispatchNamespace?: string | undefined;
         readonly routerNamespaceId?: string | undefined;
         readonly zoneId: string;
       }
     | undefined;
+  readonly edgeGatewaySecret: string | undefined;
+  readonly oauthBrokerSigningKey: string | undefined;
   readonly aws: { readonly region: string; readonly credentialsPresent: boolean } | undefined;
   readonly planetscale:
     | {
@@ -455,6 +461,7 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
           accountId: cloudflareAccountId,
           alchemyHome: get(flat.alchemyHome) ?? "",
           workersSubdomain: get(flat.cloudflareWorkersSubdomain) ?? "",
+          dispatchNamespace: get(flat.cloudflareDispatchNamespace),
           routerNamespaceId: get(flat.routerKvNamespaceId),
           zoneId: get(flat.cloudflareZoneId) ?? "",
         };
@@ -529,6 +536,8 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
     features: flat.features,
     authProvider: flat.authProvider,
     cloudflare,
+    edgeGatewaySecret: get(flat.edgeGatewaySecret),
+    oauthBrokerSigningKey: get(flat.oauthBrokerSigningKey),
     aws,
     planetscale,
     github,

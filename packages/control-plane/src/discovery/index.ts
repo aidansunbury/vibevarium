@@ -7,9 +7,21 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { Acl } from "../acl/index.ts";
 import { describeClientError } from "../mcp.ts";
 import { Registry, type AppRegistration } from "../registry/index.ts";
 import { Directory } from "./directory.ts";
+
+const DiscoveredAuthzManifest = Schema.Struct({
+  roles: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  defaultInternalRole: Schema.optional(Schema.NullOr(Schema.String)),
+  platformRoleMap: Schema.optional(Schema.Struct({
+    admin: Schema.optional(Schema.String),
+    member: Schema.optional(Schema.String),
+  })),
+});
 import { scrapeSiteMetadata } from "./metadata.ts";
 
 export interface DiscoverySuccess {
@@ -49,6 +61,35 @@ export class Discovery extends Context.Service<Discovery, {
       const registry = yield* Registry;
       const directory = yield* Directory;
       const httpClient = yield* HttpClient.HttpClient;
+      const aclOption = yield* Effect.serviceOption(Acl);
+
+      const discoverAuthzManifest = (
+        app: AppRegistration,
+        headers: Readonly<Record<string, string>> | undefined,
+      ) =>
+        Effect.gen(function*() {
+          if (Option.isNone(aclOption) || app.previewOf !== null) return;
+          const manifestUrl = `${app.url.replace(/\/mcp\/?$/, "").replace(/\/+$/, "")}/_vibevarium/authz`;
+          const response = yield* Effect.tryPromise({
+            try: () =>
+              fetch(manifestUrl, {
+                method: "GET",
+                headers: { accept: "application/json", ...(headers ?? {}) },
+                signal: AbortSignal.timeout(Math.min(options.timeoutMs, 3_000)),
+              }),
+            catch: () => new Error("authz manifest fetch failed"),
+          }).pipe(Effect.option);
+          if (Option.isNone(response) || !response.value.ok) return;
+          const json = yield* Effect.tryPromise({
+            try: () => response.value.json(),
+            catch: () => new Error("invalid json"),
+          }).pipe(Effect.option);
+          if (Option.isNone(json)) return;
+          const decoded = Schema.decodeUnknownOption(DiscoveredAuthzManifest)(json.value);
+          if (Option.isSome(decoded)) {
+            yield* aclOption.value.upsertAuthzManifest(app.name, decoded.value).pipe(Effect.ignore);
+          }
+        });
 
       const discoverApp = Effect.fnUntraced(function*(app: AppRegistration) {
         const listTools = (headers: Readonly<Record<string, string>> | undefined) => Effect.gen(function*() {
@@ -78,15 +119,20 @@ export class Discovery extends Context.Service<Discovery, {
               }),
           }),
         );
+        const resolvedHeaders = options.token === undefined
+          ? options.headers
+          : yield* options.token.pipe(
+              Effect.map((token) => ({ authorization: `Bearer ${token}` })),
+              Effect.catch(() => Effect.succeed(undefined)),
+            );
         const remote = yield* (options.token === undefined
           ? listTools(options.headers)
-          : options.token.pipe(
-            Effect.flatMap((token) => listTools({ authorization: `Bearer ${token}` })),
-            Effect.catch((error): Effect.Effect<RemoteResult> => Effect.succeed({
-              _tag: "error",
-              error: { _tag: "DiscoveryTokenError", message: error.message },
-            })),
-          ));
+          : resolvedHeaders === undefined
+            ? Effect.succeed({
+                _tag: "error",
+                error: { _tag: "DiscoveryTokenError", message: "Could not mint discovery token" },
+              } as RemoteResult)
+            : listTools(resolvedHeaders));
 
         if (remote["_tag"] === "error") {
           yield* directory.markStale(app.name);
@@ -103,6 +149,7 @@ export class Discovery extends Context.Service<Discovery, {
         const discoveredAt = DateTime.formatIso(yield* DateTime.now);
         yield* directory.replaceForApp(app.name, remote.tools, discoveredAt);
         yield* registry.markUp(app.name, discoveredAt);
+        yield* discoverAuthzManifest(app, resolvedHeaders);
 
         // Best-effort favicon + HTML title/description scrape; never fails discovery.
         const siteUrl = app.url.replace(/\/mcp\/?$/, "");

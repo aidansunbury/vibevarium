@@ -36,6 +36,11 @@ import { RegisterAppInput, Registry } from "./registry/index.ts";
 import { Acl, type AppPolicySummary } from "./acl/index.ts";
 import { aclRoutes } from "./acl/routes.ts";
 import { AccessSync } from "./access-sync/index.ts";
+import { Credentials, isApiKeyToken } from "./credentials/index.ts";
+import { credentialsRoutes } from "./credentials/routes.ts";
+import { edgeRoutes } from "./edge/routes.ts";
+import { OAuthBroker } from "./oauth-broker/index.ts";
+import { oauthBrokerRoutes } from "./oauth-broker/routes.ts";
 import { GitHubAppProvider, Scaffold, type ScaffoldOptions } from "./scaffold/index.ts";
 import { Database } from "./store/database.ts";
 import { PlatformConfigService, type PlatformConfig } from "./config/index.ts";
@@ -95,6 +100,12 @@ export interface ControlPlaneOptions {
   readonly oidc?: { readonly issuer: string; readonly audience: string } | undefined;
   /** Pre-M2M app credentials for the integration proxy (app name → shared secret). */
   readonly appSecrets?: Readonly<Record<string, string>> | undefined;
+  /** Shared secret authenticating the Cloudflare Workers for Platforms Edge Dispatch Worker. */
+  readonly edgeGatewaySecret?: string | undefined;
+  /** Signing secret for the Control-Plane MCP OAuth 2.1 Broker (defaults to SESSION_ENCRYPTION_KEY). */
+  readonly oauthBrokerSigningSecret?: string | undefined;
+  /** Force advertising the Control-Plane OAuth 2.1 Broker in RFC 9728/8414 metadata (defaults to guiAuthEnabled). */
+  readonly advertiseOAuthBroker?: boolean | undefined;
   /** Connections provider-token refresh skew (ms). Overrides the 60s default; demos set it low to prove rotation. */
   readonly connectionsRefreshSkewMs?: number | undefined;
   /** Static OAuth, proxied-secret, and webhook catalog. Defaults to config/connections.config.ts. */
@@ -173,6 +184,27 @@ const makeGated = (options: { readonly authEnabled: boolean; readonly guiAuthEna
                 Effect.provideService(CurrentActor, { sub: session.sub, name: session.name }),
               );
             }
+          }
+          // Support human Personal Access Tokens (`vv_pat_*`) on control-plane REST APIs.
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const bearer = request.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
+          if (bearer !== undefined && isApiKeyToken(bearer)) {
+            const credentialsOption = yield* Effect.serviceOption(Credentials);
+            if (Option.isSome(credentialsOption)) {
+              const introspected = yield* credentialsOption.value.introspectRawKey(bearer);
+              if (introspected.active && introspected.principalType === "user") {
+                return yield* handler.pipe(
+                  Effect.provideService(CurrentActor, {
+                    sub: introspected.sub,
+                    ...(introspected.name ? { name: introspected.name } : {}),
+                  }),
+                );
+              }
+            }
+            return HttpServerResponse.jsonUnsafe(
+              { error: "invalid_token", error_description: "Invalid or revoked personal access token" },
+              { status: 401, headers: { "cache-control": "no-store" } },
+            );
           }
           return yield* requireAuth(handler);
         })
@@ -398,6 +430,22 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     databaseUrl: options.databaseUrl,
     databasePath: options.databasePath,
   });
+  // ACL (docs/previews-and-acl.md Part 2): the control plane owns the policy.
+  // TERRARIUM_SUPERADMINS seeds the env-based superadmin list; the
+  // platform_roles table holds runtime grants. Both are checked.
+  // Gateway discovery M2M is included in systemSubs so restricted app Workers
+  // continue allowing scheduled MCP tool & authz manifest discovery.
+  const discoverySystemSubs = options.discoveryM2M === undefined
+    ? []
+    : [options.discoveryM2M.clientId, "admin/vibevarium-discovery"];
+  const aclLayer = Acl.layer({
+    superadmins: (process.env.TERRARIUM_SUPERADMINS ?? "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0),
+    systemSubs: discoverySystemSubs,
+  }).pipe(Layer.provide(databaseLayer));
+
   // provideMerge keeps Database in the output context so Integrations.layer can use it too.
   const storeLayer = Layer.mergeAll(Registry.layer, Directory.layer).pipe(Layer.provideMerge(databaseLayer));
   const servicesLayer = Layer.mergeAll(
@@ -408,7 +456,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         : options.discoveryToken === undefined
           ? {}
           : { headers: { authorization: `Bearer ${options.discoveryToken}` } },
-    }),
+    }).pipe(Layer.provide(aclLayer)),
     AppProxy.layer({ timeoutMs: options.callTimeoutMs ?? 3_000 }),
   ).pipe(
     Layer.provideMerge(storeLayer),
@@ -455,15 +503,21 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   // registry/directory/discovery/proxy/McpServer services, which the outer
   // `routes` provideMerge already supplies at runtime).
   const configLayer = PlatformConfigService.layer;
-  // ACL (docs/previews-and-acl.md Part 2): the control plane owns the policy.
-  // TERRARIUM_SUPERADMINS seeds the env-based superadmin list; the
-  // platform_roles table holds runtime grants. Both are checked.
-  const aclLayer = Acl.layer({
-    superadmins: (process.env.TERRARIUM_SUPERADMINS ?? "")
-      .split(",")
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0),
+  const credentialsLayer = Credentials.layer.pipe(
+    Layer.provide(Layer.mergeAll(databaseLayer, aclLayer)),
+  );
+
+  const controlPlaneBaseUrl = (options.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`).replace(/\/+$/, "");
+  const oauthBrokerLayer = OAuthBroker.layer({
+    issuer: controlPlaneBaseUrl,
+    defaultResource: options.oidc?.audience ?? `https://api.vibevarium.com/mcp`,
+    signingSecret:
+      options.oauthBrokerSigningSecret ??
+      process.env.OAUTH_BROKER_SIGNING_KEY ??
+      process.env.SESSION_ENCRYPTION_KEY ??
+      "vibevarium-local-dev-oauth-broker-key",
   }).pipe(Layer.provide(databaseLayer));
+
   // Shared GitHub App provider for access sync and PR preview comments.
   // Absent (Layer.empty) in local dev when GitHub App credentials are unset.
   const githubLayer = options.scaffold?.github === undefined
@@ -473,9 +527,12 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         appsRoot: options.scaffold.appsRoot ?? "/tmp",
       });
   const dashboardBaseUrl = (options.guiAuth?.guiOrigin ?? options.baseUrl)?.replace(/\/+$/, "");
+  const dispatchNamespace = options.scaffold?.cloudflare?.dispatchNamespace;
   const accessSyncLayer = Layer.unwrap(Effect.gen(function*() {
     let cloudflare: { readonly accountId: string; readonly apiToken: string } | undefined = undefined;
-    if (options.scaffold?.cloudflare !== undefined) {
+    // Under Workers for Platforms (dispatchNamespace), Cloudflare IAM is namespace-scoped
+    // rather than per-Worker; retire per-Worker CF IAM sync while keeping GitHub repo sync.
+    if (options.scaffold?.cloudflare !== undefined && dispatchNamespace === undefined) {
       const secrets = yield* SecretsProvider;
       const token = yield* secrets.resolve("CLOUDFLARE_API_TOKEN");
       if (Option.isSome(token)) {
@@ -494,7 +551,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   const deployWorkflowRef = options.githubOidc?.allowedWorkflowRef ?? process.env.GITHUB_DEPLOY_WORKFLOW_REF ?? DEFAULT_ALLOWED_WORKFLOW_REF;
   const deployAudience = (options.githubOidc?.audience || options.baseUrl || "https://api.vibevarium.com").replace(/\/+$/, "");
   const telemetrySigningSecret = options.telemetry?.signingSecret ?? process.env.TELEMETRY_SIGNING_SECRET;
-  const telemetryBaseUrl = (options.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`).replace(/\/+$/, "");
+  const telemetryBaseUrl = controlPlaneBaseUrl;
   const telemetryProviderLayer: Layer.Layer<TelemetryProvider> =
     options.telemetry?.provider === "memory"
       ? TelemetryProvider.memoryLayer()
@@ -535,6 +592,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         return AppSecrets.layer({
           accountId: options.scaffold!.cloudflare!.accountId,
           apiToken: token.value,
+          dispatchNamespace,
         }) as Layer.Layer<AppSecrets>;
       })).pipe(Layer.provide(secretsLayer));
   // JobRunner (docs/internal/jobs.md): the single durable-async engine. One worker
@@ -653,6 +711,7 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
           accountId: options.scaffold.cloudflare.accountId,
           domain: options.scaffold.cloudflare.domain,
           zoneId: options.scaffold.cloudflare.zoneId,
+          dispatchNamespace: options.scaffold.cloudflare.dispatchNamespace,
         },
       casdoor: options.scaffold?.casdoor,
       telemetry: telemetryDeployConfig,
@@ -681,6 +740,19 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
     }).pipe(
       Layer.provide(aclLayer),
       Layer.provide(jobRunnerLayer),
+    ),
+    credentialsRoutes(makeGated({ authEnabled, guiAuthEnabled })).pipe(
+      Layer.provide(aclLayer),
+    ),
+    oauthBrokerRoutes(makeGated({ authEnabled, guiAuthEnabled }), {
+      domain: options.scaffold?.cloudflare?.domain,
+    }).pipe(
+      Layer.provide(aclLayer),
+    ),
+    edgeRoutes({
+      edgeSecret: options.edgeGatewaySecret ?? process.env.EDGE_GATEWAY_SECRET,
+    }).pipe(
+      Layer.provide(aclLayer),
     ),
     integrationRoutes({
       authEnabled,
@@ -723,10 +795,11 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   );
 
   const mcpGate = mcpGateRoutes({
-    baseUrl: options.baseUrl ?? `http://127.0.0.1:${options.port ?? 4100}`,
+    baseUrl: controlPlaneBaseUrl,
     resource: options.oidc?.audience ?? `https://api.vibevarium.com/mcp`,
     authEnabled,
     issuer: options.oidc?.issuer,
+    advertiseBroker: options.advertiseOAuthBroker ?? guiAuthEnabled,
   });
 
   // The GUI is mounted last: its /* fallback must lose to every API route.
@@ -751,7 +824,10 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
         ["CLOUDFLARE_ACCOUNT_ID", process.env.CLOUDFLARE_ACCOUNT_ID],
         ["CLOUDFLARE_ZONE_ID", process.env.CLOUDFLARE_ZONE_ID],
         ["CLOUDFLARE_WORKERS_SUBDOMAIN", process.env.CLOUDFLARE_WORKERS_SUBDOMAIN],
+        ["CLOUDFLARE_DISPATCH_NAMESPACE", process.env.CLOUDFLARE_DISPATCH_NAMESPACE],
         ["ROUTER_KV_NAMESPACE_ID", process.env.ROUTER_KV_NAMESPACE_ID],
+        ["EDGE_GATEWAY_SECRET", process.env.EDGE_GATEWAY_SECRET],
+        ["OAUTH_BROKER_SIGNING_KEY", process.env.OAUTH_BROKER_SIGNING_KEY],
         ["CASDOOR_ISSUER", process.env.CASDOOR_ISSUER],
         ["GUI_APP_ID", process.env.GUI_APP_ID],
         ["GUI_APP_SECRET", process.env.GUI_APP_SECRET],
@@ -856,6 +932,8 @@ export const controlPlaneServer = (options: ControlPlaneOptions = {}) => {
   ).pipe(
     Layer.provide(authLayer),
     Layer.provide(guiAuthLayer),
+    Layer.provide(credentialsLayer),
+    Layer.provide(oauthBrokerLayer),
     // Connections (with its Database/SecretsProvider inputs) stays in the
     // built context so the unified proxy dispatch and demos can reach it.
     Layer.provideMerge(connectionsLayer),

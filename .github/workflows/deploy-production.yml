@@ -83,6 +83,16 @@ jobs:
               --secret-string "$(openssl rand -base64 48)" >/dev/null
           fi
 
+      - name: Ensure edge gateway shared secret
+        run: |
+          if aws secretsmanager describe-secret --secret-id /vibevarium/prod/EDGE_GATEWAY_SECRET >/dev/null 2>&1; then
+            echo "EDGE_GATEWAY_SECRET already exists; leaving it unchanged"
+          else
+            aws secretsmanager create-secret \
+              --name /vibevarium/prod/EDGE_GATEWAY_SECRET \
+              --secret-string "$(openssl rand -base64 48)" >/dev/null
+          fi
+
       - name: Check deployment environment
         working-directory: packages/infra
         run: pnpm exec alchemy provider check-env --config ./src/main-ecs.ts
@@ -104,7 +114,16 @@ jobs:
 
       - name: Deploy production
         working-directory: packages/infra
-        run: pnpm exec alchemy deploy --config ./src/main-ecs.ts --stage live_aidan --yes
+        run: |
+          export EDGE_GATEWAY_SECRET="$(aws secretsmanager get-secret-value \
+            --secret-id /vibevarium/prod/EDGE_GATEWAY_SECRET \
+            --query 'SecretString' --output text)"
+          echo "::add-mask::$EDGE_GATEWAY_SECRET"
+          export CLOUDFLARE_DISPATCH_NAMESPACE="vibevarium-apps"
+          export CONTROL_PLANE_BASE_URL="https://api.${TERRARIUM_DOMAIN}"
+          export TERRARIUM_ISSUER="https://auth.${TERRARIUM_DOMAIN}/orgs/vibevarium"
+          export PLATFORM_OIDC_AUDIENCE="https://api.${TERRARIUM_DOMAIN}/mcp"
+          pnpm exec alchemy deploy --config ./src/main-ecs.ts --stage live_aidan --yes
 
       - name: Initialize databases
         run: node --experimental-strip-types packages/infra/scripts/bootstrap-database.ts

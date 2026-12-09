@@ -1,6 +1,8 @@
 import {
   AppAcl,
   ControlPlaneError,
+  PublicPathMethod,
+  PublicPathView,
   SyncAppAccessResponse,
   UserAccounts,
   UserSearchResponse,
@@ -71,6 +73,43 @@ export class RemoveAclMember extends Command.Service<RemoveAclMember>()("control
 }) {
   static readonly layer = this.toLayer(Effect.map(useApi, ({ api, boundary }) => ({ name, sub }) =>
     withAuthBoundary(api.removeAclMember(name, sub), boundary)
+  ));
+}
+
+export class SetMemberAppRoles extends Command.Service<SetMemberAppRoles>()("control-plane/SetMemberAppRoles", {
+  args: { name: Schema.String, sub: Schema.String, roles: Schema.Array(Schema.String) },
+  success: Schema.Struct({ app: Schema.String, sub: Schema.String, roles: Schema.Array(Schema.String) }),
+  error: ControlPlaneError,
+  invalidates: ({ name }) => [AppAclQuery.entry({ name })],
+}) {
+  static readonly layer = this.toLayer(Effect.map(useApi, ({ api, boundary }) => ({ name, sub, roles }) =>
+    withAuthBoundary(api.setMemberAppRoles(name, sub, roles), boundary)
+  ));
+}
+
+export class AddPublicPath extends Command.Service<AddPublicPath>()("control-plane/AddPublicPath", {
+  args: {
+    name: Schema.String,
+    method: Schema.optional(PublicPathMethod),
+    pathPattern: Schema.String,
+  },
+  success: PublicPathView,
+  error: ControlPlaneError,
+  invalidates: ({ name }) => [AppAclQuery.entry({ name })],
+}) {
+  static readonly layer = this.toLayer(Effect.map(useApi, ({ api, boundary }) => ({ name, method, pathPattern }) =>
+    withAuthBoundary(api.addPublicPath(name, { method, pathPattern }), boundary)
+  ));
+}
+
+export class RemovePublicPath extends Command.Service<RemovePublicPath>()("control-plane/RemovePublicPath", {
+  args: { name: Schema.String, id: Schema.String },
+  success: Schema.Unknown,
+  error: ControlPlaneError,
+  invalidates: ({ name }) => [AppAclQuery.entry({ name })],
+}) {
+  static readonly layer = this.toLayer(Effect.map(useApi, ({ api, boundary }) => ({ name, id }) =>
+    withAuthBoundary(api.removePublicPath(name, id), boundary)
   ));
 }
 
