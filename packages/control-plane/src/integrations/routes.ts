@@ -167,7 +167,9 @@ export const integrationRoutes = (options: IntegrationRouteOptions, gated: Gated
         const body = yield* request.arrayBuffer.pipe(Effect.catch(() => Effect.succeed(new ArrayBuffer(0))));
         const headers: Record<string, string> = {};
         for (const [name, value] of Object.entries(request.headers)) {
-          if (typeof value === "string" && name !== "x-vibevarium-user-authorization") headers[name] = value;
+          if (typeof value === "string" && name !== "x-vibevarium-user-authorization" && name !== "cookie") {
+            headers[name] = value;
+          }
         }
         if (provider !== undefined) {
           const result = yield* provider.proxy({

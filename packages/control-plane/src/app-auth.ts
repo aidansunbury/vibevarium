@@ -1,6 +1,8 @@
 import { Auth } from "@vibevarium/auth";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
+import * as Option from "effect/Option";
+import { GuiAuth, sessionFromRequest } from "./auth-flow.ts";
 import type { Registry } from "./registry/index.ts";
 import { m2mApplicationName } from "./scaffold/casdoor.ts";
 
@@ -33,12 +35,22 @@ export const authenticatedApp = (options: AppAuthOptions, registry: Registry["Se
 
 export const delegatedUser = Effect.gen(function*() {
   const { headers } = yield* HttpServerRequest;
-  const token = headers["x-vibevarium-user-authorization"]?.match(/^Bearer\s+(\S+)$/i)?.[1];
-  if (token === undefined) return;
-  const auth = yield* Auth;
-  const verified = yield* Effect.result(auth.verify(token));
-  if (verified._tag === "Success" &&
-      (verified.success.tokenType === undefined || verified.success.tokenType === "access-token")) {
-    return verified.success;
+  const rawAuth = headers["x-vibevarium-user-authorization"];
+  if (rawAuth !== undefined) {
+    const token = rawAuth.match(/^Bearer\s+(\S+)$/i)?.[1];
+    if (token === undefined) return;
+    const auth = yield* Auth;
+    const verified = yield* Effect.result(auth.verify(token));
+    if (verified._tag === "Success" &&
+        (verified.success.tokenType === undefined || verified.success.tokenType === "access-token")) {
+      return verified.success;
+    }
+    return;
+  }
+  const guiAuth = yield* Effect.serviceOption(GuiAuth);
+  if (Option.isNone(guiAuth)) return;
+  const resolved = yield* Effect.result(sessionFromRequest);
+  if (resolved._tag === "Success" && resolved.success !== undefined) {
+    return { sub: resolved.success.sub, name: resolved.success.name };
   }
 });

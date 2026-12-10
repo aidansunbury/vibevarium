@@ -9,6 +9,8 @@ import * as Scope from "effect/Scope";
 import * as HttpServer from "effect/http/HttpServer";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { expect, it, vi } from "vitest";
+import { GuiAuth } from "./auth-flow.ts";
+import { SecretsProvider } from "./integrations/secrets.ts";
 import { Registry } from "./registry/index.ts";
 import { controlPlaneServer } from "./server.ts";
 import { Database } from "./store/database.ts";
@@ -28,6 +30,7 @@ it("derives the app from a signed token and checks the OAuth grant for the verif
       response.end(JSON.stringify({
         authorization: request.headers.authorization,
         delegatedTokenForwarded: "x-vibevarium-user-authorization" in request.headers,
+        cookieForwarded: "cookie" in request.headers,
       }));
     }
   });
@@ -39,11 +42,19 @@ it("derives the app from a signed token and checks the OAuth grant for the verif
 
   const scope = await Effect.runPromise(Scope.make());
   vi.stubEnv("TEST_SHARED_PROXY_TOKEN", "shared-upstream");
+  vi.stubEnv("SESSION_ENCRYPTION_KEY", "test-session-encryption-key-for-app-auth");
   try {
     const audience = "https://api.example.test/mcp";
     const context = await Effect.runPromise(Effect.provideService(Layer.build(controlPlaneServer({
       discoveryIntervalMs: 0,
       oidc: { issuer, audience },
+      guiAuth: {
+        issuer,
+        clientId: "gui-client",
+        clientSecret: "gui-secret",
+        baseUrl: "http://127.0.0.1",
+        resource: audience,
+      },
       appSecrets: { tickets: "legacy-secret" },
       connectionsConfig: {
         secrets: {
@@ -118,7 +129,11 @@ it("derives the app from a signed token and checks the OAuth grant for the verif
     expect(grant.status).toBe(201);
     const shared = await request("/proxy/shared/status", bearer, { "x-vibevarium-app": "some-other-app" });
     expect(shared.status).toBe(200);
-    expect(await shared.json()).toEqual({ authorization: "Bearer shared-upstream", delegatedTokenForwarded: false });
+    expect(await shared.json()).toEqual({
+      authorization: "Bearer shared-upstream",
+      delegatedTokenForwarded: false,
+      cookieForwarded: false,
+    });
 
     const connectionId = randomUUID();
     await database.db.insert(connections).values({
@@ -143,7 +158,50 @@ it("derives the app from a signed token and checks the OAuth grant for the verif
     expect((await request("/proxy/oauth/status", bearer, { "x-vibevarium-user-authorization": bob })).status).toBe(403);
     const oauth = await request("/proxy/oauth/status", bearer, { "x-vibevarium-user-authorization": alice });
     expect(oauth.status).toBe(200);
-    expect(await oauth.json()).toEqual({ authorization: "Bearer alice-upstream", delegatedTokenForwarded: false });
+    expect(await oauth.json()).toEqual({
+      authorization: "Bearer alice-upstream",
+      delegatedTokenForwarded: false,
+      cookieForwarded: false,
+    });
+
+    // Browser-authenticated WfP apps forward the signed vibevarium_session cookie instead of an OIDC JWT.
+    const secrets = Context.get(context, SecretsProvider);
+    const aliceCookie = await Effect.runPromise(
+      Effect.flatMap(GuiAuth, (guiAuth) =>
+        guiAuth.createSession({
+          sub: "alice",
+          name: "Alice",
+          accessToken: "alice-session-token",
+          idToken: "alice-id-token",
+          accessTokenExpiresAt: Date.now() + 60_000,
+          sessionExpiresAt: Date.now() + 3_600_000,
+        })
+      ).pipe(
+        Effect.provide(GuiAuth.layer({
+          issuer,
+          clientId: "gui-client",
+          clientSecret: "gui-secret",
+          baseUrl: "http://127.0.0.1",
+          resource: audience,
+        })),
+        Effect.provideService(Database, database),
+        Effect.provideService(SecretsProvider, secrets),
+      ),
+    );
+    const oauthViaCookie = await request("/proxy/oauth/status", bearer, {
+      cookie: `vibevarium_session=${aliceCookie}`,
+    });
+    expect(oauthViaCookie.status).toBe(200);
+    expect(await oauthViaCookie.json()).toEqual({
+      authorization: "Bearer alice-upstream",
+      delegatedTokenForwarded: false,
+      cookieForwarded: false,
+    });
+    // An invalid explicit x-vibevarium-user-authorization header must not fall back to the cookie.
+    expect((await request("/proxy/oauth/status", bearer, {
+      "x-vibevarium-user-authorization": "Bearer invalid-jwt",
+      cookie: `vibevarium_session=${aliceCookie}`,
+    })).status).toBe(401);
 
     // Raw token vending (/vend) is intentionally removed — credentials stay inside the proxy.
     const vend = await fetch(`${base}/vend`, {
