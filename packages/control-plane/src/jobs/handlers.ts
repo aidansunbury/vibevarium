@@ -35,6 +35,7 @@ import type { JobHandler, Outcome } from "./index.ts";
 
 export interface ProvisionPayload {
   readonly name: string;
+  readonly description?: string;
   readonly target: string;
   readonly database: string;
   readonly features: ReadonlyArray<string>;
@@ -72,7 +73,6 @@ export interface TeardownAppPayload {
 /** The coarse step plan a provision checkpoints (mirrors the old wizard stepper). */
 export const provisionStepPlan = (spec: {
   readonly target: string;
-  readonly database: string;
   readonly features: ReadonlyArray<string>;
 }): ReadonlyArray<{ readonly stepId: string; readonly label: string }> => {
   const steps: Array<{ stepId: string; label: string }> = [
@@ -82,9 +82,6 @@ export const provisionStepPlan = (spec: {
     { stepId: "router", label: "Configure app routing" },
     { stepId: "directory", label: "Register + discover tools" },
   ];
-  if (spec.database === "planetscale-hyperdrive") {
-    steps.splice(3, 0, { stepId: "database", label: "Attach PlanetScale Hyperdrive" });
-  }
   if (spec.features.includes("r2")) {
     steps.splice(steps.length - 1, 0, { stepId: "r2", label: "Create R2 bucket" });
   }
@@ -98,15 +95,6 @@ export const provisionHandler = Effect.gen(function*() {
   const handler: JobHandler = ({ job, steps, markStep }) =>
     Effect.gen(function*() {
       const spec = job.payload as unknown as ProvisionPayload;
-
-      // Honest stub: the AWS target is validated + selectable but not implemented.
-      if (spec.target === "aws") {
-        yield* markStep("repo", "failed", "AWS deployer not yet implemented");
-        return {
-          kind: "dead",
-          error: "AWS deployment target is validated but not yet implemented — see docs/internal/provisioning.md §6",
-        } satisfies Outcome;
-      }
 
       const done = new Set(steps.filter((step) => step.state === "done").map((step) => step.stepId));
       let activeStepId = steps.find((step) => step.state !== "done")?.stepId;
@@ -145,10 +133,8 @@ export const provisionHandler = Effect.gen(function*() {
         spec.actorSub,
         markPhase,
         spec.features,
+        spec.description,
       ).pipe(
-        Effect.tap(() =>
-          spec.database === "planetscale-hyperdrive" ? markStep("database", "done", "Hyperdrive bound (config)") : Effect.void
-        ),
         Effect.tap(({ deployment }) =>
           deployment?.r2BucketName === undefined
             ? Effect.void

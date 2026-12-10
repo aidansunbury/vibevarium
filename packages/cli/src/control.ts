@@ -231,32 +231,22 @@ const provision = Command.make(
       Argument.withSchema(Schema.String.check(Schema.isPattern(dnsLabel))),
       Argument.withDescription("DNS-label-safe lower-kebab-case app name"),
     ),
-    target: Flag.optional(
-      Flag.ChoiceWithValue("target", [
-        ["cloudflare", "cloudflare"],
-        ["aws", "aws"],
-      ] as const),
-    ).pipe(Flag.withDescription("Deploy target (default: control plane default)")),
-    database: Flag.optional(
-      Flag.ChoiceWithValue("database", [
-        ["cf-d1", "cf-d1"],
-        ["planetscale-hyperdrive", "planetscale-hyperdrive"],
-      ] as const),
-    ).pipe(Flag.withDescription("Database option (default: control plane default)")),
+    description: Flag.optional(Flag.String("description")).pipe(
+      Flag.withDescription("Optional short description of the app"),
+    ),
     feature: Flag.optional(Flag.String("feature")).pipe(
-      Flag.withDescription("Optional features, e.g. r2 or hyperdrive (comma-separated)"),
+      Flag.withDescription("Optional features, e.g. r2 (comma-separated)"),
     ),
     json: jsonFlag,
   },
-  ({ name, target, database, feature, json }) =>
+  ({ name, description, feature, json }) =>
     Effect.gen(function* () {
       const features = Option.match(feature, {
         onNone: () => [] as ReadonlyArray<string>,
         onSome: (value) => value.split(",").map((entry) => entry.trim()).filter((entry) => entry !== ""),
       });
       const body: Record<string, unknown> = { name, features };
-      if (Option.isSome(target)) body["target"] = target.value;
-      if (Option.isSome(database)) body["database"] = database.value;
+      if (Option.isSome(description)) body["description"] = description.value;
       const payload = yield* controlRequest("POST", "/provisioning", body);
       if (json) {
         yield* printJson(payload);

@@ -8,11 +8,6 @@
  * discovery — then run in a background fiber, persisting each step's state as
  * it goes. `GET /provisioning/:jobId` serves the wizard's live stepper and
  * survives restarts (rows are in Postgres/PGlite).
- *
- * Cloudflare is the real deploy path; the AWS target is validated and
- * selectable but its deploy step fails *honestly* ("not yet implemented")
- * rather than silently pretending — that is the concrete next chunk
- * (docs/internal/provisioning.md §6).
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -60,9 +55,10 @@ const notReserved = Schema.makeFilter((name: string) =>
 
 export const ProvisionSpec = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(dnsLabel), notReserved),
-  target: Schema.optional(Schema.Literals(["cloudflare", "aws"])),
-  database: Schema.optional(Schema.Literals(["cf-d1", "planetscale-hyperdrive"])),
-  features: Schema.optional(Schema.Array(Schema.Literals(["r2", "hyperdrive"]))),
+  description: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
+  target: Schema.optional(Schema.Literals(["cloudflare"])),
+  database: Schema.optional(Schema.Literals(["cf-d1"])),
+  features: Schema.optional(Schema.Array(Schema.Literals(["r2"]))),
   /** Preview lineage (docs/previews-and-acl.md): this app is a PR preview of the named parent. */
   previewOf: Schema.optional(Schema.String.check(Schema.isPattern(dnsLabel))),
   previewPr: Schema.optional(Schema.String),
@@ -149,7 +145,9 @@ export class Provisioning extends Context.Service<Provisioning, {
         const target = rawSpec.target ?? config.defaultDeployTarget;
         const database = rawSpec.database ?? config.database;
         const features = rawSpec.features ?? [];
-        const spec = { ...rawSpec, target, database, features };
+        const normalizedDescription = rawSpec.description?.replace(/\s+/g, " ").trim();
+        const description = normalizedDescription && normalizedDescription.length > 0 ? normalizedDescription : undefined;
+        const spec = { ...rawSpec, target, database, features, ...(description === undefined ? {} : { description }) };
 
         const requirements = yield* scaffold.requirements(spec.name);
         if (!requirements.available) {
@@ -173,21 +171,6 @@ export class Provisioning extends Context.Service<Provisioning, {
             `Deploy target "${target}" is missing credentials: ${targetCap.missing.join(", ")}`,
           ));
         }
-        // D1 is created by the Cloudflare deploy itself, so it needs no
-        // separate credential check (the Cloudflare target check above already
-        // covers it). Only external databases (PlanetScale Hyperdrive) carry
-        // their own credentials to validate, regardless of target.
-        if (database === "planetscale-hyperdrive") {
-          const dbCap = report.database[database];
-          if (!dbCap.enabled || !dbCap.credentialsValid) {
-            return yield* Effect.fail(new ScaffoldError(
-              503,
-              dbCap.enabled
-                ? `Database "${database}" is missing credentials: ${dbCap.missing.join(", ")}`
-                : `Database "${database}" is not enabled`,
-            ));
-          }
-        }
         for (const feature of features) {
           const cap = report.features[feature];
           if (!cap.enabled || !cap.credentialsValid) {
@@ -206,6 +189,7 @@ export class Provisioning extends Context.Service<Provisioning, {
         // payload (CurrentActor is request-scoped; the runner doesn't inherit it).
         const payload: ProvisionPayload = {
           name: spec.name,
+          ...(description === undefined ? {} : { description }),
           target,
           database,
           features,

@@ -22,33 +22,35 @@ import { errorMessage } from "../api";
 import { AppRoute, type AppRoute as AppRouteType } from "../routes";
 
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const MAX_DESCRIPTION_LENGTH = 240;
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const resultMessage = (result: AsyncResult.Failure<unknown, unknown>): string => message(Cause.squash(result.cause));
 const resultValue = <A, E>(result: AsyncResult.AsyncResult<A, E>): A | undefined => {
   return AsyncResult.isSuccess(result) ? result.value : undefined;
 };
 
-const Target = Schema.Literals(["cloudflare", "aws"]);
-const Database = Schema.Literals(["cf-d1", "planetscale-hyperdrive"]);
-const Feature = Schema.Literals(["r2", "hyperdrive"]);
-type Target = typeof Target.Type;
-type Database = typeof Database.Type;
+const Feature = Schema.Literals(["r2"]);
 type Feature = typeof Feature.Type;
 
-const STEPS = ["Name", "Target", "Storage", "Options", "Review"] as const;
+const FEATURE_LABELS: Readonly<Record<Feature, string>> = {
+  r2: "R2 bucket",
+};
+
+const STEPS = ["Details", "Options", "Review"] as const;
 const ScaffoldRoute = AppRoute.subset(["Scaffold"]);
+
+const textareaClasses =
+  "min-h-[84px] w-full min-w-0 resize-y rounded-md border border-input bg-transparent px-2.5 py-2 text-sm transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:disabled:bg-input/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40";
 
 const ScaffoldMessage = UiSchema.TaggedEnum({
   UpdatedName: { name: Schema.String },
-  SelectedTarget: { target: Target },
-  SelectedDatabase: { database: Database },
+  UpdatedDescription: { description: Schema.String },
   ChangedFeature: { feature: Feature, checked: Schema.Boolean },
   WentBack: {},
   WentNext: {},
   SubmittedProvision: {},
   StartedProvision: { jobId: Schema.String, name: Schema.String },
   FailedProvision: { reason: Schema.String },
-  LoadedOptions: { report: ProvisioningOptionsQuery.success },
   RetriedStatus: {},
   FinishedInvalidation: {},
   ResetWizard: {},
@@ -57,8 +59,7 @@ const ScaffoldMessage = UiSchema.TaggedEnum({
 const Model = Schema.Struct({
   step: Schema.Number,
   name: Schema.String,
-  target: Schema.NullOr(Target),
-  database: Schema.NullOr(Database),
+  description: Schema.String,
   features: Schema.Array(Feature),
   invalidatedJob: Schema.NullOr(Schema.String),
 });
@@ -88,8 +89,6 @@ export const ScaffoldWizardNoDeps = Html.component({
     options: {
       query: ProvisioningOptionsQuery,
       args: () => ({}),
-      onChange: (result) =>
-        result._tag === "Success" ? ScaffoldMessage.LoadedOptions({ report: result.value }) : undefined,
     },
     requirements: {
       query: ProvisionRequirementsQuery,
@@ -111,11 +110,10 @@ export const ScaffoldWizardNoDeps = Html.component({
     },
   },
 }).make({
-  init: () => ({ step: 0, name: "", target: null, database: null, features: [], invalidatedJob: null }),
+  init: () => ({ step: 0, name: "", description: "", features: [], invalidatedJob: null }),
   update: {
     UpdatedName: ($, { name }) => $.evolve({ name }),
-    SelectedTarget: ($, { target }) => $.evolve({ target }),
-    SelectedDatabase: ($, { database }) => $.evolve({ database }),
+    UpdatedDescription: ($, { description }) => $.evolve({ description }),
     ChangedFeature: ($, { feature, checked }) =>
       $.evolve({
         features: (features) => checked
@@ -126,13 +124,17 @@ export const ScaffoldWizardNoDeps = Html.component({
     WentNext: ($) => $.evolve({ step: (step) => Math.min(STEPS.length - 1, step + 1) }),
     SubmittedProvision: ($) => {
       const name = $.model.name.trim();
-      if (name === "" || $.model.target === null || $.model.database === null || $.props.route.search.job !== undefined) {
+      const description = $.model.description.replace(/\s+/g, " ").trim();
+      if (
+        name === "" ||
+        description.length > MAX_DESCRIPTION_LENGTH ||
+        $.props.route.search.job !== undefined
+      ) {
         return $.model;
       }
       return $.run(Provision.make({
         name,
-        target: $.model.target,
-        database: $.model.database,
+        ...(description === "" ? {} : { description }),
         ...($.model.features.length === 0 ? {} : { features: $.model.features }),
       }).pipe(Command.match({
         onSuccess: ({ jobId }) => ScaffoldMessage.StartedProvision({ jobId, name }),
@@ -149,10 +151,6 @@ export const ScaffoldWizardNoDeps = Html.component({
         _tag: "RequestedAdd",
         toast: { id: "provision-failed", title: "Could not provision app", description: reason, type: "error", priority: "high" },
       }),
-    LoadedOptions: ($, { report }) => $.evolve({
-      target: (target) => target ?? report.defaultTarget,
-      database: (database) => database ?? report.defaultDatabase,
-    }),
     RetriedStatus: ($) => {
       const jobId = $.props.route.search.job;
       return jobId === undefined ? $.model : $.run(RefreshStatus.make({ jobId }));
@@ -164,12 +162,10 @@ export const ScaffoldWizardNoDeps = Html.component({
     },
     ResetWizard: ($) =>
       $.set({
-        ...$.model,
         step: 0,
         name: "",
+        description: "",
         features: [],
-        target: AsyncResult.isSuccess($.queries.options) ? $.queries.options.value.defaultTarget : null,
-        database: AsyncResult.isSuccess($.queries.options) ? $.queries.options.value.defaultDatabase : null,
         invalidatedJob: null,
       }).run(patchJob($.props.route, undefined)),
   },
@@ -181,7 +177,9 @@ export const ScaffoldWizardNoDeps = Html.component({
     const requirementsValue = resultValue(requirements);
     const statusValue = resultValue(status);
     const name = model.name.trim();
+    const description = model.description.replace(/\s+/g, " ").trim();
     const nameValid = dnsLabel.test(name);
+    const descriptionValid = description.length <= MAX_DESCRIPTION_LENGTH;
     const requirementsValid = AsyncResult.isSuccess(requirements) && requirements.value.available && !requirements.waiting;
     const report = optionsValue;
 
@@ -206,9 +204,9 @@ export const ScaffoldWizardNoDeps = Html.component({
       ));
     }
 
-    const target = model.target;
-    const database = model.database;
-    const canNext = model.step === 0 ? nameValid && requirementsValid : model.step === 1 ? target !== null : model.step === 2 ? database !== null : true;
+    const cloudflareCap = report.deployTargets.cloudflare;
+    const cloudflareUsable = cloudflareCap.enabled && cloudflareCap.credentialsValid;
+    const canNext = model.step === 0 ? nameValid && descriptionValid && requirementsValid : true;
 
     return Card(h).children(
       CardHeader(h).children(
@@ -217,82 +215,94 @@ export const ScaffoldWizardNoDeps = Html.component({
           "Provision a new app",
         ),
         CardDescription(h).children(
-          "Repo, deploy, domain, OIDC client, and discovery — wired from the platform capability config. Only options the platform can actually back are offered.",
+          "Create a Cloudflare Workers + D1 app with a repository, domain, OIDC client, and tool discovery.",
         ),
       ),
       CardContent(h, { className: "flex flex-col gap-6" }).children(
         Stepper(h, STEPS, model.step),
         Separator(h),
-        model.step === 0 && h.div.class("grid gap-2").children(
-          Label(h).attr("for", h.id("app-name")).children("App name"),
-          Input(h, {
-            value: model.name,
-            onUpdate: (name) => ScaffoldMessage.UpdatedName({ name }),
-            attrs: { id: h.id("app-name"), autofocus: "", placeholder: "app-name (lower-kebab)" },
-          }),
-          h.p.class("text-xs text-muted-foreground").children(
-            "DNS-label-safe: lowercase letters, digits, dashes. Becomes ",
-            h.code(name !== "" && nameValid ? `${name}.<domain>` : "<name>.<domain>"),
+        model.step === 0 && h.div.class("grid gap-5").children(
+          h.div.class("grid gap-2").children(
+            Label(h).attr("for", h.id("app-name")).children("App name"),
+            Input(h, {
+              value: model.name,
+              onUpdate: (name) => ScaffoldMessage.UpdatedName({ name }),
+              attrs: { id: h.id("app-name"), autofocus: "", placeholder: "app-name (lower-kebab)" },
+            }),
+            h.p.class("text-xs text-muted-foreground").children(
+              "DNS-label-safe: lowercase letters, digits, dashes. Becomes ",
+              h.code(name !== "" && nameValid ? `${name}.<domain>` : "<name>.<domain>"),
+            ),
+            name !== "" && !nameValid && h.p.class("text-xs text-destructive").children("Invalid name — lower-kebab-case, 1–63 chars."),
+            nameValid && requirements.waiting && h.p.class("flex items-center gap-1.5 text-xs text-muted-foreground").children(
+              Loader2Icon(h).class("size-3 animate-spin"),
+              "Verifying requirements…",
+            ),
+            nameValid && requirements._tag === "Failure" && h.p.class("text-xs text-destructive").children(
+              `Could not verify requirements: ${resultMessage(requirements)}`,
+            ),
+            requirementsValue !== undefined && h.ul.class("mt-1 grid gap-1 rounded-md border p-3").children(
+              requirementsValue.checks.map((check) => h.li.key(check.id).class(`flex items-center gap-2 text-xs ${check.available ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`).children(
+                check.available ? CheckIcon(h).class("size-3.5") : XIcon(h).class("size-3.5"),
+                h.span.class("font-medium").children(`${check.label}:`),
+                ` ${check.detail}`,
+              )),
+            ),
           ),
-          name !== "" && !nameValid && h.p.class("text-xs text-destructive").children("Invalid name — lower-kebab-case, 1–63 chars."),
-          nameValid && requirements.waiting && h.p.class("flex items-center gap-1.5 text-xs text-muted-foreground").children(
-            Loader2Icon(h).class("size-3 animate-spin"),
-            "Verifying requirements…",
-          ),
-          nameValid && requirements._tag === "Failure" && h.p.class("text-xs text-destructive").children(
-            `Could not verify requirements: ${resultMessage(requirements)}`,
-          ),
-          requirementsValue !== undefined && h.ul.class("mt-2 grid gap-1 rounded-md border p-3").children(
-            requirementsValue.checks.map((check) => h.li.key(check.id).class(`flex items-center gap-2 text-xs ${check.available ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`).children(
-              check.available ? CheckIcon(h).class("size-3.5") : XIcon(h).class("size-3.5"),
-              h.span.class("font-medium").children(`${check.label}:`),
-              ` ${check.detail}`,
-            )),
+          h.div.class("grid gap-2").children(
+            h.div.class("flex items-center justify-between gap-2").children(
+              Label(h).attr("for", h.id("app-description")).children("Description"),
+              h.span.class("text-xs text-muted-foreground").children(
+                description.length > 0 ? `${description.length}/${MAX_DESCRIPTION_LENGTH}` : "Optional",
+              ),
+            ),
+            h.textarea
+              .class(textareaClasses)
+              .attrs({
+                id: h.id("app-description"),
+                rows: "3",
+                maxlength: String(MAX_DESCRIPTION_LENGTH),
+                placeholder: "What does this app do?",
+                ...(descriptionValid ? {} : { "aria-invalid": "true" }),
+              })
+              .value(model.description)
+              .on("input", ({ value }) => ScaffoldMessage.UpdatedDescription({ description: value })),
+            h.p.class("text-xs text-muted-foreground").children(
+              "Shown in the app gallery and used as the repository description.",
+            ),
+            !descriptionValid && h.p.class("text-xs text-destructive").children(
+              `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.`,
+            ),
           ),
         ),
-        model.step === 1 && OptionGrid(h, {
-          legend: "Deployment target",
-          options: [
-            { value: "cloudflare", title: "Cloudflare", blurb: "Workers + D1 + custom domain. The default — this app style fits Workers best.", cap: report.deployTargets.cloudflare, recommended: true },
-            { value: "aws", title: "AWS", blurb: "Lambda target. Demonstrates the platform is deploy-agnostic.", cap: report.deployTargets.aws },
-          ],
-          selected: target,
-          onSelect: (target) => ScaffoldMessage.SelectedTarget({ target }),
-        }),
-        model.step === 2 && OptionGrid(h, {
-          legend: "Storage / database",
-          options: [
-            { value: "cf-d1", title: "Cloudflare D1", blurb: "Per-app D1 database created with the Worker. The default.", cap: report.database["cf-d1"], recommended: true },
-            { value: "planetscale-hyperdrive", title: "PlanetScale (Hyperdrive)", blurb: "External PlanetScale Postgres via a Cloudflare Hyperdrive connection.", cap: report.database["planetscale-hyperdrive"] },
-          ],
-          selected: database,
-          onSelect: (database) => ScaffoldMessage.SelectedDatabase({ database }),
-        }),
-        model.step === 3 && h.div.class("grid gap-3").children(
-          Label(h).children("Options"),
+        model.step === 1 && h.div.class("grid gap-3").children(
+          Label(h).children("Additional options"),
           FeatureToggle(h, {
             title: "R2 bucket",
-            blurb: "Attach a per-app R2 object-storage bucket.",
+            blurb: "Attach a per-app Cloudflare R2 object-storage bucket.",
             cap: report.features.r2,
             checked: model.features.includes("r2"),
             onChange: (checked) => ScaffoldMessage.ChangedFeature({ feature: "r2", checked }),
           }),
-          FeatureToggle(h, {
-            title: "Hyperdrive connection",
-            blurb: "Attach a Cloudflare Hyperdrive connection (e.g. to PlanetScale).",
-            cap: report.features.hyperdrive,
-            checked: model.features.includes("hyperdrive"),
-            onChange: (checked) => ScaffoldMessage.ChangedFeature({ feature: "hyperdrive", checked }),
-          }),
-          !report.features.r2.enabled && !report.features.hyperdrive.enabled && h.p.class("text-xs text-muted-foreground").children(
-            "No optional features are enabled in the platform config. Set VIBEVARIUM_FEATURES to offer more.",
+          !report.features.r2.enabled && h.p.class("text-xs text-muted-foreground").children(
+            "No optional features are enabled in the platform config. Set VIBEVARIUM_FEATURES=r2 to offer R2 buckets.",
           ),
         ),
-        model.step === 4 && h.div.class("grid gap-2 text-sm").children(
+        model.step === 2 && h.div.class("grid gap-2 text-sm").children(
           ReviewRow(h, "App name", name),
-          ReviewRow(h, "Target", target ?? ""),
-          ReviewRow(h, "Database", database ?? ""),
-          ReviewRow(h, "Features", model.features.length === 0 ? "none" : model.features.join(", ")),
+          ReviewRow(h, "Description", description === "" ? "None" : description),
+          ReviewRow(
+            h,
+            "Additional options",
+            model.features.length === 0
+              ? "None"
+              : model.features.map((feature) => FEATURE_LABELS[feature]).join(", "),
+          ),
+          !cloudflareUsable && h.div.class("mt-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive").children(
+            !cloudflareCap.enabled
+              ? "Cloudflare provisioning is not enabled in this environment."
+              : `Cloudflare provisioning is missing credentials: ${cloudflareCap.missing.join(", ")}`,
+          ),
           h.p.class("mt-2 text-xs text-muted-foreground").children("Submitting starts an async provisioning job — you can watch each step complete."),
         ),
         Separator(h),
@@ -304,7 +314,7 @@ export const ScaffoldWizardNoDeps = Html.component({
           model.step < STEPS.length - 1
             ? Button(h, { disabled: !canNext, onPress: ScaffoldMessage.WentNext() }).children("Next ", ChevronRightIcon(h).class("size-4"))
             : Button(h, {
-              disabled: !nameValid || !requirementsValid || target === null || database === null || h.isRunning(Provision),
+              disabled: !nameValid || !descriptionValid || !requirementsValid || !cloudflareUsable || h.isRunning(Provision),
               onPress: ScaffoldMessage.SubmittedProvision(),
             }).children("Provision app"),
         ),
@@ -330,32 +340,6 @@ type Capability = {
   readonly missing: ReadonlyArray<string>;
 };
 
-const OptionGrid = <M, T extends string>(h: Html.H<M>, options: {
-  readonly legend: string;
-  readonly options: ReadonlyArray<{ readonly value: T; readonly title: string; readonly blurb: string; readonly cap: Capability; readonly recommended?: boolean | undefined }>;
-  readonly selected: T | null;
-  readonly onSelect: (value: T) => M;
-}) => h.div.class("grid gap-3").children(
-  Label(h).children(options.legend),
-  h.div.class("grid gap-2 sm:grid-cols-2").children(options.options.map((option) => {
-    const usable = option.cap.enabled && option.cap.credentialsValid;
-    return h.button.key(option.value).attrs({ type: "button" }).disabled(!usable)
-      .on("click", options.onSelect(option.value))
-      .class(`rounded-lg border p-4 text-left transition-colors ${options.selected === option.value ? "border-primary bg-primary/5" : "border-border hover:border-foreground/30"} ${usable ? "" : "cursor-not-allowed opacity-50"}`)
-      .children(
-        h.div.class("flex items-center justify-between gap-2").children(
-          h.span.class("font-medium").children(option.title),
-          h.span.class("flex gap-1").children(
-            option.recommended === true && Badge(h, { variant: "secondary" }).children("default"),
-            !option.cap.enabled ? Badge(h, { variant: "outline" }).children("not enabled") : !option.cap.credentialsValid ? Badge(h, { variant: "destructive" }).children("missing creds") : null,
-          ),
-        ),
-        h.p.class("mt-1 text-xs text-muted-foreground").children(option.blurb),
-        !usable && option.cap.missing.length > 0 && h.p.class("mt-2 text-xs text-destructive").children(`Missing: ${option.cap.missing.join(", ")}`),
-      );
-  })),
-);
-
 const FeatureToggle = <M,>(h: Html.H<M>, options: {
   readonly title: string;
   readonly blurb: string;
@@ -379,9 +363,9 @@ const FeatureToggle = <M,>(h: Html.H<M>, options: {
 };
 
 const ReviewRow = <M,>(h: Html.H<M>, label: string, value: string) =>
-  h.div.class("flex items-center justify-between gap-4").children(
-    h.span.class("text-muted-foreground").children(label),
-    h.span.class("font-medium").children(value),
+  h.div.class("flex items-start justify-between gap-4").children(
+    h.span.class("shrink-0 text-muted-foreground").children(label),
+    h.span.class("text-right font-medium break-words").children(value),
   );
 
 const ProvisioningRun = (h: Html.H<typeof ScaffoldMessage.Type>, options: {
