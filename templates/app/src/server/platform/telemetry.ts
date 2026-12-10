@@ -155,6 +155,7 @@ export const makeAppTelemetry = (config: OtelEnvConfig | undefined) =>
           );
 
           yield* Effect.annotateCurrentSpan({ "http.response.status_code": response.status });
+          yield* Effect.logInfo(`${request.method} ${parsedUrl.pathname} ${response.status}`);
           if (response.status >= 500) {
             yield* Effect.logError(
               `HTTP ${response.status} ${request.method} ${parsedUrl.pathname}`,
