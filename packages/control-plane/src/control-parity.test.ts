@@ -162,7 +162,22 @@ describe("API, CLI-supporting routes, and meta-MCP parity", () => {
 
     const options = await call(aliceToken, "control_provisioning_options");
     expect(options.isError).toBe(false);
-    expect(options.structuredContent).toHaveProperty("deployTargets");
+    expect(options.structuredContent).toMatchObject({
+      defaultTarget: "cloudflare",
+      defaultDatabase: "cf-d1",
+    });
+    const optionKeys = options.structuredContent as {
+      deployTargets: Record<string, unknown>;
+      database: Record<string, unknown>;
+      features: Record<string, unknown>;
+    };
+    expect(Object.keys(optionKeys.deployTargets)).toEqual(["cloudflare"]);
+    expect(Object.keys(optionKeys.database)).toEqual(["cf-d1"]);
+    expect(Object.keys(optionKeys.features)).toEqual(["r2"]);
+
+    expect((await jsonRequest("/provisioning", adminToken, "POST", { name: "bad-target", target: "aws" })).status).toBe(400);
+    expect((await jsonRequest("/provisioning", adminToken, "POST", { name: "bad-db", database: "planetscale-hyperdrive" })).status).toBe(400);
+    expect((await jsonRequest("/provisioning", adminToken, "POST", { name: "bad-feature", features: ["hyperdrive"] })).status).toBe(400);
 
     const discover = await call(aliceToken, "control_discover");
     expect(discover.isError).toBe(false);

@@ -144,12 +144,36 @@ describe("configuration-dependent required secrets", () => {
       const report = await Effect.runPromise(Effect.gen(function*() {
         return yield* validateCapabilities(config, yield* SecretsProvider);
       }).pipe(Effect.provide(SecretsProvider.envLayer)));
-      expect(report.deployTargets.cloudflare).toEqual({
-        enabled: true,
-        credentialsValid: true,
-        missing: [],
+      expect(report.deployTargets).toEqual({
+        cloudflare: {
+          enabled: true,
+          credentialsValid: true,
+          missing: [],
+        },
+      });
+      expect(report.database).toEqual({
+        "cf-d1": {
+          enabled: true,
+          credentialsValid: true,
+          missing: [],
+        },
+      });
+      expect(report.features).toEqual({
+        r2: {
+          enabled: false,
+          credentialsValid: true,
+          missing: [],
+        },
       });
     });
+  });
+
+  it("rejects unsupported AWS deploy target and Hyperdrive feature overrides", async () => {
+    const awsError = await expectConfigError({ VIBEVARIUM_DEPLOY_TARGETS: "aws" });
+    expect(awsError).toContain("VIBEVARIUM_DEPLOY_TARGETS");
+
+    const hyperdriveError = await expectConfigError({ VIBEVARIUM_FEATURES: "hyperdrive" });
+    expect(hyperdriveError).toContain("VIBEVARIUM_FEATURES");
   });
 
   it("requires WorkOS credentials only when WorkOS auth is enabled", async () => {

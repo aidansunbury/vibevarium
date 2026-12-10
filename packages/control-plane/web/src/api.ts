@@ -432,15 +432,14 @@ export const CapabilityStatus = Schema.Struct({
 export type CapabilityStatus = typeof CapabilityStatus.Type;
 
 export const ProvisioningOptions = Schema.Struct({
-  defaultTarget: Schema.Literals(["cloudflare", "aws"]),
-  defaultDatabase: Schema.Literals(["cf-d1", "planetscale-hyperdrive"]),
+  defaultTarget: Schema.Literals(["cloudflare"]),
+  defaultDatabase: Schema.Literals(["cf-d1"]),
   authProvider: Schema.Literals(["casdoor", "workos"]),
-  deployTargets: Schema.Struct({ cloudflare: CapabilityStatus, aws: CapabilityStatus }),
+  deployTargets: Schema.Struct({ cloudflare: CapabilityStatus }),
   database: Schema.Struct({
     "cf-d1": CapabilityStatus,
-    "planetscale-hyperdrive": CapabilityStatus,
   }),
-  features: Schema.Struct({ r2: CapabilityStatus, hyperdrive: CapabilityStatus }),
+  features: Schema.Struct({ r2: CapabilityStatus }),
   authProviders: Schema.Struct({ casdoor: CapabilityStatus, workos: CapabilityStatus }),
 });
 export type ProvisioningOptions = typeof ProvisioningOptions.Type;
@@ -458,9 +457,8 @@ export type ProvisionRequirements = typeof ProvisionRequirements.Type;
 
 export const ProvisionSpec = Schema.Struct({
   name: Schema.String,
-  target: Schema.optional(Schema.Literals(["cloudflare", "aws"])),
-  database: Schema.optional(Schema.Literals(["cf-d1", "planetscale-hyperdrive"])),
-  features: Schema.optional(Schema.Array(Schema.Literals(["r2", "hyperdrive"]))),
+  description: Schema.optional(Schema.String),
+  features: Schema.optional(Schema.Array(Schema.Literals(["r2"]))),
 });
 export type ProvisionSpec = typeof ProvisionSpec.Type;
 

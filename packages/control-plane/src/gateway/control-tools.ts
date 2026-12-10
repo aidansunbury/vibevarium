@@ -226,9 +226,8 @@ export const registerControlTools = (options: ControlToolsOptions = {}) => Effec
         type: "object",
         properties: {
           name: { type: "string", description: "DNS-label-safe lower-kebab-case app name." },
-          target: { type: "string", enum: ["cloudflare", "aws"] },
-          database: { type: "string", enum: ["cf-d1", "planetscale-hyperdrive"] },
-          features: { type: "array", items: { type: "string", enum: ["r2", "hyperdrive"] } },
+          description: { type: "string", description: "Optional short description of the app (max 240 chars)." },
+          features: { type: "array", items: { type: "string", enum: ["r2"] } },
           previewOf: { type: "string", description: "Parent app name when this is a PR preview." },
           previewPr: { type: "string", description: "PR number (previews only)." },
         },

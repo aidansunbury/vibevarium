@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, symlink } from "node:fs/promises";
+import { cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,7 @@ import {
   type CloudflareTeardownResult,
   type CloudflareTeardownStepHooks,
 } from "./cloudflare-teardown.ts";
-import { r2BucketName } from "./template.ts";
+import { applyHtmlMetadata, r2BucketName } from "./template.ts";
 
 const execFileAsync = promisify(execFile);
 const defaultTemplateRoot = fileURLToPath(new URL("../../../../templates/app", import.meta.url));
@@ -119,6 +119,7 @@ export class CloudflareDeployer {
     githubActions = false,
     telemetryKeyVersion = 1,
     usePrebuiltAssets = false,
+    description?: string,
   ) {
     const templateRoot = this.#options.templateRoot ?? defaultTemplateRoot;
     const deployEnv = this.env(deployment.name, identity, features, telemetryKeyVersion);
@@ -146,6 +147,11 @@ export class CloudflareDeployer {
         if (usePrebuiltAssets && existsSync(prebuiltDist)) {
           await mkdir(join(deployment.directory, "dist"), { recursive: true });
           await cp(prebuiltDist, targetDist, { recursive: true });
+          const targetHtml = join(targetDist, "index.html");
+          if (existsSync(targetHtml)) {
+            const rawHtml = await readFile(targetHtml, "utf8");
+            await writeFile(targetHtml, applyHtmlMetadata(rawHtml, deployment.name, description), "utf8");
+          }
         } else {
           await execFileAsync("pnpm", ["run", "build"], {
             cwd: deployment.directory,
@@ -190,6 +196,7 @@ export class CloudflareDeployer {
     githubActions = false,
     telemetryKeyVersion = 1,
     usePrebuiltAssets = false,
+    description?: string,
   ): Promise<CloudflareDeployment> {
     const deployment = {
       name,
@@ -200,7 +207,7 @@ export class CloudflareDeployer {
       databaseName: `${name}-data`,
       ...(features.includes("r2") ? { r2BucketName: r2BucketName(name) } : {}),
     };
-    await this.alchemy("deploy", deployment, identity, features, githubActions, telemetryKeyVersion, usePrebuiltAssets);
+    await this.alchemy("deploy", deployment, identity, features, githubActions, telemetryKeyVersion, usePrebuiltAssets, description);
     return deployment;
   }
 

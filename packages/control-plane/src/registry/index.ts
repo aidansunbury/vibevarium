@@ -36,6 +36,7 @@ export const RegisterAppInput = Schema.Struct({
   previewOf: Schema.optional(Schema.String),
   previewPr: Schema.optional(Schema.String),
   repoUrl: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
   d1DatabaseId: Schema.optional(Schema.String),
   r2BucketName: Schema.optional(Schema.String),
 });
@@ -104,6 +105,7 @@ export class Registry extends Context.Service<Registry, {
             url: input.url,
             oidcClientId: input.oidcClientId,
             ...(input.repoUrl === undefined ? {} : { repoUrl: input.repoUrl }),
+            ...(input.description === undefined ? {} : { description: input.description }),
             ...(input.d1DatabaseId === undefined ? {} : { d1DatabaseId: input.d1DatabaseId }),
             ...(input.r2BucketName === undefined ? {} : { r2BucketName: input.r2BucketName }),
           }).where(eq(apps.name, input.name)).returning();

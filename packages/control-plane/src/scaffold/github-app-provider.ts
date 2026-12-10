@@ -67,15 +67,18 @@ export const GitHubAppProvider = {
           }
           return { name, directory, repoUrl: `https://github.com/${options.org}/${name}` };
         }),
-        createRepo: (name, files) => attempt(async () => {
+        createRepo: (name, files, description) => attempt(async () => {
           const directory = join(options.appsRoot, name);
           await mkdir(directory, { recursive: true });
+          const cleanDescription = description?.replace(/\s+/g, " ").trim();
           const created = await octokit.rest.repos.createInOrg({
             org: options.org,
             name,
             private: true,
             auto_init: false,
-            description: "A Vibevarium Cloudflare Workers app",
+            description: cleanDescription && cleanDescription.length > 0
+              ? cleanDescription
+              : "A Vibevarium Cloudflare Workers app",
           }).catch((cause: { status?: number }) => {
             throw asError(cause, cause.status === 422 ? 409 : 502);
           });

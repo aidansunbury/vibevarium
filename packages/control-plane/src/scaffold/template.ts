@@ -32,6 +32,29 @@ const collectFiles = async (
   }
 };
 
+const escapeHtml = (value: string): string =>
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+
+export const applyHtmlMetadata = (html: string, name: string, description?: string): string => {
+  let updated = html.replace(/<title>[^<]*<\/title>/i, () => `<title>${escapeHtml(name)}</title>`);
+  const normalizedDescription = description?.replace(/\s+/g, " ").trim();
+  if (normalizedDescription && normalizedDescription.length > 0) {
+    const metaTag = `<meta name="description" content="${escapeHtml(normalizedDescription)}" />`;
+    const metaPattern = /<meta\s+[^>]*name=["']description["'][^>]*\/?>/i;
+    if (metaPattern.test(updated)) {
+      updated = updated.replace(metaPattern, () => metaTag);
+    } else if (/<\/head>/i.test(updated)) {
+      updated = updated.replace(/<\/head>/i, (match) => `    ${metaTag}\n  ${match}`);
+    }
+  }
+  return updated;
+};
+
 /** Materialize the standalone, deployable source committed to each app repo. */
 export const materializeCloudflareTemplate = async (
   templateRoot: string,
@@ -39,9 +62,12 @@ export const materializeCloudflareTemplate = async (
   features: ReadonlyArray<string> = [],
   _githubActions = false,
   uiSrcRoot?: string,
+  description?: string,
 ): Promise<Record<string, string>> => {
   const files: Record<string, string> = {};
   await collectFiles(templateRoot, templateRoot, files);
+  const normalizedDescription = description?.replace(/\s+/g, " ").trim();
+  const cleanDescription = normalizedDescription && normalizedDescription.length > 0 ? normalizedDescription : undefined;
 
   // Preserve single-fork re-theming (docs/customization.md): if the monorepo's
   // packages/ui/src exists, overlay it onto src/web/ui/ (and public/favicon.svg)
@@ -57,9 +83,13 @@ export const materializeCloudflareTemplate = async (
 
   const packageJson = JSON.parse(files["package.json"]!) as {
     name: string;
+    description?: string;
     private: boolean;
   };
   packageJson.name = name;
+  if (cleanDescription !== undefined) {
+    packageJson.description = cleanDescription;
+  }
   packageJson.private = true;
   files["package.json"] = `${JSON.stringify(packageJson, null, 2)}\n`;
 
@@ -74,16 +104,14 @@ export const materializeCloudflareTemplate = async (
   ].join("\n");
 
   if (files["README.md"] !== undefined) {
+    const header = cleanDescription === undefined ? `# ${name}` : `# ${name}\n\n${cleanDescription}`;
     files["README.md"] = files["README.md"].startsWith("# ")
-      ? files["README.md"].replace(/^# [^\n]*/, `# ${name}`)
-      : `# ${name}\n\n${files["README.md"]}`;
+      ? files["README.md"].replace(/^# [^\n]*/, () => header)
+      : `${header}\n\n${files["README.md"]}`;
   }
 
   if (files["index.html"] !== undefined) {
-    files["index.html"] = files["index.html"].replace(
-      /<title>[^<]*<\/title>/,
-      `<title>${name}</title>`,
-    );
+    files["index.html"] = applyHtmlMetadata(files["index.html"], name, cleanDescription);
   }
 
   return files;

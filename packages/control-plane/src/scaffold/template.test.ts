@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { materializeCloudflareTemplate, r2BucketName } from "./template.ts";
+import { applyHtmlMetadata, materializeCloudflareTemplate, r2BucketName } from "./template.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const realTemplateRoot = join(repoRoot, "templates", "app");
@@ -138,5 +138,36 @@ describe("Cloudflare app template materialization", () => {
     expect(bucket).toMatch(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
     expect(r2BucketName(`${prefix}a`)).toBe(bucket);
     expect(r2BucketName(`${prefix}b`)).not.toBe(bucket);
+  });
+
+  it("propagates optional app descriptions to package.json, README.md, and index.html", async () => {
+    await withTemplate(async (root) => {
+      await writeFile(
+        join(root, "index.html"),
+        '<head>\n  <meta name="description" content="Old default" />\n  <title>Vibevarium App</title>\n</head>\n',
+      );
+      const files = await materializeCloudflareTemplate(
+        root,
+        "expenses",
+        [],
+        false,
+        join(root, "missing-ui"),
+        'Track "team" & travel expenses <fast>',
+      );
+
+      expect(JSON.parse(files["package.json"]!).description).toBe('Track "team" & travel expenses <fast>');
+      expect(files["README.md"]).toBe('# expenses\n\nTrack "team" & travel expenses <fast>\n\nBody\n');
+      expect(files["index.html"]).toContain("<title>expenses</title>");
+      expect(files["index.html"]).toContain(
+        '<meta name="description" content="Track &quot;team&quot; &amp; travel expenses &lt;fast&gt;" />',
+      );
+    });
+  });
+
+  it("updates prebuilt index.html metadata with title and description", () => {
+    const html = '<!doctype html><html><head><meta name="description" content="Default"/><title>Vibevarium App</title></head></html>';
+    const updated = applyHtmlMetadata(html, "handbook", "Internal engineering handbook & guides");
+    expect(updated).toContain("<title>handbook</title>");
+    expect(updated).toContain('<meta name="description" content="Internal engineering handbook &amp; guides" />');
   });
 });

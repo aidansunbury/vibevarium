@@ -12,14 +12,12 @@
  *    the optional integration *blocks* the rest of the codebase consumes.
  *
  * 2. **Capability validation** — the config declares which provisioning options
- *    are *enabled* (deploy targets, database, features, auth server);
+ *    are *enabled* (Cloudflare deploy target, optional features, auth server);
  *    `validateCapabilities` checks each enabled option actually has the
  *    credentials it needs (via the SecretsProvider seam: env locally, AWS
- *    Secrets Manager in prod). "We support PlanetScale Hyperdrive" is a claim
- *    the platform must *prove* with resolvable credentials — enabled-but-
- *    unbacked options are surfaced with their missing refs, never silently
- *    offered. Secrets are never stored or logged — only *which* references
- *    resolved.
+ *    Secrets Manager in prod). Enabled-but-unbacked options are surfaced with
+ *    their missing refs, never silently offered. Secrets are never stored or
+ *    logged — only *which* references resolved.
  */
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -37,13 +35,13 @@ import { secretRef } from "./connections-schema.ts";
 // Enums
 // ---------------------------------------------------------------------------
 
-export const DeployTarget = Schema.Literals(["cloudflare", "aws"]);
+export const DeployTarget = Schema.Literals(["cloudflare"]);
 export type DeployTarget = typeof DeployTarget.Type;
 
-export const DatabaseOption = Schema.Literals(["cf-d1", "planetscale-hyperdrive"]);
+export const DatabaseOption = Schema.Literals(["cf-d1"]);
 export type DatabaseOption = typeof DatabaseOption.Type;
 
-export const Feature = Schema.Literals(["r2", "hyperdrive"]);
+export const Feature = Schema.Literals(["r2"]);
 export type Feature = typeof Feature.Type;
 
 export const AuthProvider = Schema.Literals(["casdoor", "workos"]);
@@ -113,13 +111,13 @@ const flatConfig = Config.all({
   callTimeoutMs: Config.Int("CALL_TIMEOUT_MS").pipe(Config.withDefault(3_000)),
   discoveryToken: Config.option(Config.NonEmptyString("DISCOVERY_TOKEN")),
 
-  deployTargets: csvLiterals(["cloudflare", "aws"], "VIBEVARIUM_DEPLOY_TARGETS").pipe(
+  deployTargets: csvLiterals(["cloudflare"], "VIBEVARIUM_DEPLOY_TARGETS").pipe(
     Config.withDefault(["cloudflare"] as Array<DeployTarget>),
   ),
   database: envSchema(DatabaseOption, "VIBEVARIUM_DATABASE").pipe(
     Config.withDefault("cf-d1" as DatabaseOption),
   ),
-  features: csvLiterals(["r2", "hyperdrive"], "VIBEVARIUM_FEATURES").pipe(
+  features: csvLiterals(["r2"], "VIBEVARIUM_FEATURES").pipe(
     Config.withDefault([] as Array<Feature>),
   ),
   authProvider: envSchema(AuthProvider, "VIBEVARIUM_AUTH_PROVIDER").pipe(
@@ -152,13 +150,6 @@ const flatConfig = Config.all({
   edgeGatewaySecret: Config.option(Config.NonEmptyString("EDGE_GATEWAY_SECRET")),
   oauthBrokerSigningKey: Config.option(Config.NonEmptyString("OAUTH_BROKER_SIGNING_KEY")),
   alchemyHome: Config.option(Config.NonEmptyString("ALCHEMY_HOME")),
-  awsRegion: Config.String("AWS_REGION").pipe(Config.withDefault("us-east-1")),
-
-  planetscaleHost: Config.option(Config.NonEmptyString("PLANETSCALE_HOST")),
-  planetscaleUsername: Config.option(Config.NonEmptyString("PLANETSCALE_USERNAME")),
-  planetscalePassword: Config.option(Config.NonEmptyString("PLANETSCALE_PASSWORD")),
-  planetscaleDatabase: Config.option(Config.NonEmptyString("PLANETSCALE_DATABASE")),
-  cloudflareHyperdriveId: Config.option(Config.NonEmptyString("CLOUDFLARE_HYPERDRIVE_ID")),
 
   gitProvider: Config.String("GIT_PROVIDER").pipe(Config.withDefault("local")),
   githubAppId: Config.option(Config.NonEmptyString("GITHUB_APP_ID")),
@@ -262,16 +253,6 @@ export interface PlatformConfig {
     | undefined;
   readonly edgeGatewaySecret: string | undefined;
   readonly oauthBrokerSigningKey: string | undefined;
-  readonly aws: { readonly region: string; readonly credentialsPresent: boolean } | undefined;
-  readonly planetscale:
-    | {
-        readonly host: string;
-        readonly username: string;
-        readonly password: Redacted.Redacted<string>;
-        readonly database: string;
-        readonly hyperdriveId: string;
-      }
-    | undefined;
 
   readonly github:
     | {
@@ -344,15 +325,6 @@ export interface PlatformConfig {
 }
 
 const normalizeIssuer = (issuer: string) => issuer.replace(/\/+$/, "");
-
-const hasAwsCredentials = () =>
-  process.env.AWS_ACCESS_KEY_ID !== undefined ||
-  process.env.AWS_PROFILE !== undefined ||
-  process.env.AWS_ROLE_ARN !== undefined ||
-  process.env.AWS_WEB_IDENTITY_TOKEN_FILE !== undefined ||
-  process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI !== undefined ||
-  process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI !== undefined ||
-  process.env.AWS_EC2_METADATA_DISABLED !== "true";
 
 /** APP_SECRETS JSON object, or APP_SECRET_<NAME> env vars (legacy). */
 const parseAppSecrets = (): Record<string, string> => {
@@ -476,20 +448,6 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
           zoneId: get(flat.cloudflareZoneId) ?? "",
         };
 
-  const aws = hasAwsCredentials() ? { region: flat.awsRegion, credentialsPresent: true } : undefined;
-
-  const planetscaleHost = get(flat.planetscaleHost);
-  const planetscale =
-    planetscaleHost === undefined
-      ? undefined
-      : {
-          host: planetscaleHost,
-          username: get(flat.planetscaleUsername) ?? "",
-          password: Redacted.make(get(flat.planetscalePassword) ?? ""),
-          database: get(flat.planetscaleDatabase) ?? "",
-          hyperdriveId: get(flat.cloudflareHyperdriveId) ?? "",
-        };
-
   const githubAppId = get(flat.githubAppId);
   const githubOrg = get(flat.githubOrg);
   const github =
@@ -549,8 +507,6 @@ export const makePlatformConfig = (flat: FlatConfig): PlatformConfig => {
     cloudflare,
     edgeGatewaySecret: get(flat.edgeGatewaySecret),
     oauthBrokerSigningKey: get(flat.oauthBrokerSigningKey),
-    aws,
-    planetscale,
     github,
     appsRoot: get(flat.appsRoot),
     startupTimeoutMs: flat.startupTimeoutMs,
@@ -700,37 +656,12 @@ export const validateCapabilities = (
       "Cloudflare config/credentials incomplete",
     );
 
-    const aws = status(
-      enabledIn(config.deployTargets, "aws"),
-      config.aws === undefined ? ["AWS credentials (AWS_ACCESS_KEY_ID / AWS_PROFILE / IMDS)"] : [],
-      "No AWS credentials discoverable",
-    );
-
-    // Database options. D1 only applies to the Cloudflare target, so it is
-    // "enabled" whenever the Cloudflare target is — its credentials are the
-    // Cloudflare target's. PlanetScale Hyperdrive is the cross-target option.
+    // D1 is created alongside the Cloudflare Worker, so it shares the
+    // Cloudflare target's credentials.
     const d1 = status(true, cloudflare.missing, cloudflare.reason);
-    const psMissing: Array<string> = [];
-    if (config.planetscale === undefined) psMissing.push("PLANETSCALE_HOST");
-    else {
-      if (config.planetscale.username === "") psMissing.push("PLANETSCALE_USERNAME");
-      if (Redacted.value(config.planetscale.password) === "") psMissing.push("PLANETSCALE_PASSWORD");
-      if (config.planetscale.database === "") psMissing.push("PLANETSCALE_DATABASE");
-      if (config.planetscale.hyperdriveId === "") psMissing.push("CLOUDFLARE_HYPERDRIVE_ID");
-    }
-    const hyperdriveDb = status(
-      config.database === "planetscale-hyperdrive" || enabledIn(config.features, "hyperdrive"),
-      psMissing,
-      "PlanetScale/Hyperdrive config incomplete",
-    );
 
     // Features.
     const r2 = status(enabledIn(config.features, "r2"), cloudflare.missing, cloudflare.reason);
-    const hyperdrive = status(
-      enabledIn(config.features, "hyperdrive"),
-      hyperdriveDb.missing,
-      hyperdriveDb.reason,
-    );
 
     const casdoorMissing = config.authProvider === "casdoor" && enabledIn(config.deployTargets, "cloudflare")
       ? yield* resolveMissing(secrets, ["CASDOOR_PROVISIONER_CLIENT_ID", "CASDOOR_PROVISIONER_CLIENT_SECRET"])
@@ -743,9 +674,9 @@ export const validateCapabilities = (
     const workosCap = status(config.authProvider === "workos", workosMissing, "WorkOS credentials incomplete");
 
     return {
-      deployTargets: { cloudflare, aws },
-      database: { "cf-d1": d1, "planetscale-hyperdrive": hyperdriveDb },
-      features: { r2, hyperdrive },
+      deployTargets: { cloudflare },
+      database: { "cf-d1": d1 },
+      features: { r2 },
       authProviders: { casdoor: casdoorCap, workos: workosCap },
     };
   });

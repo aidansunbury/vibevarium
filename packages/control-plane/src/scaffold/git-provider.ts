@@ -37,6 +37,7 @@ export interface GitProviderShape {
   readonly createRepo: (
     name: string,
     files: Readonly<Record<string, string>>,
+    description?: string,
   ) => Effect.Effect<GitRepo, ScaffoldError>;
   /** Materialize an already-created repository for a resumed provision job. */
   readonly resumeRepo?: (
