@@ -46,6 +46,14 @@ pnpm deploy       # builds dist/web, then runs alchemy deploy
 pnpm destroy
 ```
 
+## Logs & traces
+
+Provisioned apps automatically receive a write-only OTLP endpoint and per-app
+credential. The Worker exports request completion logs, errors, and traces; no
+OpenTelemetry setup or secrets are needed in the repository. View them in the
+control plane's **Logs** tab or with `vibevarium control logs <app>`. Token
+rotation is available with `vibevarium control rotate-telemetry-token <app>`.
+
 ## Authentication & authorization
 
 Authentication and coarse ACL enforcement (`internal` vs `restricted`, service

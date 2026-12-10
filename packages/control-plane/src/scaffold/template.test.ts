@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { telemetryEnvForApp } from "../telemetry/tokens.ts";
 import { materializeCloudflareTemplate, r2BucketName } from "./template.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -102,6 +103,29 @@ describe("Cloudflare app template materialization", () => {
     expect(files["src/web/ui/components/button.ts"]).toBeDefined();
     expect(files["test/auth.test.ts"]).toBeDefined();
     expect(files["test/home.test.ts"]).toBeDefined();
+
+    const env = telemetryEnvForApp({
+      controlPlaneBaseUrl: "https://api.vibevarium.test/",
+      signingSecret: "test-telemetry-signing-secret",
+      app: "demo-app",
+    });
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe("https://api.vibevarium.test/otel");
+    expect(decodeURIComponent(env.OTEL_EXPORTER_OTLP_HEADERS)).toMatch(
+      /^Authorization=Bearer vv_otel\.demo-app\.1\.[A-Za-z0-9_-]+$/,
+    );
+    expect(telemetryEnvForApp({
+      controlPlaneBaseUrl: "https://api.vibevarium.test",
+      signingSecret: "test-telemetry-signing-secret",
+      app: "other-app",
+    }).OTEL_EXPORTER_OTLP_HEADERS).not.toBe(env.OTEL_EXPORTER_OTLP_HEADERS);
+
+    const worker = files["src/server/worker.ts"]!;
+    expect(worker).toContain("OTEL_EXPORTER_OTLP_ENDPOINT");
+    expect(worker).toContain("OTEL_EXPORTER_OTLP_HEADERS");
+    expect(worker).toContain("makeAppTelemetry");
+    expect(files["src/server/platform/telemetry.ts"]).toContain("Logger.CurrentLoggers");
+    expect(files["src/server/platform/telemetry.ts"]).toContain("Effect.logInfo");
+    expect(files["test/telemetry.test.ts"]).toContain('"/v1/logs"');
 
     // No nested packages, build artifacts, leaked internal docs, or React/TanStack deps
     expect(paths.some((p) => p.startsWith("dist/") || p.includes("/dist/"))).toBe(false);
