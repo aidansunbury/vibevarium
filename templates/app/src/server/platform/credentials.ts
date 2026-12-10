@@ -1,10 +1,18 @@
+export type PlatformUserCredential =
+  | string
+  | {
+      readonly accessToken?: string | undefined;
+      readonly cookie?: string | undefined;
+    };
+
 /**
  * Server-side credentials for platform integration calls. Pass the signed-in
- * user's platform access token when proxying or vending an OAuth connection.
+ * user's platform access token (CLI/MCP) or forwarded `vibevarium_session`
+ * cookie (browser) when proxying a per-user OAuth connection.
  */
 export const platformCredentialHeaders = async (
   env: Record<string, unknown>,
-  userAccessToken?: string,
+  userCredential?: PlatformUserCredential,
 ): Promise<Headers> => {
   const issuer = env.VIBEVARIUM_ISSUER;
   const audience = env.VIBEVARIUM_PLATFORM_AUDIENCE;
@@ -43,6 +51,14 @@ export const platformCredentialHeaders = async (
     throw new Error("OIDC token endpoint returned no app access token");
   }
   const headers = new Headers({ authorization: `Bearer ${accessToken}` });
-  if (userAccessToken !== undefined) headers.set("x-vibevarium-user-authorization", `Bearer ${userAccessToken}`);
+  if (typeof userCredential === "string") {
+    headers.set("x-vibevarium-user-authorization", `Bearer ${userCredential}`);
+  } else if (userCredential !== undefined) {
+    if (userCredential.accessToken !== undefined && userCredential.accessToken.length > 0) {
+      headers.set("x-vibevarium-user-authorization", `Bearer ${userCredential.accessToken}`);
+    } else if (userCredential.cookie !== undefined && userCredential.cookie.length > 0) {
+      headers.set("cookie", userCredential.cookie);
+    }
+  }
   return headers;
 };
