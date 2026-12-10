@@ -22,6 +22,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpTraceContext from "effect/http/HttpTraceContext";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as OtlpExporter from "effect/observability/OtlpExporter";
 import * as OtlpLogger from "effect/observability/OtlpLogger";
@@ -128,6 +129,9 @@ export const makeAppTelemetry = (config: OtelEnvConfig | undefined) =>
     );
 
     const builtContext = yield* Layer.build(telemetryLayer);
+    // Alchemy captures request listeners without Logger.CurrentLoggers. A
+    // prebuilt Context carries the exporter, but cannot reinstall its logger set.
+    const loggers = Context.get(builtContext, Logger.CurrentLoggers);
     const flusher = Context.get(builtContext, OtlpExporter.Flusher);
     const boundedFlush = flusher.flush.pipe(Effect.timeoutOption("2 seconds"), Effect.asVoid);
 
@@ -169,6 +173,7 @@ export const makeAppTelemetry = (config: OtelEnvConfig | undefined) =>
               "url.path": parsedUrl.pathname,
             },
           }),
+          Effect.provideService(Logger.CurrentLoggers, loggers),
           Effect.provide(builtContext),
         );
 
