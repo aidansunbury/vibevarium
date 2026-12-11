@@ -162,6 +162,10 @@ export const LandingPage = Html.component({
           h.nav.class("site").children(
             h.a
               .class("hide-sm")
+              .attr("href", "https://youtu.be/zJ6LSV3MbGc")
+              .children("demo"),
+            h.a
+              .class("hide-sm")
               .attr("href", "https://github.com/aidansunbury/vibevarium/fork")
               .children("fork"),
             h.a
@@ -186,7 +190,7 @@ export const LandingPage = Html.component({
             h.p.class("lede").children(
               "vibevarium is ",
               h.strong("open-source infrastructure you run yourself"),
-              " — not a hosted product. Every internal app gets its own repo, its own deploy, its own auth, all raised from one control plane in ",
+              " — not a hosted product. Every internal app gets its own repo, its own isolated edge deploy, and edge-enforced auth, all raised from one control plane in ",
               h.em("your"),
               " cloud. Fork it, point it at your AWS + Cloudflare + GitHub, and grow your own garden. Your jars, your gardener, your rules.",
             ),
@@ -199,6 +203,10 @@ export const LandingPage = Html.component({
                 .class("btn ghost")
                 .attr("href", "https://github.com/aidansunbury/vibevarium/blob/main/docs/setup.md")
                 .children("self-hosting guide"),
+              h.a
+                .class("btn ghost")
+                .attr("href", "https://youtu.be/zJ6LSV3MbGc")
+                .children("watch demo"),
             ),
           ),
         ),
@@ -213,8 +221,10 @@ export const LandingPage = Html.component({
                   h.h3("Plant a seed"),
                   h.p(
                     "One command — ",
-                    h.code("vibevarium grow my-app"),
-                    " — or one click in the control plane. Every app starts from the same seed: an Effect UI frontend + typed Effect backend, so the contract never varies, only the starting shape.",
+                    h.code("vibevarium control provision my-app"),
+                    " — an MCP tool call, or the 3-step scaffold wizard in your control plane. Every app grows from the same standalone seed: an Effect UI SPA + Effect-native Cloudflare Worker + D1 database (+ optional R2) and ",
+                    h.code("/mcp"),
+                    " endpoint.",
                   ),
                 ),
               ),
@@ -223,7 +233,7 @@ export const LandingPage = Html.component({
                 h.div(
                   h.h3("It comes up on its own"),
                   h.p(
-                    "GitHub repo, Cloudflare Worker + D1 database, custom domain, and a registered OIDC auth client — scaffolded in minutes, discovered by the platform automatically. No YAML, no console spelunking.",
+                    "GitHub repo, Cloudflare Worker in your Workers for Platforms dispatch namespace, D1 database, GitHub Actions CI/CD with automatic PR previews, OpenTelemetry logs and traces, and automatic MCP tool discovery — all routed behind the wildcard edge access barrier. No YAML, no console spelunking.",
                   ),
                 ),
               ),
@@ -232,9 +242,11 @@ export const LandingPage = Html.component({
                 h.div(
                   h.h3("Tend the garden"),
                   h.p(
-                    "Provision, inspect, and prune from ",
-                    h.code("platform.vibevarium.com"),
-                    ". One platform token opens the gateway and every app; per-app grants revoke cleanly. Humans and agents share the same ",
+                    "Browse your app gallery, inspect logs and traces, manage ACLs and Worker secrets, and prune from ",
+                    h.code("platform.yourcompany.com"),
+                    ". Agents connect to one OAuth 2.1 meta-MCP gateway (",
+                    h.code("api.yourcompany.com/mcp"),
+                    ") with scoped consent, and humans share the dynamic ",
                     h.code("vibevarium"),
                     " CLI.",
                   ),
@@ -248,25 +260,31 @@ export const LandingPage = Html.component({
           h.div.class("wrap").children(
             h.p.class("plate-label").children("2 — anatomy of a grown app"),
             h.div.class("anatomy").children(
-              Card(h, "radix · roots", "Its own repo", [
-                "Every app is a real GitHub repository from minute one — history, CI, and collaborators included. Fork the shape, keep the contract.",
+              Card(h, "radix · roots", "Its own repo & previews", [
+                "Every app is a real GitHub repository from minute one — with GitHub Actions wired for auto-deploys on ",
+                h.code("main"),
+                " and isolated PR preview environments that post their URL and tear down when the PR closes.",
               ]),
-              Card(h, "caulis · stem", "Its own deploy", [
-                "A Cloudflare Worker + D1 database per app, on its own hostname. Apps scale to zero and wake on demand; no shared blast radius.",
+              Card(h, "caulis · stem", "Isolated at the edge", [
+                "A Cloudflare Worker (via Workers for Platforms) + D1 database (+ optional R2 bucket) per app on its own subdomain. Apps scale to zero and wake on demand with zero per-app DNS ceremony.",
               ]),
-              Card(h, "folium · leaves", "Its own auth", [
-                "An OIDC client registered at deploy time. One platform token opens every app — with per-app grants you can revoke in the control plane.",
+              Card(h, "folium · leaves", "Edge auth & ACLs", [
+                "The platform Edge Dispatch Worker enforces OIDC sessions, ",
+                h.code("internal"),
+                " vs ",
+                h.code("restricted"),
+                " visibility, custom app RBAC, PATs, and service accounts before a request ever reaches an app Worker or static asset.",
               ]),
-              Card(h, "flos · bloom", "One gateway", [
-                "The meta-MCP aggregates every app's tools into a single gateway, so agents see one interface while each app stays self-contained.",
+              Card(h, "flos · bloom", "One meta-MCP gateway", [
+                "An OAuth 2.1-protected MCP endpoint aggregates every app's tools alongside ",
+                h.code("control_*"),
+                " platform tools — with a consent screen for app scoping and permission caps.",
               ]),
-              Card(h, "sucus · sap", "Connections", [
-                "Connect a provider once; per-app tokens are vended through a unified credential proxy, and revoking cascades. The plumbing stays out of your code.",
+              Card(h, "sucus · sap", "Connections & webhooks", [
+                "One validated catalog for per-user OAuth connections (GitHub, Linear, …), proxied company-shared secrets (e.g. AWS Bedrock), and verified inbound webhooks — audited and revocable in one place.",
               ]),
-              Card(h, "hortus · garden", "One control plane", [
-                "The gardener at ",
-                h.a.attr("href", "https://platform.vibevarium.com").children("platform.vibevarium.com"),
-                ": provision, inspect, prune — a field guide to everything growing.",
+              Card(h, "hortus · garden", "Built-in observability", [
+                "Every app automatically receives a write-only HMAC OTLP token and exports structured logs, grouped errors, and traces through the control-plane relay — queryable via GUI, CLI, and MCP with per-app ACLs.",
               ]),
             ),
           ),
@@ -279,22 +297,28 @@ export const LandingPage = Html.component({
               h.div.class("titlebar").children(h.span("greenhouse — zsh"), h.span("vibevarium cli")),
               h.pre(
                 h.span.class("p").children("$"),
-                " vibevarium grow my-fernery\n",
-                h.span.class("c").children("# repo        github.com/you/my-fernery          ✓ grown"),
+                " vibevarium control provision my-fernery\n",
+                h.span.class("c").children("App:     my-fernery"),
                 "\n",
-                h.span.class("c").children("# deploy      my-fernery.vibevarium.com          ✓ live"),
+                h.span.class("c").children("Job ID:  job_01j9x7k2m4"),
                 "\n",
-                h.span.class("c").children("# database    d1://my-fernery-data               ✓ migrated"),
+                h.span.class("c").children("Status:  queued"),
                 "\n",
-                h.span.class("c").children("# auth        oidc client registered             ✓ sealed"),
+                h.span.class("c").children("Next:    Poll progress with `vibevarium control job job_01j9x7k2m4`"),
                 "\n\n",
                 h.span.class("p").children("$"),
-                " vibevarium ls\n",
-                h.span.class("g").children("my-fernery    healthy    3d    my-fernery.vibevarium.com"),
+                " vibevarium apps\n",
+                h.span.class("c").children("APP         STATUS   TOOLS  VISIBILITY  URL"),
                 "\n",
-                h.span.class("g").children("tickets       healthy   12d    tickets.vibevarium.com"),
+                h.span.class("g").children("my-fernery  healthy  4      internal    https://my-fernery.yourcompany.com"),
                 "\n",
-                h.span.class("g").children("expenses      healthy   21d    expenses.vibevarium.com"),
+                h.span.class("g").children("tickets     healthy  6      internal    https://tickets.yourcompany.com"),
+                "\n",
+                h.span.class("g").children("expenses    healthy  5      restricted  https://expenses.yourcompany.com"),
+                "\n\n",
+                h.span.class("p").children("$"),
+                " vibevarium control logs my-fernery --since 30m\n",
+                h.span.class("c").children("2026-04-12T18:04:11Z  info   GET /api/items 200  14ms  trace=4bf92f35…"),
               ),
             ),
           ),
@@ -310,15 +334,17 @@ export const LandingPage = Html.component({
               ),
               h.li(
                 h.strong("Each world, self-contained."),
-                " A vibevarium jar has its own soil, water, and air. An app has its own repo, deploy, and auth. Nothing leaks between jars.",
+                " A vibevarium jar has its own soil, water, and air. Every app has its own repo, Worker, database, and edge-enforced access boundary. Nothing leaks between jars.",
               ),
               h.li(
                 h.strong("One gardener, many jars."),
-                " The control plane sees every app, every token, every connection — and the meta-MCP hands agents the same view.",
+                " The control plane governs every app, ACL, connection, webhook, and trace — and hands agents the same ACL-scoped view over MCP.",
               ),
               h.li(
                 h.strong("Agents are first-class gardeners."),
-                " The CLI composes app CLIs and MCP tool schemas so humans and agents tend the garden through one interface.",
+                " The meta-MCP gateway exposes app and platform tools over OAuth 2.1, and the standalone ",
+                h.code("vibevarium"),
+                " CLI dynamically turns those same MCP schemas into subcommands — no app code bundled.",
               ),
             ),
           ),
@@ -334,22 +360,30 @@ export const LandingPage = Html.component({
                 " the product — you fork it, deploy it, and own every byte of state.",
               ]),
               Card(h, "your cloud", "Bring your own infra", [
-                "The control plane runs on your AWS (ECS Fargate + RDS, one ",
-                h.code("alchemy deploy"),
-                "); apps deploy to your Cloudflare; repos live in your GitHub org. Nothing phones home.",
+                "Control plane + Casdoor run on your AWS (ECS Fargate, RDS, CloudFront via Alchemy); apps run on Cloudflare Workers for Platforms; repos live in your GitHub org. Zero-infra local dev boots with ",
+                h.code("pnpm dev"),
+                ".",
               ]),
               Card(h, "your identity", "Swappable auth", [
-                "OIDC-only boundary — point the issuer at WorkOS, Casdoor, Keycloak, or your existing SSO. No vendor SDK anywhere; swapping providers is config, not code.",
+                "OIDC-only upstream boundary — ships with self-hosted Casdoor by default, or point the issuer at WorkOS, Keycloak, or your existing SSO. No vendor SDK anywhere; swapping providers is config, not code.",
               ]),
               Card(h, "your data", "Secrets stay home", [
-                "OAuth tokens and API keys live in your AWS Secrets Manager, encrypted at rest. The control plane reads them at boot; they never leave your account.",
+                "Platform and integration secrets live in your AWS Secrets Manager; user OAuth tokens are AES-256-GCM encrypted in your RDS Postgres; per-app Worker secrets live in your Cloudflare account.",
               ]),
               Card(h, "your domain", "One knob re-domains", [
                 h.code("VIBEVARIUM_DOMAIN=yourcompany.com"),
-                " and everything — auth, control plane, every app hostname — re-roots to your domain.",
+                " and everything — ",
+                h.code("auth.*"),
+                ", ",
+                h.code("api.*"),
+                ", ",
+                h.code("platform.*"),
+                ", and wildcard ",
+                h.code("*.yourcompany.com"),
+                " apps — re-roots to your domain.",
               ]),
-              Card(h, "your rules", "Audit everything", [
-                "Every proxied API call writes an audit row in your database. Grants revoke in one place and the next call fails — because the control plane is yours.",
+              Card(h, "your rules", "Audit & observe everything", [
+                "Every proxied integration call writes an audit row in your database, grants revoke immediately, and ACL-gated OpenTelemetry logs and traces let humans and agents debug without raw cloud credentials.",
               ]),
             ),
           ),
@@ -359,7 +393,9 @@ export const LandingPage = Html.component({
           h.div.class("wrap").children(
             h.h1.style({ fontSize: "clamp(2rem, 5vw, 3.25rem)" }).children("grow your own."),
             h.p.class("lede").style({ maxWidth: "40rem" }).children(
-              "There is no vibevarium cloud to sign up for — the software is the product. Fork the repo, bring your own AWS + Cloudflare + GitHub, and raise a garden of your own. The greenhouse you're standing in is one self-hosted instance; the setup guide gets you from zero to yours.",
+              "There is no vibevarium cloud to sign up for — the software is the product. Fork the repo, try the zero-infrastructure local stack with ",
+              h.code("pnpm dev"),
+              ", or bring your own AWS + Cloudflare + GitHub and follow the setup guide from zero to production.",
             ),
             h.div.class("cta-row").children(
               h.a
@@ -370,6 +406,10 @@ export const LandingPage = Html.component({
                 .class("btn ghost")
                 .attr("href", "https://github.com/aidansunbury/vibevarium/fork")
                 .children("fork the repo"),
+              h.a
+                .class("btn ghost")
+                .attr("href", "https://youtu.be/zJ6LSV3MbGc")
+                .children("watch demo"),
             ),
           ),
         ),
@@ -378,6 +418,7 @@ export const LandingPage = Html.component({
         h.div.class("wrap").children(
           h.span("vibevarium — ", h.em("your enclosed little garden of apps.")),
           h.span.class("links").children(
+            h.a.attr("href", "https://youtu.be/zJ6LSV3MbGc").children("demo"),
             h.a.attr("href", "https://github.com/aidansunbury/vibevarium/fork").children("fork"),
             h.a.attr("href", "https://github.com/aidansunbury/vibevarium").children("github"),
           ),

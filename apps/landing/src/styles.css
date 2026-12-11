@@ -145,13 +145,16 @@ section { padding-block: 4rem; }
 }
 .step h3 { font-size: 1.2rem; font-weight: 600; margin-bottom: 0.25rem; }
 .step p { color: var(--muted-foreground); }
-.step p code {
+.step p code,
+.card p code,
+.principles code,
+.hero .lede code {
   font-size: 0.85em; color: var(--brand-bracket);
   background: var(--hairline); padding: 0.1em 0.4em;
 }
 
 /* ── anatomy ────────────────────────────────────────────────────── */
-.anatomy { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.25rem; }
+.anatomy { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 1.25rem; }
 .card {
   border: 1px solid var(--border); background: var(--card);
   padding: 1.5rem 1.4rem; position: relative;
