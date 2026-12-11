@@ -218,9 +218,15 @@ const RootLayoutBase = Html.component({
             onEmit: { RequestedClose: () => RootMessage.ClosedSetup() },
           }),
           ToasterRelay(h, {}),
-          toastProvider.viewport(h.div.class("fixed right-4 bottom-4 z-[100] flex w-80 flex-col gap-2")).children(
+          toastProvider.viewport(
+            h.div
+              .class(
+                "fixed top-auto right-4 bottom-4 left-auto z-[100] m-0 flex max-h-screen w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-visible border-0 bg-transparent p-0 text-popover-foreground outline-none",
+              )
+              .style({ inset: "auto 1rem 1rem auto" }),
+          ).children(
             toastProvider.toasts.map((toast) =>
-              toastProvider.root({ element: h.div.class("rounded-md border bg-popover p-3 text-sm shadow-lg"), toast }).children(
+              toastProvider.root({ element: h.div.class("rounded-md border bg-popover p-3 text-sm text-popover-foreground shadow-lg"), toast }).children(
                 h.div.class("flex items-start justify-between gap-3").children(
                   h.div.children(
                     toastProvider.title({ element: h.strong.class("font-medium"), toast }).children(toast.title),
